@@ -186,7 +186,10 @@ export class CsvPreviewPanel extends BasePanel {
   }
 
   protected onDispose(): void {
-    CsvPreviewPanel.panels.delete(this.currentUri.toString());
+    // Only our own entry: after Save As another preview may own this key
+    if (CsvPreviewPanel.panels.get(this.currentUri.toString()) === this) {
+      CsvPreviewPanel.panels.delete(this.currentUri.toString());
+    }
 
     if (this.isDirty) {
       // Can't show async dialog in dispose — just warn
@@ -235,6 +238,9 @@ export class CsvPreviewPanel extends BasePanel {
     try {
       await this.tableExporter.exportAuto(this.tableName, outputPath);
 
+      // Like any editor: after Save As, this preview is the new file
+      if (!toSource) { this.switchDocument(vscode.Uri.file(outputPath)); }
+
       // The file now holds exactly the table: no unreadable rows / quote issues
       // left, and its mtime is the one we know (no "changed on disk" prompt)
       const stat = await vscode.workspace.fs.stat(this.currentUri).then(st => st, () => undefined);
@@ -243,7 +249,7 @@ export class CsvPreviewPanel extends BasePanel {
         this.fileSize = stat.size;
       }
       this.acknowledgedMtime = undefined;
-      if (toSource) { this.tableManager.markSavedTo(this.tableName, this.currentUri.fsPath, stat?.mtime ?? this.lastMtime); }
+      this.tableManager.markSavedTo(this.tableName, this.currentUri.fsPath, stat?.mtime ?? this.lastMtime);
 
       this.isDirty = false;
       this.panel.title = this.fileName;
@@ -255,6 +261,17 @@ export class CsvPreviewPanel extends BasePanel {
     } finally {
       this.postMessage({ type: 'saving', saving: false });
     }
+  }
+
+  /** Point this preview at another file (after Save As). */
+  private switchDocument(uri: vscode.Uri): void {
+    const oldKey = this.currentUri.toString();
+    if (CsvPreviewPanel.panels.get(oldKey) === this) { CsvPreviewPanel.panels.delete(oldKey); }
+    this.currentUri = uri;
+    this.fileName = basename(uri.fsPath);
+    this.historyKey = uri.fsPath;
+    CsvPreviewPanel.panels.set(uri.toString(), this);
+    this.sendHistory();
   }
 
   /**
