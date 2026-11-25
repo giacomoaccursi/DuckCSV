@@ -1,0 +1,256 @@
+/**
+ * Integration tests:
+ *  - Save As: the preview becomes the new file (like any editor), the original
+ *    file is left as it was and no unsaved work is reported as saved.
+ *  - CSV dialect: quoted fields round-trip; when the quoting of a file can't be
+ *    read reliably (e.g. an unterminated quote), the user is told on load and
+ *    asked before the source file is overwritten; the delimiter is detected
+ *    with quotes taken into account.
+ *
+ * Real CsvPreviewPanel (fake webview) + real DuckDB worker + real files.
+ */
+
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { join } from 'path';
+import { mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import * as vscode from 'vscode';
+import { createRealEngine, flush } from '../helpers/realEngine';
+import { FakeWebviewPanel, fakeMemento, installFakePanels } from '../helpers/fakeWebview';
+import { DuckDbEngine } from '../../src/services/DuckDbEngine';
+import { QueryHistoryService } from '../../src/services/QueryHistoryService';
+import { CsvPreviewPanel } from '../../src/panels/CsvPreviewPanel';
+
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
+
+const extUri = vscode.Uri.file('/fake-extension');
+
+describe('Save As and CSV dialect', () => {
+  let engine: DuckDbEngine;
+  let services: any;
+  let created: FakeWebviewPanel[];
+  let tmp: string;
+  let warn: ReturnType<typeof vi.fn>;
+  let answers: (string | undefined)[];
+
+  beforeEach(() => {
+    engine = createRealEngine();
+    services = { engine, queryHistory: new QueryHistoryService(fakeMemento()) };
+    created = installFakePanels();
+    tmp = mkdtempSync(join(tmpdir(), 'duckcsv-dialect-'));
+    answers = [];
+    warn = vi.fn(async (_m: string, ...rest: unknown[]) => ((rest[0] as any)?.modal ? answers.shift() : undefined));
+    vi.spyOn(vscode.window as any, 'showWarningMessage').mockImplementation(warn as any);
+    vi.spyOn(vscode.window as any, 'showErrorMessage').mockImplementation(async () => undefined);
+  });
+
+  afterEach(async () => {
+    for (const c of created) { c.dispose(); }
+    try { await flush(engine); } catch { /* ignore */ }
+    engine.dispose();
+    vi.restoreAllMocks();
+    rmSync(tmp, { recursive: true, force: true });
+  });
+
+  // ─── Helpers ─────────────────────────────────────────────────────────────
+
+  function file(name: string, content: string): string {
+    const p = join(tmp, name);
+    writeFileSync(p, content);
+    return p;
+  }
+
+  async function open(path: string): Promise<FakeWebviewPanel> {
+    const before = created.length;
+    CsvPreviewPanel.createOrShow(extUri, services, vscode.Uri.file(path) as any, 1 as any);
+    if (created.length === before) { return undefined as any; } // revealed an existing panel
+    const p = created[created.length - 1];
+    await p.send({ type: 'ready' });
+    return p;
+  }
+
+  async function edit(p: FakeWebviewPanel, row: number, col: number, value: string) {
+    const page = (await p.fetchPage(0, 50))!;
+    await p.send({ type: 'editCell', rowid: page.rowids[row], columnIndex: col, value });
+    expect(p.last('error')).toBeUndefined();
+  }
+
+  function chooseSaveAs(target: string, format: 'csv' | 'parquet' = 'csv') {
+    vi.spyOn(vscode.window as any, 'showQuickPick').mockResolvedValue({ label: format, detail: format });
+    vi.spyOn(vscode.window as any, 'showSaveDialog').mockResolvedValue(vscode.Uri.file(target));
+  }
+
+  const warnings = () => warn.mock.calls.map(c => String(c[0]));
+  const modals = () => warn.mock.calls.filter(c => (c[1] as any)?.modal).map(c => String(c[0]));
+
+  // ─── Save As ─────────────────────────────────────────────────────────────
+
+  describe('Save As', () => {
+    const ORIGINAL = 'id,name\n1,Alice\n2,Bob\n';
+
+    it('the preview becomes the new file; later saves go there, the original is untouched', async () => {
+      const path = file('people.csv', ORIGINAL);
+      const copy = join(tmp, 'copy.csv');
+      const p = await open(path);
+      await edit(p, 0, 1, 'Zara');
+      chooseSaveAs(copy);
+      await p.send({ type: 'saveAs' });
+
+      expect(p.title).toBe('copy.csv');
+      expect(readFileSync(copy, 'utf8')).toBe('id,name\n1,Zara\n2,Bob\n');
+      expect(readFileSync(path, 'utf8')).toBe(ORIGINAL);
+
+      await edit(p, 1, 1, 'Ben');
+      await p.send({ type: 'save' });
+      expect(readFileSync(copy, 'utf8')).toBe('id,name\n1,Zara\n2,Ben\n');
+      expect(readFileSync(path, 'utf8')).toBe(ORIGINAL);
+    });
+
+    it('opening the new file reveals the same preview; the original opens on its own', async () => {
+      const path = file('people.csv', ORIGINAL);
+      const copy = join(tmp, 'copy.csv');
+      const p = await open(path);
+      await edit(p, 0, 1, 'Zara');
+      chooseSaveAs(copy);
+      await p.send({ type: 'saveAs' });
+
+      expect(await open(copy)).toBeUndefined(); // revealed, not created
+      const original = await open(path);
+      expect(original).toBeDefined();
+      expect((await original.fetchPage(0, 10))!.rows).toEqual([['1', 'Alice'], ['2', 'Bob']]);
+    });
+
+    it('closing after Save As (no further edits) reports no lost changes', async () => {
+      const path = file('people.csv', ORIGINAL);
+      const p = await open(path);
+      await edit(p, 0, 1, 'Zara');
+      chooseSaveAs(join(tmp, 'copy.csv'));
+      await p.send({ type: 'saveAs' });
+      warn.mockClear();
+
+      p.dispose();
+
+      expect(warnings().filter(w => /unsaved/i.test(w))).toEqual([]);
+    });
+
+    it('changes on disk are now tracked on the new file', async () => {
+      const path = file('people.csv', ORIGINAL);
+      const copy = join(tmp, 'copy.csv');
+      const p = await open(path);
+      chooseSaveAs(copy);
+      await p.send({ type: 'saveAs' });
+
+      writeFileSync(copy, 'id,name\n1,Ann\n');
+      const later = new Date(Date.now() + 60_000);
+      utimesSync(copy, later, later);
+      await p.setVisible(true);
+
+      expect((await p.fetchPage(0, 10))!.rows).toEqual([['1', 'Ann']]);
+    });
+
+    it('Save As Parquet: the preview becomes the Parquet file and Save writes Parquet', async () => {
+      const path = file('people.csv', ORIGINAL);
+      const out = join(tmp, 'people.parquet');
+      const p = await open(path);
+      chooseSaveAs(out, 'parquet');
+      await p.send({ type: 'saveAs' });
+      expect(p.title).toBe('people.parquet');
+
+      await edit(p, 0, 1, 'Zara');
+      await p.send({ type: 'save' });
+
+      const r = await engine.query(`SELECT CAST(id AS VARCHAR), name FROM read_parquet('${out}') ORDER BY id`);
+      expect(r.rows).toEqual([['1', 'Zara'], ['2', 'Bob']]);
+      expect(readFileSync(path, 'utf8')).toBe(ORIGINAL);
+    });
+
+    it('a cancelled Save As changes nothing', async () => {
+      const path = file('people.csv', ORIGINAL);
+      const p = await open(path);
+      await edit(p, 0, 1, 'Zara');
+      vi.spyOn(vscode.window as any, 'showQuickPick').mockResolvedValue(undefined);
+      await p.send({ type: 'saveAs' });
+
+      expect(p.title).toBe('● people.csv');
+      expect(readFileSync(path, 'utf8')).toBe(ORIGINAL);
+    });
+  });
+
+  // ─── CSV dialect ─────────────────────────────────────────────────────────
+
+  describe('CSV dialect', () => {
+    it('quoted fields (delimiter, quotes, newline inside) round-trip unchanged', async () => {
+      const content = 'id,name,note\n1,"Rossi, Mario","say ""hi"""\n2,Bob,"line one\nline two"\n';
+      const path = file('quoted.csv', content);
+      const p = await open(path);
+      expect((await p.fetchPage(0, 10))!.rows).toEqual([['1', 'Rossi, Mario', 'say "hi"'], ['2', 'Bob', 'line one\nline two']]);
+      expect(warnings()).toEqual([]);
+
+      await edit(p, 1, 1, 'Ben');
+      await p.send({ type: 'save' });
+      expect(readFileSync(path, 'utf8')).toBe('id,name,note\n1,"Rossi, Mario","say ""hi"""\n2,Ben,"line one\nline two"\n');
+    });
+
+    it('quotes inside unquoted fields are plain characters (no warning)', async () => {
+      const content = 'id,item,size\n1,TV,55" screen\n2,"Desk, large",120cm\n';
+      const path = file('inches.csv', content);
+      const p = await open(path);
+      expect((await p.fetchPage(0, 10))!.rows).toEqual([['1', 'TV', '55" screen'], ['2', 'Desk, large', '120cm']]);
+      expect(warnings()).toEqual([]);
+    });
+
+    it('an unterminated quote: warned on load, with the line', async () => {
+      const content = 'id,name,note\n1,Ann,ok\n2,Bob,"say ""hi"""\n3,"Carol,unterminated\n4,Dan,fine\n';
+      await open(file('broken.csv', content));
+      const w = warnings().find(m => /quot/i.test(m));
+      expect(w).toBeDefined();
+      expect(w).toMatch(/broken\.csv/);
+      expect(w).toMatch(/line 4/);
+    });
+
+    it('an unterminated quote: saving over the file asks first; Cancel leaves it byte-identical', async () => {
+      const content = 'id,name,note\n1,Ann,ok\n2,Bob,"say ""hi"""\n3,"Carol,unterminated\n4,Dan,fine\n';
+      const path = file('broken.csv', content);
+      const p = await open(path);
+      await edit(p, 0, 1, 'Anna');
+      answers.push('Cancel');
+
+      await p.send({ type: 'save' });
+
+      expect(modals().some(m => /quot/i.test(m))).toBe(true);
+      expect(readFileSync(path, 'utf8')).toBe(content);
+      expect(p.title.startsWith('●')).toBe(true);
+    });
+
+    it('an unterminated quote: "Save Anyway" saves', async () => {
+      const content = 'id,name,note\n1,Ann,ok\n2,Bob,"say ""hi"""\n3,"Carol,unterminated\n4,Dan,fine\n';
+      const path = file('broken.csv', content);
+      const p = await open(path);
+      await edit(p, 0, 1, 'Anna');
+      answers.push('Save Anyway');
+
+      await p.send({ type: 'save' });
+
+      expect(readFileSync(path, 'utf8')).not.toBe(content);
+      expect(readFileSync(path, 'utf8')).toMatch(/Anna/);
+    });
+
+    it('the delimiter is detected taking quotes into account', async () => {
+      // The first line has more commas than semicolons, but inside quotes
+      const path = file('semi.csv', '"a,b,c";"d"\n1;2\n3;4\n');
+      const p = await open(path);
+      expect(p.last('dataPage').data.headers).toEqual(['a,b,c', 'd']);
+      await edit(p, 0, 1, '9');
+      await p.send({ type: 'save' });
+      expect(readFileSync(path, 'utf8')).toBe('a,b,c;d\n1;9\n3;4\n');
+    });
+
+    it('tab-separated files keep tabs', async () => {
+      const path = file('data.tsv', 'id\tname\n1\t"Rossi\tMario"\n2\tBob\n');
+      const p = await open(path);
+      await edit(p, 1, 1, 'Ben');
+      await p.send({ type: 'save' });
+      expect(readFileSync(path, 'utf8')).toBe('id\tname\n1\t"Rossi\tMario"\n2\tBen\n');
+    });
+  });
+});
