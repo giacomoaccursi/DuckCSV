@@ -18,11 +18,10 @@ test/**
 node_modules/**
 .vscode/**
 .vscode-test/**
-*.map
 *.ts
-
-# Keep only compiled JavaScript
-!dist/**
+# Source maps anywhere (dist/ included): not used at runtime. No "!dist/**"
+# here: in vsce negated patterns always win, which re-included the maps.
+**/*.map
 
 # Documentation (keep only README and LICENSE)
 vsc-extension-quickstart.md
