@@ -23,6 +23,7 @@ import { SortState, ColumnFilters, ColumnProfile, SelectionStatsPayload } from '
 import * as vscode from 'vscode';
 import { basename, extname } from 'path';
 import { open } from 'fs/promises';
+import { needsSafeAlias, withSafeSourcePath } from '../shared/safeSourcePath';
 import { isInternalColumn, INTERNAL_PREFIX, ROW_ID_COLUMN, ROW_POS_COLUMN } from '../shared/internalColumns';
 
 export interface TableMeta {
@@ -137,15 +138,25 @@ export class TableManager {
    */
   async loadTable(uri: vscode.Uri, customName?: string, knownMtime?: number): Promise<TableMeta> {
     const tableName = this.allocateName(customName ?? TableManager.baseTableName(uri));
-    const rawPath = uri.fsPath.replace(/\\/g, '/');
-    const filePath = rawPath.replace(/'/g, "''");
-    const safeFilePath = this.escapeGlobChars(filePath);
     const isParquet = uri.fsPath.toLowerCase().endsWith('.parquet');
 
     // Reserve the name before the first await so concurrent loads can't take it
     this.usedNames.add(tableName);
     try {
-      return await this.createTableFromFile(uri, tableName, rawPath, safeFilePath, isParquet, knownMtime);
+      // Paths DuckDB could read as glob patterns ({a,b}, *, [1], (1)…) are read
+      // through a plain-named temporary alias (see shared/safeSourcePath.ts)
+      return await withSafeSourcePath(uri.fsPath, async (readPath, kind) => {
+        const rawPath = readPath.replace(/\\/g, '/');
+        const literal = rawPath.replace(/'/g, "''");
+        // Only if even the alias isn't plain (unusual temp folder): escape as before
+        const sqlPath = needsSafeAlias(rawPath) ? this.escapeGlobChars(literal) : literal;
+        try {
+          return await this.createTableFromFile(uri, tableName, rawPath, sqlPath, isParquet, knownMtime);
+        } finally {
+          // Release DuckDB's handle on the alias before it is removed
+          if (kind !== 'direct') { await this.engine.dropFile?.(rawPath).catch(() => { /* best effort */ }); }
+        }
+      });
     } catch (err) {
       // The table is gone or was never created: free the name
       this.tables.delete(tableName);
@@ -1161,6 +1172,8 @@ export class TableManager {
   }
 
   /**
+   * Fallback only (normally paths with these characters are read through an
+   * alias, see shared/safeSourcePath.ts).
    * Escape glob-special characters so DuckDB treats the path as a literal file path.
    * Braces are NOT escaped: DuckDB-WASM rejects `\{` (invalid range) while it
    * reads `{x}` literally. Known limitation: names with `{a,b}` or an unmatched
