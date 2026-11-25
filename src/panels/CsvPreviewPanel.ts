@@ -234,9 +234,13 @@ export class CsvPreviewPanel extends BasePanel {
     const toSource = await samePath(outputPath, this.currentUri.fsPath);
     if (toSource && !(await this.confirmOverwriteSource())) { return; }
 
+    // A copy follows its extension (.tsv → tabs); saving in place keeps the file's delimiter
+    const meta = this.tableManager.getTableMeta(this.tableName);
+    const delimiter = toSource || !meta ? undefined : TableExporter.delimiterFor(outputPath, meta.delimiterChar);
+
     this.postMessage({ type: 'saving', saving: true });
     try {
-      await this.tableExporter.exportAuto(this.tableName, outputPath);
+      await this.tableExporter.exportAuto(this.tableName, outputPath, { delimiter });
 
       // Like any editor: after Save As, this preview is the new file
       if (!toSource) { this.switchDocument(vscode.Uri.file(outputPath)); }
@@ -249,7 +253,7 @@ export class CsvPreviewPanel extends BasePanel {
         this.fileSize = stat.size;
       }
       this.acknowledgedMtime = undefined;
-      this.tableManager.markSavedTo(this.tableName, this.currentUri.fsPath, stat?.mtime ?? this.lastMtime);
+      this.tableManager.markSavedTo(this.tableName, this.currentUri.fsPath, stat?.mtime ?? this.lastMtime, delimiter);
 
       this.isDirty = false;
       this.panel.title = this.fileName;

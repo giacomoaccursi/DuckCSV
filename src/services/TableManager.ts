@@ -298,10 +298,13 @@ export class TableManager {
   }
 
   /** After saving the table to `filePath`: the file now holds exactly the table. */
-  markSavedTo(tableName: string, filePath: string, mtime: number): void {
+  markSavedTo(tableName: string, filePath: string, mtime: number, delimiterChar?: string): void {
     const meta = this.tables.get(tableName);
     if (!meta) { return; }
     meta.filePath = filePath;
+    if (delimiterChar !== undefined) {
+      ({ name: meta.delimiter, char: meta.delimiterChar } = this.delimiterInfo(delimiterChar));
+    }
     meta.mtime = mtime;
     meta.rejectedRows = 0;
     meta.rejectedSamples = [];

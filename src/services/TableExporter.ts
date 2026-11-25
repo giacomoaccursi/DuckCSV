@@ -17,11 +17,12 @@ export class TableExporter {
     private readonly tableManager: TableManager
   ) {}
 
-  async exportTable(tableName: string, outputPath: string): Promise<void> {
+  async exportTable(tableName: string, outputPath: string, options: { delimiter?: string } = {}): Promise<void> {
     const meta = this.tableManager.getTableMeta(tableName);
     if (!meta) { throw new Error(`Table "${tableName}" not found`); }
 
-    const { headers, delimiterChar } = meta;
+    const { headers } = meta;
+    const delimiterChar = options.delimiter ?? meta.delimiterChar;
     // Read values as DuckDB-formatted text so Save doesn't alter them
     const columns = SqlBuilder.selectAsText(headers);
 
@@ -86,10 +87,21 @@ export class TableExporter {
   }
 
   /** Export a table to the given path, choosing format based on file extension. */
-  async exportAuto(tableName: string, outputPath: string): Promise<void> {
+  async exportAuto(tableName: string, outputPath: string, options: { delimiter?: string } = {}): Promise<void> {
     if (outputPath.endsWith('.parquet')) {
       return this.exportAsParquet(tableName, outputPath);
     }
-    return this.exportTable(tableName, outputPath);
+    return this.exportTable(tableName, outputPath, options);
+  }
+
+  /**
+   * Delimiter to use when saving a copy at `outputPath`: .tsv means tabs, and
+   * a tab-separated table saved as .csv uses commas; otherwise keep the table's.
+   */
+  static delimiterFor(outputPath: string, current: string): string {
+    const lower = outputPath.toLowerCase();
+    if (lower.endsWith('.tsv')) { return '\t'; }
+    if (lower.endsWith('.csv') && current === '\t') { return ','; }
+    return current;
   }
 }
