@@ -81,6 +81,9 @@ export function uniqueTempName(prefix: string): string {
   return `${prefix}${Date.now()}_${++tempNameCounter}`;
 }
 
+/** Up to this many deleted rows, view positions are shifted in place; beyond, rebuilt. */
+const MAX_POSITION_SHIFTS = 20;
+
 export class TableManager {
   private tables = new Map<string, TableMeta>();
 
@@ -478,12 +481,11 @@ export class TableManager {
     const headers = meta ? meta.headers : await this.getHeaders(tableName);
     const whereStr = SqlBuilder.buildWhere(params.filters, params.searchTerm, headers);
     const orderClause = SqlBuilder.buildOrderBy(params.sort, headers);
-    // Cell values are always read as DuckDB-formatted text (see SqlBuilder.selectAsText)
-    const columns = SqlBuilder.selectAsText(headers);
-
     // Fast path: no sort/filter/search and rows physically in position order
     // → read directly from table (skip view creation)
     if (!whereStr && !orderClause && meta?.inOrder !== false) {
+      // Cell values are always read as DuckDB-formatted text (see SqlBuilder.selectAsText)
+      const columns = SqlBuilder.selectAsText(headers);
       const ridSource = this.ridExpr(meta);
       const result = await this.engine.query(
         `SELECT ${ridSource} as __rid, ${columns} FROM ${this.q(tableName)} LIMIT ${params.limit} OFFSET ${params.offset}`
@@ -500,37 +502,32 @@ export class TableManager {
       };
     }
 
-    const { viewName, totalRows } = await this.ensureView(tableName, headers, whereStr, orderClause);
-
+    let view = await this.ensureView(tableName, whereStr, orderClause);
     // Guard: if the view was replaced by a concurrent buildView, retry once
-    if (this.viewTable !== viewName) {
-      const retry = await this.ensureView(tableName, headers, whereStr, orderClause);
-      const retryResult = await this.engine.query(
-        `SELECT __rid, ${columns} FROM ${this.q(retry.viewName)} ORDER BY __pos LIMIT ${params.limit} OFFSET ${params.offset}`
-      );
-      if (retryResult.rows.length === 0) {
-        return { rows: [], rowids: [], filteredCount: retry.totalRows };
-      }
-      return {
-        rows: retryResult.rows.map(row => row.slice(1)),
-        rowids: retryResult.rows.map(row => parseInt(row[0], 10)),
-        filteredCount: retry.totalRows,
-      };
+    if (this.viewTable !== view.viewName) {
+      view = await this.ensureView(tableName, whereStr, orderClause);
     }
 
     const result = await this.engine.query(
-      `SELECT __rid, ${columns} FROM ${this.q(viewName)} ORDER BY __pos LIMIT ${params.limit} OFFSET ${params.offset}`
+      `SELECT v.__rid, ${SqlBuilder.selectAsText(headers, 't')} ` +
+      `FROM ${this.viewRange(view.viewName, params.offset, params.offset + params.limit)} ` +
+      `JOIN ${this.q(tableName)} t ON t.rowid = v.__key ORDER BY v.__pos`
     );
-
-    if (result.rows.length === 0) {
-      return { rows: [], rowids: [], filteredCount: totalRows };
-    }
 
     return {
       rows: result.rows.map(row => row.slice(1)),
       rowids: result.rows.map(row => parseInt(row[0], 10)),
-      filteredCount: totalRows,
+      filteredCount: view.totalRows,
     };
+  }
+
+  /**
+   * Rows of the view at positions [from, to): positions are contiguous
+   * (0..n-1, kept so on deletes), so a range filter replaces ORDER BY + OFFSET,
+   * which had to sort the whole view for every page (~100x slower deep down).
+   */
+  private viewRange(viewName: string, from: number, to: number): string {
+    return `(SELECT __pos, __rid, __key FROM ${this.q(viewName)} WHERE __pos >= ${from} AND __pos < ${to}) v`;
   }
 
   async getUniqueValues(tableName: string, columnIndex: number, filters: ColumnFilters = {}, searchTerm: string = '', afterValue?: string): Promise<string[]> {
@@ -695,9 +692,9 @@ export class TableManager {
     if (!whereStr && !orderClause && meta?.inOrder !== false) {
       source = `(SELECT * FROM ${this.q(tableName)} ORDER BY ${this.positionExpr(meta)} LIMIT ${n} OFFSET ${startRow}) ranked`;
     } else {
-      const { viewName } = await this.ensureView(tableName, headers, whereStr, orderClause);
-      // Same LIMIT/OFFSET over __pos as getDataPage (robust to gaps left by deletes)
-      source = `(SELECT * FROM ${this.q(viewName)} ORDER BY __pos LIMIT ${n} OFFSET ${startRow}) ranked`;
+      const { viewName } = await this.ensureView(tableName, whereStr, orderClause);
+      // Same position range as getDataPage
+      source = `(SELECT t.* FROM ${this.viewRange(viewName, startRow, endRow + 1)} JOIN ${this.q(tableName)} t ON t.rowid = v.__key) ranked`;
     }
 
     // Build aggregate expressions
@@ -789,8 +786,6 @@ export class TableManager {
       }
     }
 
-    // Update the view in-place (position unchanged)
-    this.updateViewCell(columnIndex, rowid, value, meta);
   }
 
   /** Current value of one cell, or undefined when the row doesn't exist (null = SQL NULL). */
@@ -891,10 +886,34 @@ export class TableManager {
 
     if (this.viewTable && this.viewFingerprint) {
       const fromView = await this.engine.query(
-        `DELETE FROM ${this.q(this.viewTable)} WHERE __rid IN (${idList}) RETURNING 1`
+        `DELETE FROM ${this.q(this.viewTable)} WHERE __rid IN (${idList}) RETURNING __pos`
       );
       this.viewTotalRows -= fromView.rows.length;
+      await this.closeViewGaps(fromView.rows.map(r => Number(r[0])));
     }
+  }
+
+  /**
+   * Keep view positions contiguous after rows were removed from it (pages are
+   * read by position range): shift the following positions down, or rebuild
+   * the positions in one pass when many rows were removed.
+   */
+  private async closeViewGaps(removed: number[]): Promise<void> {
+    if (removed.length === 0 || !this.viewTable) { return; }
+    const view = this.q(this.viewTable);
+    if (removed.length <= MAX_POSITION_SHIFTS) {
+      // Highest first, so each shift sees the positions as they were
+      for (const pos of [...removed].sort((a, b) => b - a)) {
+        await this.engine.query(`UPDATE ${view} SET __pos = __pos - 1 WHERE __pos > ${pos}`);
+      }
+      return;
+    }
+    const compacted = uniqueTempName('__view_');
+    await this.engine.query(
+      `CREATE TEMP TABLE ${this.q(compacted)} AS SELECT (ROW_NUMBER() OVER (ORDER BY __pos) - 1) AS __pos, __rid, __key FROM ${view}`
+    );
+    await this.engine.query(`DROP TABLE IF EXISTS ${view}`);
+    this.viewTable = compacted;
   }
 
   private requireEditable(tableName: string): TableMeta {
@@ -954,7 +973,7 @@ export class TableManager {
   }
 
   private async ensureView(
-    tableName: string, headers: string[], whereStr: string, orderClause: string
+    tableName: string, whereStr: string, orderClause: string
   ): Promise<{ viewName: string; totalRows: number }> {
     const fingerprint = `${tableName}|${whereStr}|${orderClause}`;
 
@@ -970,7 +989,7 @@ export class TableManager {
       }
     }
 
-    this.viewBuildPromise = this.buildView(tableName, headers, whereStr, orderClause, fingerprint);
+    this.viewBuildPromise = this.buildView(tableName, whereStr, orderClause, fingerprint);
     try {
       return await this.viewBuildPromise;
     } finally {
@@ -979,7 +998,7 @@ export class TableManager {
   }
 
   private async buildView(
-    tableName: string, headers: string[], whereStr: string, orderClause: string, fingerprint: string
+    tableName: string, whereStr: string, orderClause: string, fingerprint: string
   ): Promise<{ viewName: string; totalRows: number }> {
     if (this.viewTable) {
       await this.engine.query(`DROP TABLE IF EXISTS ${this.q(this.viewTable)}`);
@@ -990,8 +1009,11 @@ export class TableManager {
     this.viewFingerprint = fingerprint;
 
     const meta = this.tables.get(tableName);
-    const columns = headers.map(h => this.q(h)).join(', ');
 
+    // The view only maps positions to rows (__pos → __key = the table's
+    // rowid, __rid = the id shown to the webview); values are read from the
+    // table itself, so edits show up without touching the view, and a sort
+    // or filter doesn't copy the whole table.
     // Positions come from an explicit ORDER BY inside the window: the user's
     // sort, then the logical row position as tie-breaker. This makes the order
     // deterministic (equal values keep the file order) and identical for every
@@ -1000,7 +1022,7 @@ export class TableManager {
     const windowOrder = [sortExpr, this.positionExpr(meta)].filter(Boolean).join(', ');
     await this.engine.query(
       `CREATE TEMP TABLE ${this.q(viewName)} AS ` +
-      `SELECT (ROW_NUMBER() OVER (ORDER BY ${windowOrder}) - 1) as __pos, ${this.ridExpr(meta)} as __rid, ${columns} ` +
+      `SELECT (ROW_NUMBER() OVER (ORDER BY ${windowOrder}) - 1) as __pos, ${this.ridExpr(meta)} as __rid, rowid as __key ` +
       `FROM ${this.q(tableName)} ${whereStr}`
     );
 
@@ -1015,31 +1037,11 @@ export class TableManager {
     if (!this.viewTable || !this.viewFingerprint) { return; }
 
     const meta = this.tables.get(tableName);
-    const headers = meta ? meta.headers : await this.getHeaders(tableName);
-    const columns = headers.map(h => this.q(h)).join(', ');
     const viewQ = this.q(this.viewTable);
-
-    const maxResult = await this.engine.query(`SELECT COALESCE(MAX(__pos), -1) FROM ${viewQ}`);
-    const nextPos = Number(maxResult.rows[0][0]) + 1;
-
     await this.engine.query(
-      `INSERT INTO ${viewQ} SELECT ${nextPos} as __pos, ${newRowid} as __rid, ${columns} FROM ${this.q(tableName)} WHERE ${this.idColumn(meta)} = ${newRowid}`
+      `INSERT INTO ${viewQ} SELECT ${this.viewTotalRows} as __pos, ${newRowid} as __rid, rowid as __key FROM ${this.q(tableName)} WHERE ${this.idColumn(meta)} = ${newRowid}`
     );
     this.viewTotalRows++;
-  }
-
-  /** Update a single cell in the view (for updateCell). */
-  private async updateViewCell(columnIndex: number, rowid: number, value: string, meta: TableMeta | undefined): Promise<void> {
-    if (!this.viewTable || !this.viewFingerprint || !meta) { return; }
-
-    const colName = this.q(meta.headers[columnIndex]);
-    const escapedVal = value.replace(/'/g, "''");
-
-    try {
-      await this.engine.query(`UPDATE ${this.q(this.viewTable)} SET ${colName} = '${escapedVal}' WHERE __rid = ${rowid}`);
-    } catch {
-      this.invalidateView();
-    }
   }
 
   // ─── Type Helpers ────────────────────────────────────────────────────────
