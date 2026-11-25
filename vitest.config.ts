@@ -4,6 +4,7 @@ import { join } from 'path';
 export default defineConfig({
   test: {
     include: ['test/**/*.test.{ts,js}'],
+    globalSetup: ['test/globalSetup.ts'],
   },
   resolve: {
     alias: {
