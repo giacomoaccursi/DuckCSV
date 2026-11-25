@@ -27,6 +27,16 @@ export interface DuckDbEngineOptions {
   workerPath?: string;
   /** Directory containing the DuckDB WASM bundles (default: same directory as this file). */
   wasmDir?: string;
+  /** Bundled DuckDB extensions (default: dist/extensions next to this file). */
+  extensionsDir?: string;
+  /**
+   * Private directory for DuckDB's extension cache (e.g. the extension's global
+   * storage). When set, bundled extensions are used and nothing is downloaded
+   * or written to ~/.duckdb for them. When unset, DuckDB's default applies.
+   */
+  cacheDir?: string;
+  /** Override the extension repository (tests). */
+  extensionRepository?: string;
 }
 
 export const QUERY_CANCELLED_MESSAGE = 'Query cancelled';
@@ -37,6 +47,9 @@ type Pending = { resolve: (r: any) => void; reject: (e: Error) => void };
 export class DuckDbEngine implements vscode.Disposable, IQueryEngine {
   private readonly workerPath: string;
   private readonly wasmDir: string;
+  private readonly extensionsDir: string;
+  private readonly cacheDir?: string;
+  private readonly extensionRepository?: string;
   private worker: Worker | null = null;
   private initPromise: Promise<void> | null = null;
   private rejectInit: ((e: Error) => void) | null = null;
@@ -49,6 +62,9 @@ export class DuckDbEngine implements vscode.Disposable, IQueryEngine {
   constructor(options: DuckDbEngineOptions = {}) {
     this.workerPath = options.workerPath ?? join(__dirname, 'duckdb-worker.js');
     this.wasmDir = options.wasmDir ?? __dirname;
+    this.extensionsDir = options.extensionsDir ?? join(__dirname, 'extensions');
+    this.cacheDir = options.cacheDir;
+    this.extensionRepository = options.extensionRepository;
   }
 
   dispose(): void {
@@ -188,7 +204,13 @@ export class DuckDbEngine implements vscode.Disposable, IQueryEngine {
       });
 
       // Send init message with WASM directory
-      worker.postMessage({ type: 'init', wasmDir: this.wasmDir });
+      worker.postMessage({
+        type: 'init',
+        wasmDir: this.wasmDir,
+        extensionsDir: this.extensionsDir,
+        cacheDir: this.cacheDir,
+        extensionRepository: this.extensionRepository,
+      });
     });
   }
 

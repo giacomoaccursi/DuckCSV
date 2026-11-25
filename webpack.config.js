@@ -40,6 +40,8 @@ const extensionConfig = {
       patterns: [
         { from: 'node_modules/@duckdb/duckdb-wasm/dist/duckdb-eh.wasm', to: 'duckdb-eh.wasm' },
         { from: 'node_modules/@duckdb/duckdb-wasm/dist/duckdb-node-eh.worker.cjs', to: 'duckdb-node-eh.worker.cjs' },
+        // Bundled DuckDB extensions (downloaded + SHA-256 verified by `npm run fetch:extensions`)
+        { from: 'vendor/duckdb-extensions', to: 'extensions' },
       ]
     })
   ],

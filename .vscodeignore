@@ -31,6 +31,11 @@ REFACTORING.md
 .gitignore
 .editorconfig
 
+# DuckDB extensions: sources/manifest (the files are copied into dist/extensions)
+vendor/**
+scripts/**
+duckdb-extensions.json
+
 # Kiro config
 .kiro/**
 

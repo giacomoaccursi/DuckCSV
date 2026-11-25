@@ -1,5 +1,7 @@
 out
 dist
+# DuckDB extensions downloaded by scripts/fetch-duckdb-extensions.js
+vendor/
 node_modules
 .vscode/
 .vscode-test/

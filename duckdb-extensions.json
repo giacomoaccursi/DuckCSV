@@ -1,0 +1,11 @@
+{
+  "$comment": "DuckDB extensions bundled into the VSIX so DuckCSV never downloads code at runtime. duckdbVersion/platform must match the bundled @duckdb/duckdb-wasm (checked by tests). To update: change the version, run `npm run fetch:extensions -- --update-hashes`, review and commit.",
+  "duckdbVersion": "v1.5.1",
+  "platform": "wasm_eh",
+  "repository": "https://extensions.duckdb.org",
+  "extensions": {
+    "json": "29844ad96567fbc1f05ff1d4d99a22c1e6723ba290e2e83f019f1777beb240f6",
+    "parquet": "82dc14353de0d518f5824a799e69aedcc05eea82ff1a8d1814715ecf72bfc951",
+    "icu": "fb0136548545d475adaeb2a07c955c949329a516b348679d4cfcc70f20e69136"
+  }
+}

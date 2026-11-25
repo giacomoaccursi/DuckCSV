@@ -7,6 +7,7 @@
 
 import { parentPort } from 'worker_threads';
 import { join } from 'path';
+import { seedExtensionCache } from './bundledExtensions';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const duckdb = require('@duckdb/duckdb-wasm/dist/duckdb-node-blocking.cjs');
@@ -32,6 +33,12 @@ interface QueryResponse {
 interface InitRequest {
   type: 'init';
   wasmDir: string;
+  /** Bundled extensions (<dir>/<version>/<platform>/*.wasm); see bundledExtensions.ts */
+  extensionsDir?: string;
+  /** Private directory used as the extension cache home (no writes to ~/.duckdb) */
+  cacheDir?: string;
+  /** Override the extension repository (tests use an unreachable one to prove offline use) */
+  extensionRepository?: string;
 }
 
 interface InitResponse {
@@ -71,7 +78,7 @@ parentPort?.on('message', async (msg: WorkerMessage) => {
   switch (msg.type) {
     case 'init':
       try {
-        await initialize(msg.wasmDir);
+        await initialize(msg);
         parentPort?.postMessage({ type: 'ready' } as InitResponse);
       } catch (err: unknown) {
         const error = err instanceof Error ? err.message : 'DuckDB initialization failed';
@@ -99,7 +106,10 @@ parentPort?.on('message', async (msg: WorkerMessage) => {
 
 // ─── Initialization ──────────────────────────────────────────────────────────
 
-async function initialize(wasmDir: string): Promise<void> {
+async function initialize(msg: InitRequest): Promise<void> {
+  const { wasmDir, extensionsDir, cacheDir, extensionRepository } = msg;
+  useBundledExtensions(extensionsDir, cacheDir, extensionRepository);
+
   const DUCKDB_BUNDLES = {
     eh: {
       mainModule: join(wasmDir, 'duckdb-eh.wasm'),
@@ -112,6 +122,29 @@ async function initialize(wasmDir: string): Promise<void> {
   await db.instantiate();
   db.open({ query: { castBigIntToDouble: true } });
   conn = db.connect();
+
+  if (extensionRepository) {
+    conn.query(`SET custom_extension_repository = '${extensionRepository.replace(/'/g, "''")}'`);
+  }
+}
+
+/**
+ * Serve the bundled extensions from a private cache instead of downloading
+ * them. Best effort: on any failure DuckDB keeps its default behavior.
+ */
+function useBundledExtensions(extensionsDir?: string, cacheDir?: string, repository?: string): void {
+  if (!extensionsDir || !cacheDir) { return; }
+  try {
+    const available = seedExtensionCache({ bundledDir: extensionsDir, cacheHome: cacheDir, repository });
+    if (available === 0) { return; }
+    // Must be the real 'os' module object (not an ES-module copy): DuckDB-WASM
+    // calls require('os').homedir() when it loads an extension. This only
+    // affects this worker thread; the extension host is untouched.
+    const nodeOs = require('os') as typeof import('os');
+    nodeOs.homedir = () => cacheDir;
+  } catch (err: unknown) {
+    console.warn('DuckCSV: bundled DuckDB extensions unavailable, falling back to downloads', err);
+  }
 }
 
 // ─── Query Execution ─────────────────────────────────────────────────────────
