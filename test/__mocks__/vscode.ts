@@ -29,6 +29,8 @@ export const window = {
   showErrorMessage: () => {},
   showWarningMessage: () => {},
   showInformationMessage: () => {},
+  showQuickPick: async () => undefined,
+  showSaveDialog: async () => undefined,
   activeTextEditor: undefined,
 };
 
