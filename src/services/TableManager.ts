@@ -183,14 +183,20 @@ export class TableManager {
     // DuckDB caches file contents: forget them so we read the file as it is now
     await this.engine.dropFile?.(rawPath);
 
-    if (isParquet) {
-      await this.engine.query(
-        `CREATE TABLE ${this.q(tableName)} AS SELECT * FROM read_parquet('${safeFilePath}')`
-      );
-    } else {
-      // Same parsing as before (unreadable rows are skipped), but DuckDB also
-      // records which rows it skipped, so the user can be told about them.
-      rejected = await this.loadCsvRecordingRejects(tableName, safeFilePath);
+    try {
+      if (isParquet) {
+        await this.engine.query(
+          `CREATE TABLE ${this.q(tableName)} AS SELECT *, ${this.internalColumnsSelect()} FROM read_parquet('${safeFilePath}')`
+        );
+      } else {
+        // Same parsing as before (unreadable rows are skipped), but DuckDB also
+        // records which rows it skipped, so the user can be told about them.
+        rejected = await this.loadCsvRecordingRejects(tableName, safeFilePath);
+      }
+    } catch (err: unknown) {
+      // A column of the file already uses one of our internal names
+      if (err instanceof Error && err.message.includes(INTERNAL_PREFIX)) { throw this.reservedColumnError(INTERNAL_PREFIX + '…'); }
+      throw err;
     }
 
     // Get schema + row count in minimal queries
@@ -198,22 +204,24 @@ export class TableManager {
     const schemaResult = await this.engine.query(
       `SELECT column_name, data_type FROM information_schema.columns WHERE table_name = '${escaped}' ORDER BY ordinal_position`
     );
-    const headers = schemaResult.rows.map(row => row[0]);
-    const columnTypes = schemaResult.rows.map(row => row[1]);
+    const fileColumns = schemaResult.rows.filter(row => row[0] !== ROW_ID_COLUMN && row[0] !== ROW_POS_COLUMN);
+    const headers = fileColumns.map(row => row[0]);
+    const columnTypes = fileColumns.map(row => row[1]);
 
     const reserved = headers.find(h => isInternalColumn(h));
     if (reserved) {
       await this.engine.query(`DROP TABLE IF EXISTS ${this.q(tableName)}`);
-      throw new Error(
-        `Column "${reserved}" cannot be opened: names starting with "${INTERNAL_PREFIX}" are reserved by DuckCSV. Rename the column and try again.`
-      );
+      throw this.reservedColumnError(reserved);
     }
 
-    // Stable row identity + logical position (initially the file order)
+    // Stable row identity + logical position: assigned while reading (one
+    // pass), which must be the file order. Checked; if it ever weren't, they
+    // are reassigned from the physical order.
     const quoted = this.q(tableName);
-    await this.engine.query(`ALTER TABLE ${quoted} ADD COLUMN ${this.q(ROW_ID_COLUMN)} BIGINT`);
-    await this.engine.query(`ALTER TABLE ${quoted} ADD COLUMN ${this.q(ROW_POS_COLUMN)} DOUBLE`);
-    await this.engine.query(`UPDATE ${quoted} SET ${this.q(ROW_ID_COLUMN)} = rowid, ${this.q(ROW_POS_COLUMN)} = rowid`);
+    const misordered = await this.engine.query(`SELECT count(*) FILTER (WHERE ${this.q(ROW_ID_COLUMN)} <> rowid) FROM ${quoted}`);
+    if (Number(misordered.rows[0][0]) !== 0) {
+      await this.engine.query(`UPDATE ${quoted} SET ${this.q(ROW_ID_COLUMN)} = rowid, ${this.q(ROW_POS_COLUMN)} = rowid`);
+    }
     const nextIdResult = await this.engine.query(`SELECT COALESCE(MAX(${this.q(ROW_ID_COLUMN)}), -1) + 1 FROM ${quoted}`);
 
     // Get row count from DuckDB table statistics (avoids full scan)
@@ -263,6 +271,18 @@ export class TableManager {
     };
     this.ownTable(meta);
     return meta;
+  }
+
+  /** Internal columns created while reading a file: id and position in read order. */
+  private internalColumnsSelect(): string {
+    return `CAST(row_number() OVER () - 1 AS BIGINT) AS ${this.q(ROW_ID_COLUMN)}, ` +
+      `CAST(row_number() OVER () - 1 AS DOUBLE) AS ${this.q(ROW_POS_COLUMN)}`;
+  }
+
+  private reservedColumnError(column: string): Error {
+    return new Error(
+      `Column "${column}" cannot be opened: names starting with "${INTERNAL_PREFIX}" are reserved by DuckCSV. Rename the column and try again.`
+    );
   }
 
   /** Delimiter and quote character DuckDB detects for the file ('' = no quoting). */
@@ -337,7 +357,7 @@ export class TableManager {
     const rejectsScan = uniqueTempName('__duckcsv_rejects_scan_');
     try {
       await this.engine.query(
-        `CREATE TABLE ${this.q(tableName)} AS SELECT * FROM read_csv_auto('${safeFilePath}', ignore_errors=true, ` +
+        `CREATE TABLE ${this.q(tableName)} AS SELECT *, ${this.internalColumnsSelect()} FROM read_csv_auto('${safeFilePath}', ignore_errors=true, ` +
         `store_rejects=true, rejects_table='${rejectsTable}', rejects_scan='${rejectsScan}')`
       );
       const count = await this.engine.query(`SELECT count(DISTINCT line) FROM ${this.q(rejectsTable)}`);
