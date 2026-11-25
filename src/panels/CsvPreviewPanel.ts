@@ -4,7 +4,8 @@
  */
 
 import * as vscode from 'vscode';
-import { basename } from 'path';
+import { basename, resolve } from 'path';
+import { realpath } from 'fs/promises';
 import { TableExporter } from '../services/TableExporter';
 import { TableManager, TableMeta } from '../services/TableManager';
 import { InlineEditError } from '../services/InlineQueryManager';
@@ -16,6 +17,16 @@ import { pickFormatAndSave } from '../shared/formatPicker';
 import { WebviewMessage, DataPagePayload } from '../types';
 import { buildPreviewHtml } from './buildPreviewHtml';
 import { BasePanel } from './BasePanel';
+
+const RELOAD_FROM_DISK = 'Reload from Disk';
+const KEEP_MY_CHANGES = 'Keep My Changes';
+const OVERWRITE = 'Overwrite';
+
+/** Whether two paths are the same file (symlinks resolved). */
+async function samePath(a: string, b: string): Promise<boolean> {
+  const real = (p: string) => realpath(p).catch(() => resolve(p));
+  return (await real(a)) === (await real(b));
+}
 
 export class CsvPreviewPanel extends BasePanel {
   private static readonly viewType = 'csvPreview';
@@ -31,6 +42,8 @@ export class CsvPreviewPanel extends BasePanel {
   private isDirty: boolean = false;
   private lastMtime: number = 0;
   private reloading: boolean = false;
+  /** mtime of an external change the user chose not to reload (don't ask again for it). */
+  private acknowledgedMtime: number | undefined;
   private mutationQueue: Promise<void> = Promise.resolve();
 
   // ─── Public API ──────────────────────────────────────────────────────────
@@ -213,6 +226,9 @@ export class CsvPreviewPanel extends BasePanel {
   }
 
   private async doExport(outputPath: string): Promise<void> {
+    const toSource = await samePath(outputPath, this.currentUri.fsPath);
+    if (toSource && !(await this.confirmOverwriteSource())) { return; }
+
     this.postMessage({ type: 'saving', saving: true });
     try {
       await this.tableExporter.exportAuto(this.tableName, outputPath);
@@ -235,6 +251,19 @@ export class CsvPreviewPanel extends BasePanel {
     }
   }
 
+  /** Before overwriting the source file: ask if it changed on disk since it was loaded. */
+  private async confirmOverwriteSource(): Promise<boolean> {
+    const onDisk = await vscode.workspace.fs.stat(this.currentUri).then(st => st.mtime, () => undefined);
+    if (onDisk !== undefined && onDisk !== this.lastMtime) {
+      const choice = await vscode.window.showWarningMessage(
+        `${this.fileName} changed on disk since it was loaded. Overwrite it with your version?`,
+        { modal: true }, OVERWRITE
+      );
+      if (choice !== OVERWRITE) { return false; }
+    }
+    return true;
+  }
+
   // ─── Data Loading ────────────────────────────────────────────────────────
 
   private async loadDocument(): Promise<void> {
@@ -253,6 +282,9 @@ export class CsvPreviewPanel extends BasePanel {
       const tableName = this.tableName || TableManager.baseTableName(this.currentUri);
       const meta = await this.tableManager.loadTable(this.currentUri, tableName, stat.mtime);
       this.tableName = meta.name;
+      // New data: the undo history (and an acknowledged external change) no longer apply
+      this.commandHistory.clear();
+      this.acknowledgedMtime = undefined;
 
       this.panel.title = `${this.fileName}`;
       await this.sendCurrentPage();
@@ -418,13 +450,26 @@ export class CsvPreviewPanel extends BasePanel {
     if (this.reloading) { return; }
     this.reloading = true;
     try {
-      const stat = await vscode.workspace.fs.stat(this.currentUri);
-      if (stat.mtime !== this.lastMtime) {
-        this.viewState.reset();
-        this.isDirty = false;
-        await this.loadDocument();
+      const stat = await vscode.workspace.fs.stat(this.currentUri).then(st => st, () => undefined);
+      if (!stat || stat.mtime === this.lastMtime || stat.mtime === this.acknowledgedMtime) { return; }
+
+      // Never discard unsaved edits without asking
+      if (this.isDirty) {
+        const choice = await vscode.window.showWarningMessage(
+          `${this.fileName} changed on disk. Reload it and discard your unsaved changes?`,
+          { modal: true }, RELOAD_FROM_DISK, KEEP_MY_CHANGES
+        );
+        if (choice !== RELOAD_FROM_DISK) {
+          // Keep editing (dismissing counts as keeping): don't ask again for this version
+          this.acknowledgedMtime = stat.mtime;
+          return;
+        }
       }
-    } catch { /* file might not exist */ }
-    finally { this.reloading = false; }
+      this.viewState.reset();
+      this.isDirty = false;
+      await this.loadDocument();
+    } finally {
+      this.reloading = false;
+    }
   }
 }
