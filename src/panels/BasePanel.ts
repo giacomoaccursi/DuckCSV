@@ -218,7 +218,8 @@ export abstract class BasePanel {
       if (!meta) { return; }
 
       const payload = this.buildPayload(result, meta);
-      payload.isQueryResult = this.inlineQuery.isActive();
+      // A query result panel is always a query result; other panels when an inline query is shown
+      payload.isQueryResult = payload.isQueryResult || this.inlineQuery.isActive();
       payload.editableColumns = this.inlineQuery.getEditableColumns();
       this.postMessage({ type: 'dataPage', data: payload });
     } catch (error: unknown) {
