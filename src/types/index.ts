@@ -59,6 +59,8 @@ export interface DataPagePayload {
   searchTerm: string;
   isDirty: boolean;
   isQueryResult?: boolean;
+  /** Inline query results: per column, whether its cells can be edited (undefined = table mode). */
+  editableColumns?: boolean[];
   tableName?: string;
 }
 
@@ -107,6 +109,7 @@ export type ExtensionMessage =
   | { type: 'pageData'; requestId: number; offset: number; rows: string[][]; rowids: number[] }
   | { type: 'columnValues'; data: ColumnValuesPayload }
   | { type: 'cellEditConfirm'; data: CellEditConfirmPayload }
+  | { type: 'cellEditRejected'; data: { rowid: number; columnIndex: number; value: string } }
   | { type: 'rowMutation'; data: RowMutationPayload }
   | { type: 'queryResult'; data: QueryResultPayload }
   | { type: 'error'; message: string }

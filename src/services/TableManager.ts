@@ -664,6 +664,19 @@ export class TableManager {
     this.updateViewCell(columnIndex, rowid, value, meta);
   }
 
+  /** Current value of one cell, or undefined when the row doesn't exist (null = SQL NULL). */
+  async getCellState(tableName: string, rowid: number, columnIndex: number): Promise<string | null | undefined> {
+    const meta = this.tables.get(tableName);
+    const headers = meta ? meta.headers : await this.getHeaders(tableName);
+    if (columnIndex < 0 || columnIndex >= headers.length) { return undefined; }
+    const col = this.q(headers[columnIndex]);
+    const result = await this.engine.query(
+      `SELECT CAST(${col} AS VARCHAR), ${col} IS NULL FROM ${this.q(tableName)} WHERE ${this.idColumn(meta)} = ${rowid}`
+    );
+    if (result.rows.length === 0) { return undefined; }
+    return result.rows[0][1] === 'true' ? null : result.rows[0][0];
+  }
+
   /** Text value of one cell (for undo), '' for NULL. */
   async getCellText(tableName: string, rowid: number, columnIndex: number): Promise<string> {
     const meta = this.tables.get(tableName);

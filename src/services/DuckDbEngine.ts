@@ -57,6 +57,7 @@ export class DuckDbEngine implements vscode.Disposable, IQueryEngine {
   private pending = new Map<number, Pending>();
   private parquetPending = new Map<number, Pending>();
   private restartListeners = new Set<(reason: EngineRestartReason) => void>();
+  private bundledExtensions = new Set<string>();
   private disposed = false;
 
   constructor(options: DuckDbEngineOptions = {}) {
@@ -95,6 +96,15 @@ export class DuckDbEngine implements vscode.Disposable, IQueryEngine {
    */
   async dropFile(path: string): Promise<void> {
     await this.send(this.pending, id => ({ type: 'dropFile', id, path }));
+  }
+
+  /**
+   * Whether `name` (e.g. "json") is served from the bundled extensions, i.e.
+   * using it can never trigger a download (which hangs when offline).
+   */
+  async hasBundledExtension(name: string): Promise<boolean> {
+    await this.ensureReady();
+    return this.bundledExtensions.has(name);
   }
 
   /**
@@ -159,6 +169,7 @@ export class DuckDbEngine implements vscode.Disposable, IQueryEngine {
 
         if (msg.type === 'ready') {
           this.rejectInit = null;
+          this.bundledExtensions = new Set(msg.bundledExtensions ?? []);
           resolve();
           return;
         }

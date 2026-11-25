@@ -10,7 +10,7 @@
  */
 
 import * as vscode from 'vscode';
-import { TableManager } from '../services/TableManager';
+import { TableManager, TableMeta } from '../services/TableManager';
 import { DuckDbEngine, QUERY_CANCELLED_MESSAGE, WORKER_CRASHED_MESSAGE } from '../services/DuckDbEngine';
 import { EngineRestartReason } from '../services/IQueryEngine';
 import { TableExporter } from '../services/TableExporter';
@@ -85,6 +85,14 @@ export abstract class BasePanel {
 
   /** Subclass-specific cleanup on dispose. */
   protected abstract onDispose(): void;
+
+  /**
+   * File table that an inline query result may edit (cells that provably map
+   * to one of its cells). Undefined (default): inline results are read-only.
+   */
+  protected getInlineEditBase(): TableMeta | undefined {
+    return undefined;
+  }
 
   /**
    * Called after the shared engine restarted: every table is gone.
@@ -211,6 +219,7 @@ export abstract class BasePanel {
 
       const payload = this.buildPayload(result, meta);
       payload.isQueryResult = this.inlineQuery.isActive();
+      payload.editableColumns = this.inlineQuery.getEditableColumns();
       this.postMessage({ type: 'dataPage', data: payload });
     } catch (error: unknown) {
       // Suppress transient errors while the engine restarts: the restart
@@ -266,7 +275,7 @@ export abstract class BasePanel {
       return;
     }
 
-    const result = await this.inlineQuery.executeInline(sql);
+    const result = await this.inlineQuery.executeInline(sql, this.getInlineEditBase());
     if (result.cancelled) { return; }
     if (result.error) {
       this.postMessage({ type: 'queryError', message: result.error });

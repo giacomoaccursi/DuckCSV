@@ -9,7 +9,7 @@ import { parentPort } from 'worker_threads';
 import { join } from 'path';
 import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
-import { seedExtensionCache } from './bundledExtensions';
+import { bundledExtensionNames, seedExtensionCache } from './bundledExtensions';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const duckdb = require('@duckdb/duckdb-wasm/dist/duckdb-node-blocking.cjs');
@@ -45,6 +45,8 @@ interface InitRequest {
 
 interface InitResponse {
   type: 'ready';
+  /** Extensions served from the bundled files (never downloaded), e.g. ["icu","json","parquet"] */
+  bundledExtensions: string[];
 }
 
 interface RegisterFileRequest {
@@ -81,8 +83,8 @@ parentPort?.on('message', async (msg: WorkerMessage) => {
   switch (msg.type) {
     case 'init':
       try {
-        await initialize(msg);
-        parentPort?.postMessage({ type: 'ready' } as InitResponse);
+        const bundledExtensions = await initialize(msg);
+        parentPort?.postMessage({ type: 'ready', bundledExtensions } as InitResponse);
       } catch (err: unknown) {
         const error = err instanceof Error ? err.message : 'DuckDB initialization failed';
         parentPort?.postMessage({ type: 'initError', error });
@@ -109,9 +111,9 @@ parentPort?.on('message', async (msg: WorkerMessage) => {
 
 // ─── Initialization ──────────────────────────────────────────────────────────
 
-async function initialize(msg: InitRequest): Promise<void> {
+async function initialize(msg: InitRequest): Promise<string[]> {
   const { wasmDir, extensionsDir, cacheDir, extensionRepository } = msg;
-  useBundledExtensions(extensionsDir, cacheDir, extensionRepository);
+  const bundledExtensions = useBundledExtensions(extensionsDir, cacheDir, extensionRepository);
 
   const DUCKDB_BUNDLES = {
     eh: {
@@ -129,24 +131,28 @@ async function initialize(msg: InitRequest): Promise<void> {
   if (extensionRepository) {
     conn.query(`SET custom_extension_repository = '${extensionRepository.replace(/'/g, "''")}'`);
   }
+  return bundledExtensions;
 }
 
 /**
  * Serve the bundled extensions from a private cache instead of downloading
  * them. Best effort: on any failure DuckDB keeps its default behavior.
+ * Returns the names of the extensions actually served from the bundle.
  */
-function useBundledExtensions(extensionsDir?: string, cacheDir?: string, repository?: string): void {
-  if (!extensionsDir || !cacheDir) { return; }
+function useBundledExtensions(extensionsDir?: string, cacheDir?: string, repository?: string): string[] {
+  if (!extensionsDir || !cacheDir) { return []; }
   try {
     const available = seedExtensionCache({ bundledDir: extensionsDir, cacheHome: cacheDir, repository });
-    if (available === 0) { return; }
+    if (available === 0) { return []; }
     // Must be the real 'os' module object (not an ES-module copy): DuckDB-WASM
     // calls require('os').homedir() when it loads an extension. This only
     // affects this worker thread; the extension host is untouched.
     const nodeOs = require('os') as typeof import('os');
     nodeOs.homedir = () => cacheDir;
+    return bundledExtensionNames(extensionsDir);
   } catch (err: unknown) {
     console.warn('DuckCSV: bundled DuckDB extensions unavailable, falling back to downloads', err);
+    return [];
   }
 }
 

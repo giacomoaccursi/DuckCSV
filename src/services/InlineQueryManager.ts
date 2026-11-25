@@ -1,13 +1,18 @@
 /**
- * InlineQueryManager — manages inline query lifecycle.
+ * InlineQueryManager — manages the inline query lifecycle.
  *
- * Handles temp table creation with __orig_rid injection, cleanup,
- * and routing between the inline query table and the panel's default table.
+ * Runs the query into a temp table that the grid pages from, and — when a base
+ * (file) table is given — works out which result cells can be edited, i.e. map
+ * to exactly one cell of that table (see QueryEditability.ts for the layers).
+ * The original query text is always what decides the displayed rows: if it
+ * can't be safely rewritten, it runs as-is and the result is read-only.
  */
 
 import { IQueryEngine } from './IQueryEngine';
-import { TableManager, uniqueTempName } from './TableManager';
-import { isInternalColumn, ROW_ID_COLUMN } from '../shared/internalColumns';
+import { TableManager, TableMeta, uniqueTempName } from './TableManager';
+import { SqlBuilder } from './SqlBuilder';
+import { isInternalColumn, ORIG_RID_COLUMN } from '../shared/internalColumns';
+import { planEditableQuery, verifyEditablePlan } from './QueryEditability';
 
 export interface InlineQueryResult {
   tempTableName: string;
@@ -15,12 +20,35 @@ export interface InlineQueryResult {
   error?: string;
 }
 
+/** Where an edit of a result cell must go, and what the user is looking at. */
+export interface InlineEditTarget {
+  baseTable: string;
+  baseColumnIndex: number;
+  /** Value displayed in the result cell (null = SQL NULL). */
+  shown: string | null;
+}
+
+export class InlineEditError extends Error {}
+
+const isCancel = (err: unknown) => err instanceof Error && err.message.includes('cancelled');
+
+/** The editability layers (replaceable in tests to check each layer in isolation). */
+export interface EditabilityLayers {
+  plan: typeof planEditableQuery;
+  verify: typeof verifyEditablePlan;
+}
+const DEFAULT_LAYERS: EditabilityLayers = { plan: planEditableQuery, verify: verifyEditablePlan };
+
 export class InlineQueryManager {
   private inlineTable: string | null = null;
+  /** Per result column: index of the base column it edits, or null (read-only). */
+  private editMap: (number | null)[] | null = null;
+  private editBase: string | null = null;
 
   constructor(
     private readonly engine: IQueryEngine,
-    private readonly tableManager: TableManager
+    private readonly tableManager: TableManager,
+    private readonly layers: EditabilityLayers = DEFAULT_LAYERS
   ) {}
 
   /** Whether an inline query is currently active. */
@@ -38,70 +66,166 @@ export class InlineQueryManager {
     return this.inlineTable || defaultTable;
   }
 
+  /** Per result column: can it be edited? undefined when no inline query is shown. */
+  getEditableColumns(): boolean[] | undefined {
+    if (!this.inlineTable) { return undefined; }
+    const meta = this.tableManager.getTableMeta(this.inlineTable);
+    const count = meta?.headers.length ?? 0;
+    return Array.from({ length: count }, (_, i) => (this.editMap?.[i] ?? null) !== null);
+  }
+
   /**
-   * Execute a SQL query inline: creates a temp table with optional __orig_rid.
-   * Returns the temp table name, or an error/cancelled indicator.
+   * Execute a SQL query inline into a temp table.
+   * @param editBase the panel's file table: when given, edits of the result may
+   *   be allowed for cells that provably map to one of its cells.
    */
-  async executeInline(sql: string): Promise<InlineQueryResult> {
+  async executeInline(sql: string, editBase?: TableMeta): Promise<InlineQueryResult> {
     const tempName = uniqueTempName('__inline_qr_');
-    const trimmedSql = sql.trim();
+    const tempQ = SqlBuilder.quote(tempName);
+    const original = sql.trim();
+    let map: (number | null)[] | null = null;
 
-    // Try to inject the stable row id into the SELECT for edit support
-    // (only resolves when the query reads a single table loaded from a file)
-    const withRowid = trimmedSql.replace(/^SELECT\s/i, `SELECT "${ROW_ID_COLUMN}" as __orig_rid, `);
-    let hasOrigRid = false;
-
-    try {
-      await this.engine.query(`CREATE TEMP TABLE "${tempName}" AS ${withRowid}`);
-      hasOrigRid = true;
-    } catch (firstErr: unknown) {
-      if (firstErr instanceof Error && firstErr.message.includes('cancelled')) {
-        return { tempTableName: '', cancelled: true };
-      }
-      // Fallback: rowid injection failed (e.g. aggregation, JOIN). Create without it.
+    // Layers 1/1b: analyze and run the rewritten query (row id appended)
+    const plan = editBase ? await this.layers.plan(this.engine, original, editBase) : null;
+    let created = false;
+    if (plan) {
       try {
-        await this.engine.query(`DROP TABLE IF EXISTS "${tempName}"`);
-        await this.engine.query(`CREATE TEMP TABLE "${tempName}" AS ${trimmedSql}`);
+        await this.engine.query(`CREATE TEMP TABLE ${tempQ} AS ${plan.sql}`);
+        created = true;
       } catch (err: unknown) {
-        if (err instanceof Error && err.message.includes('cancelled')) {
-          return { tempTableName: '', cancelled: true };
-        }
-        const msg = err instanceof Error ? err.message : 'Query failed';
-        return { tempTableName: '', error: msg };
+        if (isCancel(err)) { return { tempTableName: '', cancelled: true }; }
+        await this.engine.query(`DROP TABLE IF EXISTS ${tempQ}`).catch(() => { /* best effort */ });
       }
     }
 
-    // Get schema + count (exclude __orig_rid from visible headers)
-    const schemaResult = await this.engine.query(
-      `SELECT column_name, data_type FROM information_schema.columns WHERE table_name = '${tempName}' ORDER BY ordinal_position`
-    );
-    const visible = schemaResult.rows.filter(r => !isInternalColumn(r[0]));
-    const countResult = await this.engine.query(`SELECT COUNT(*) FROM "${tempName}"`);
+    let visible = created ? await this.visibleColumns(tempName) : [];
+    if (created && plan && editBase) {
+      // Layers 1c/2: same rows as the original query, values match the file
+      // (never throws: any error, including a cancel, means "not verified")
+      map = await this.layers.verify(this.engine, tempName, original, editBase, visible.map(c => c.name), plan.candidates);
+      if (!map) {
+        await this.engine.query(`DROP TABLE IF EXISTS ${tempQ}`).catch(() => { /* best effort */ });
+        created = false;
+      }
+    }
+
+    // Read-only path: the original query, exactly as written
+    if (!created) {
+      try {
+        await this.engine.query(`CREATE TEMP TABLE ${tempQ} AS ${original}`);
+      } catch (err: unknown) {
+        if (isCancel(err)) { return { tempTableName: '', cancelled: true }; }
+        return { tempTableName: '', error: err instanceof Error ? err.message : 'Query failed' };
+      }
+      visible = await this.visibleColumns(tempName);
+      map = null;
+    }
+
+    const countResult = await this.engine.query(`SELECT COUNT(*) FROM ${tempQ}`);
 
     // Drop previous inline query table
     await this.clear();
 
-    // Register temp table
     this.inlineTable = tempName;
+    this.editMap = map && map.some(c => c !== null) ? map : null;
+    this.editBase = this.editMap ? editBase!.name : null;
     this.tableManager.registerTable({
       name: tempName, filePath: '', delimiter: 'Comma', delimiterChar: ',',
-      headers: visible.map(r => r[0]),
-      columnTypes: visible.map(r => r[1]),
-      originalTypes: visible.map(r => r[1]),
+      headers: visible.map(c => c.name),
+      columnTypes: visible.map(c => c.type),
+      originalTypes: visible.map(c => c.type),
       rowCount: Number(countResult.rows[0][0]),
-      useOrigRid: hasOrigRid,
+      useOrigRid: this.editMap !== null,
     });
 
     return { tempTableName: tempName };
   }
 
+  /**
+   * Resolve an edit of result cell (rowid, columnIndex) to a file cell.
+   * Throws InlineEditError with a user-facing message when it isn't allowed.
+   */
+  async resolveEdit(rowid: number, columnIndex: number): Promise<InlineEditTarget> {
+    if (!this.inlineTable || !this.editMap || !this.editBase) {
+      throw new InlineEditError(
+        "This query result is read-only: it doesn't map row by row to the file. Clear the query to edit the table."
+      );
+    }
+    const baseColumnIndex = this.editMap[columnIndex];
+    if (baseColumnIndex === null || baseColumnIndex === undefined) {
+      throw new InlineEditError(
+        "This column of the query result can't be edited: it isn't a column of the file (computed, renamed ambiguously, or replaced)."
+      );
+    }
+    const meta = this.tableManager.getTableMeta(this.inlineTable)!;
+    const col = SqlBuilder.quote(meta.headers[columnIndex]);
+    const shown = await this.engine.query(
+      `SELECT CAST(${col} AS VARCHAR), ${col} IS NULL FROM ${SqlBuilder.quote(this.inlineTable)} ` +
+      `WHERE ${SqlBuilder.quote(ORIG_RID_COLUMN)} = ${rowid} LIMIT 1`
+    );
+    if (shown.rows.length === 0) {
+      throw new InlineEditError('This row is no longer part of the query result. Run the query again.');
+    }
+    return {
+      baseTable: this.editBase,
+      baseColumnIndex,
+      shown: shown.rows[0][1] === 'true' ? null : shown.rows[0][0],
+    };
+  }
+
+  /** Text currently displayed in a result cell ('' for NULL or unknown). */
+  async displayedText(rowid: number, columnIndex: number): Promise<string> {
+    const meta = this.inlineTable ? this.tableManager.getTableMeta(this.inlineTable) : undefined;
+    if (!meta || columnIndex < 0 || columnIndex >= meta.headers.length) { return ''; }
+    const rid = meta.useOrigRid ? SqlBuilder.quote(ORIG_RID_COLUMN) : 'rowid';
+    const result = await this.engine.query(
+      `SELECT CAST(${SqlBuilder.quote(meta.headers[columnIndex])} AS VARCHAR) FROM ${SqlBuilder.quote(this.inlineTable!)} WHERE ${rid} = ${rowid} LIMIT 1`
+    );
+    return result.rows[0]?.[0] ?? '';
+  }
+
+  /**
+   * After the base table changed for some rows (edit, undo, redo), copy the new
+   * values into the displayed result so it keeps showing what will be saved.
+   */
+  async syncRowsFromBase(rowids: number[]): Promise<void> {
+    if (!this.inlineTable || !this.editMap || !this.editBase || rowids.length === 0) { return; }
+    const inlineMeta = this.tableManager.getTableMeta(this.inlineTable);
+    const baseMeta = this.tableManager.getTableMeta(this.editBase);
+    if (!inlineMeta || !baseMeta?.rowIdColumn) { return; }
+
+    const q = SqlBuilder.quote;
+    const temp = q(this.inlineTable);
+    let changed = false;
+    for (let i = 0; i < this.editMap.length; i++) {
+      const baseIndex = this.editMap[i];
+      if (baseIndex === null) { continue; }
+      const resultCol = q(inlineMeta.headers[i]);
+      const update =
+        `UPDATE ${temp} SET ${resultCol} = t.${q(baseMeta.headers[baseIndex])} FROM ${q(this.editBase)} t ` +
+        `WHERE t.${q(baseMeta.rowIdColumn)} = ${temp}.${q(ORIG_RID_COLUMN)} AND ${temp}.${q(ORIG_RID_COLUMN)} IN (${rowids.join(', ')})`;
+      try {
+        await this.engine.query(update);
+      } catch {
+        // The base column was widened (e.g. text typed into a number): widen the result column too
+        await this.engine.query(`ALTER TABLE ${temp} ALTER COLUMN ${resultCol} TYPE VARCHAR`);
+        await this.engine.query(update);
+        inlineMeta.columnTypes[i] = 'VARCHAR';
+      }
+      changed = true;
+    }
+    if (changed) { this.tableManager.invalidateView(); }
+  }
+
   /** Drop the inline query temp table and unregister it. */
   async clear(): Promise<void> {
     if (this.inlineTable) {
-      await this.engine.query(`DROP TABLE IF EXISTS "${this.inlineTable}"`);
+      await this.engine.query(`DROP TABLE IF EXISTS ${SqlBuilder.quote(this.inlineTable)}`);
       this.tableManager.unregisterTable(this.inlineTable);
       this.inlineTable = null;
     }
+    this.editMap = null;
+    this.editBase = null;
   }
 
   /** Reset state without dropping (used after engine cancel/restart). */
@@ -110,6 +234,16 @@ export class InlineQueryManager {
       this.tableManager.unregisterTable(this.inlineTable);
       this.inlineTable = null;
     }
+    this.editMap = null;
+    this.editBase = null;
     this.tableManager.invalidateView();
+  }
+
+  private async visibleColumns(table: string): Promise<{ name: string; type: string }[]> {
+    const escaped = table.replace(/'/g, "''");
+    const schema = await this.engine.query(
+      `SELECT column_name, data_type FROM information_schema.columns WHERE table_name = '${escaped}' ORDER BY ordinal_position`
+    );
+    return schema.rows.filter(r => !isInternalColumn(r[0])).map(r => ({ name: r[0], type: r[1] }));
   }
 }

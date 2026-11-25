@@ -15,6 +15,8 @@ export interface Command {
   execute(): Promise<void>;
   undo(): Promise<void>;
   readonly description: string;
+  /** Ids of the rows this command changes (to refresh what is displayed). */
+  readonly rowids: number[];
 }
 
 export class EditCellCommand implements Command {
@@ -30,6 +32,8 @@ export class EditCellCommand implements Command {
   ) {
     this.description = `Edit cell [${rowid}, ${columnIndex}]`;
   }
+
+  get rowids(): number[] { return [this.rowid]; }
 
   setPreviousValue(value: string): void {
     this.previousValue = value;
@@ -57,6 +61,8 @@ export class InsertRowCommand implements Command {
 
   getInsertedRowid(): number { return this.inserted?.id ?? -1; }
 
+  get rowids(): number[] { return this.inserted ? [this.inserted.id] : []; }
+
   async execute(): Promise<void> {
     if (this.inserted) {
       // Redo: same id and position as the first time
@@ -83,7 +89,7 @@ export class DeleteRowsCommand implements Command {
   constructor(
     private readonly tableManager: TableManager,
     private readonly tableName: string,
-    private readonly rowids: number[]
+    readonly rowids: number[]
   ) {
     this.description = rowids.length === 1 ? `Delete row ${rowids[0]}` : `Delete ${rowids.length} rows`;
   }

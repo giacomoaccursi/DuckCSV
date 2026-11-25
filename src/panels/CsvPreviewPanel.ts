@@ -6,7 +6,8 @@
 import * as vscode from 'vscode';
 import { basename } from 'path';
 import { TableExporter } from '../services/TableExporter';
-import { TableManager } from '../services/TableManager';
+import { TableManager, TableMeta } from '../services/TableManager';
+import { InlineEditError } from '../services/InlineQueryManager';
 import { EngineRestartReason } from '../services/IQueryEngine';
 import { Services } from '../services/Services';
 import { defaultSidePanelOpener } from './SidePanelOpener';
@@ -30,6 +31,7 @@ export class CsvPreviewPanel extends BasePanel {
   private isDirty: boolean = false;
   private lastMtime: number = 0;
   private reloading: boolean = false;
+  private mutationQueue: Promise<void> = Promise.resolve();
 
   // ─── Public API ──────────────────────────────────────────────────────────
 
@@ -127,26 +129,27 @@ export class CsvPreviewPanel extends BasePanel {
         await this.loadDocument();
         this.sendHistory();
         return true;
+      // Mutations run one at a time, in the order they were requested
       case 'editCell':
-        await this.handleEditCell(message.rowid, message.columnIndex, message.value);
+        await this.serialize(() => this.handleEditCell(message.rowid, message.columnIndex, message.value));
         return true;
       case 'addRow':
-        await this.handleAddRow();
+        await this.serialize(() => this.handleAddRow());
         return true;
       case 'addRowAt':
-        await this.handleAddRowAt(message.rowid, message.position);
+        await this.serialize(() => this.handleAddRowAt(message.rowid, message.position));
         return true;
       case 'deleteRow':
-        await this.handleDeleteRow(message.rowid);
+        await this.serialize(() => this.handleDeleteRow(message.rowid));
         return true;
       case 'deleteRows':
-        await this.handleDeleteRows(message.rowids);
+        await this.serialize(() => this.handleDeleteRows(message.rowids));
         return true;
       case 'save':
-        await this.handleSave();
+        await this.serialize(() => this.handleSave());
         return true;
       case 'saveAs':
-        await this.handleSaveAs();
+        await this.serialize(() => this.handleSaveAs());
         return true;
       case 'cancelQuery':
         // Restarts the shared engine; every panel (this one included) reloads
@@ -154,10 +157,10 @@ export class CsvPreviewPanel extends BasePanel {
         this.engine.cancel();
         return true;
       case 'undo':
-        await this.handleUndo();
+        await this.serialize(() => this.handleUndo());
         return true;
       case 'redo':
-        await this.handleRedo();
+        await this.serialize(() => this.handleRedo());
         return true;
       case 'openWorkspace':
         await vscode.commands.executeCommand('duckcsv.workspace', this.currentUri);
@@ -263,10 +266,12 @@ export class CsvPreviewPanel extends BasePanel {
   // ─── Edit Handlers ───────────────────────────────────────────────────────
 
   private async handleEditCell(rowid: number, columnIndex: number, value: string): Promise<void> {
+    if (this.inlineQuery.isActive()) {
+      return this.handleInlineEdit(rowid, columnIndex, value);
+    }
+    let previousValue = '';
     try {
-      const meta = this.tableManager.getTableMeta(this.tableName);
-      const previousValue = meta ? await this.tableManager.getCellText(this.tableName, rowid, columnIndex) : '';
-
+      previousValue = await this.tableManager.getCellText(this.tableName, rowid, columnIndex);
       const cmd = new EditCellCommand(this.tableManager, this.tableName, rowid, columnIndex, value);
       cmd.setPreviousValue(previousValue);
       await this.commandHistory.execute(cmd);
@@ -275,11 +280,60 @@ export class CsvPreviewPanel extends BasePanel {
       const updatedMeta = this.tableManager.getTableMeta(this.tableName);
       this.postMessage({ type: 'cellEditConfirm', data: { rowid, columnIndex, value, columnTypes: updatedMeta?.columnTypes } });
     } catch (error: unknown) {
-      this.postError(error);
+      this.rejectEdit(rowid, columnIndex, previousValue, error);
     }
   }
 
+  /**
+   * Edit of a cell of an inline query result. Allowed only when the result
+   * column maps to a file column (InlineQueryManager) AND the file cell still
+   * holds the value shown (layer 3): otherwise nothing is written.
+   */
+  private async handleInlineEdit(rowid: number, columnIndex: number, value: string): Promise<void> {
+    try {
+      const target = await this.inlineQuery.resolveEdit(rowid, columnIndex);
+      const current = await this.tableManager.getCellState(target.baseTable, rowid, target.baseColumnIndex);
+      if (current === undefined) {
+        throw new InlineEditError('This row no longer exists in the file. Run the query again.');
+      }
+      if (current !== target.shown) {
+        throw new InlineEditError('The file changed since the query ran: this cell no longer holds the value shown. Run the query again.');
+      }
+
+      const cmd = new EditCellCommand(this.tableManager, target.baseTable, rowid, target.baseColumnIndex, value);
+      cmd.setPreviousValue(current ?? '');
+      await this.commandHistory.execute(cmd);
+      await this.inlineQuery.syncRowsFromBase([rowid]);
+
+      this.markDirty();
+      const inlineMeta = this.tableManager.getTableMeta(this.inlineQuery.getActiveTable() ?? '');
+      this.postMessage({ type: 'cellEditConfirm', data: { rowid, columnIndex, value, columnTypes: inlineMeta?.columnTypes } });
+    } catch (error: unknown) {
+      // Put back exactly what the result shows (nothing was written)
+      const displayed = await this.inlineQuery.displayedText(rowid, columnIndex).catch(() => '');
+      this.rejectEdit(rowid, columnIndex, displayed, error);
+    }
+  }
+
+  /** Tell the webview to put the cell back as it was, and why. */
+  private rejectEdit(rowid: number, columnIndex: number, value: string, error: unknown): void {
+    this.postMessage({ type: 'cellEditRejected', data: { rowid, columnIndex, value } });
+    this.postError(error);
+  }
+
+  /** Run mutations one at a time (edits, inserts, deletes, undo/redo, save). */
+  private serialize(task: () => Promise<void>): Promise<void> {
+    const run = this.mutationQueue.then(task, task);
+    this.mutationQueue = run.catch(() => { /* errors are reported by each task */ });
+    return run;
+  }
+
+  protected getInlineEditBase(): TableMeta | undefined {
+    return this.tableManager.getTableMeta(this.tableName);
+  }
+
   private async handleAddRow(): Promise<void> {
+    if (this.rejectRowChangeDuringQuery()) { return; }
     // Appending clears filters/search so the new row is visible
     this.viewState.applyFilters({});
     this.viewState.applySearch('');
@@ -298,8 +352,16 @@ export class CsvPreviewPanel extends BasePanel {
     await this.runRowCommand(new DeleteRowsCommand(this.tableManager, this.tableName, rowids));
   }
 
+  /** Rows can't be inserted/deleted while a query result is shown (positions are the result's). */
+  private rejectRowChangeDuringQuery(): boolean {
+    if (!this.inlineQuery.isActive()) { return false; }
+    this.postError(new Error("Rows can't be inserted or deleted while a query result is shown. Clear the query to edit the table."));
+    return true;
+  }
+
   /** Run an insert/delete through the undo history and report the real row counts. */
   private async runRowCommand(cmd: Command): Promise<void> {
+    if (this.rejectRowChangeDuringQuery()) { return; }
     try {
       await this.commandHistory.execute(cmd);
       this.markDirty();
@@ -326,7 +388,8 @@ export class CsvPreviewPanel extends BasePanel {
   private async handleUndo(): Promise<void> {
     if (!this.commandHistory.canUndo()) { return; }
     try {
-      await this.commandHistory.undo();
+      const cmd = await this.commandHistory.undo();
+      await this.inlineQuery.syncRowsFromBase(cmd?.rowids ?? []);
       this.tableManager.invalidateView();
       this.markDirty();
       await this.sendCurrentPage();
@@ -338,7 +401,8 @@ export class CsvPreviewPanel extends BasePanel {
   private async handleRedo(): Promise<void> {
     if (!this.commandHistory.canRedo()) { return; }
     try {
-      await this.commandHistory.redo();
+      const cmd = await this.commandHistory.redo();
+      await this.inlineQuery.syncRowsFromBase(cmd?.rowids ?? []);
       this.tableManager.invalidateView();
       this.markDirty();
       await this.sendCurrentPage();

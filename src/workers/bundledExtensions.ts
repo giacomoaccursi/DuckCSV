@@ -42,6 +42,20 @@ function sameContent(a: string, b: string): boolean {
   return hash(a) === hash(b);
 }
 
+/** Names of the bundled extensions (e.g. "json") found in `bundledDir`. */
+export function bundledExtensionNames(bundledDir: string): string[] {
+  if (!existsSync(bundledDir)) { return []; }
+  const names = new Set<string>();
+  for (const version of readdirSync(bundledDir)) {
+    for (const platform of readdirSync(join(bundledDir, version))) {
+      for (const file of readdirSync(join(bundledDir, version, platform))) {
+        if (file.endsWith('.duckdb_extension.wasm')) { names.add(file.replace('.duckdb_extension.wasm', '')); }
+      }
+    }
+  }
+  return [...names].sort();
+}
+
 /**
  * Copy bundled extensions into the private cache (only missing or different
  * files). Returns the number of extension files available in the cache.

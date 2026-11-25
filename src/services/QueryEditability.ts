@@ -1,0 +1,236 @@
+/**
+ * QueryEditability — decides which cells of an inline query result can be
+ * edited, i.e. map to exactly one cell of the panel's file table.
+ *
+ * Layers (each one fails closed, i.e. towards read-only):
+ *
+ *  1. AST analysis (DuckDB's own parser, json_serialize_sql): only a plain
+ *     SELECT over the panel's table, and per column only direct references to
+ *     one of its columns. The stable row id is appended to the SELECT list.
+ *  1b. The rewritten query must run.
+ *  1c. Its rows must equal the original query's rows (EXCEPT ALL both ways):
+ *     a rewriting mistake can never change what the user sees.
+ *  2. Data check: every candidate column must equal the file cell of the same
+ *     row, for every row of the result.
+ *  3. (at edit time, see CsvPreviewPanel) the file cell must still hold the
+ *     value the user sees.
+ */
+
+import { IQueryEngine } from './IQueryEngine';
+import { SqlBuilder } from './SqlBuilder';
+import { ORIG_RID_COLUMN } from '../shared/internalColumns';
+
+/** The table a query result may edit (the panel's file table). */
+export interface EditBase {
+  name: string;
+  headers: string[];
+  rowIdColumn?: string;
+}
+
+/** Output of the AST analysis. */
+export interface AstAnalysis {
+  /** Per result column (in order): index of the base column it references, or null. */
+  candidates: (number | null)[];
+  /** Name to qualify the injected row id with (table alias or table name). */
+  qualifier: string;
+}
+
+export interface EditPlan {
+  /** SQL to execute: the original query with the row id appended as __orig_rid. */
+  sql: string;
+  candidates: (number | null)[];
+}
+
+// The serialized AST is an untyped JSON document produced by DuckDB.
+type Ast = any;
+
+const lc = (s: string) => s.toLowerCase();
+
+/**
+ * The serialized AST contains 64-bit integers (e.g. query_location =
+ * 18446744073709551615 for "no location") that JSON.parse would round, making
+ * the document invalid for json_deserialize_sql. Integers that don't fit a JS
+ * number exactly are turned into marked strings before parsing and restored
+ * after stringifying. A small scanner skips string contents, so only real JSON
+ * numbers are touched.
+ */
+function mapJsonTokens(json: string, onNumber: (n: string) => string, onString: (s: string) => string): string {
+  let out = '';
+  let i = 0;
+  while (i < json.length) {
+    const ch = json[i];
+    if (ch === '"') {
+      let j = i + 1;
+      while (j < json.length && json[j] !== '"') { j += json[j] === '\\' ? 2 : 1; }
+      out += onString(json.slice(i, j + 1));
+      i = j + 1;
+    } else if (ch === '-' || (ch >= '0' && ch <= '9')) {
+      let j = i + 1;
+      while (j < json.length && /[0-9eE+.\-]/.test(json[j])) { j++; }
+      out += onNumber(json.slice(i, j));
+      i = j;
+    } else {
+      out += ch;
+      i++;
+    }
+  }
+  return out;
+}
+
+export function parseAstJson(json: string): { ast: Ast; stringify: (ast: Ast) => string } {
+  const marker = `__duckcsv_int_${Math.random().toString(36).slice(2)}_`;
+  const protectedJson = mapJsonTokens(
+    json,
+    n => (/^-?\d+$/.test(n) && !Number.isSafeInteger(Number(n)) ? `"${marker}${n}"` : n),
+    str => str,
+  );
+  return {
+    ast: JSON.parse(protectedJson),
+    stringify: (ast: Ast) => mapJsonTokens(
+      JSON.stringify(ast),
+      n => n,
+      str => (str.startsWith(`"${marker}`) ? str.slice(marker.length + 1, -1) : str),
+    ),
+  };
+}
+const sqlString = (s: string) => `'${s.replace(/'/g, "''")}'`;
+
+/**
+ * Layer 1 — pure analysis of a json_serialize_sql document.
+ * Returns null when the result cannot map to rows of `base` at all.
+ */
+export function analyzeSelectAst(ast: Ast, base: EditBase): AstAnalysis | null {
+  if (!ast || ast.error || !Array.isArray(ast.statements) || ast.statements.length !== 1) { return null; }
+  const node = ast.statements[0]?.node;
+  if (!node || node.type !== 'SELECT_NODE') { return null; }
+
+  // One result row per file row: no CTEs, grouping, aggregation forcing, HAVING, DISTINCT
+  if ((node.cte_map?.map?.length ?? 0) > 0) { return null; }
+  if ((node.group_expressions?.length ?? 0) > 0 || (node.group_sets?.length ?? 0) > 0) { return null; }
+  if (node.aggregate_handling && node.aggregate_handling !== 'STANDARD_HANDLING') { return null; }
+  if (node.having) { return null; }
+  if ((node.modifiers ?? []).some((m: Ast) => m?.type === 'DISTINCT_MODIFIER')) { return null; }
+
+  // FROM exactly the panel's table, without column renames or time travel
+  const from = node.from_table;
+  if (!from || from.type !== 'BASE_TABLE') { return null; }
+  if (lc(from.table_name ?? '') !== lc(base.name)) { return null; }
+  if (from.schema_name && lc(from.schema_name) !== 'main') { return null; }
+  if (from.catalog_name) { return null; }
+  if ((from.column_name_alias?.length ?? 0) > 0 || from.at_clause) { return null; }
+  if (!Array.isArray(node.select_list)) { return null; }
+
+  const qualifier: string = from.alias || from.table_name;
+  const headerIndex = new Map(base.headers.map((h, i) => [lc(h), i] as const));
+  const earlierAliases = new Set<string>();
+  const candidates: (number | null)[] = [];
+
+  for (const item of node.select_list) {
+    if (item?.class === 'STAR') {
+      // COLUMNS(...) / qualified excludes: result columns can't be known here
+      if (item.columns || item.expr || (item.qualified_exclude_list?.length ?? 0) > 0) { return null; }
+      if (item.relation_name && lc(item.relation_name) !== lc(qualifier)) { return null; }
+      const excluded = new Set((item.exclude_list ?? []).map((n: string) => lc(n)));
+      const replaced = new Set((item.replace_list ?? []).map((r: Ast) => lc(String(r?.key ?? ''))));
+      // RENAME only changes result names, not where values come from
+      base.headers.forEach((h, i) => {
+        if (excluded.has(lc(h))) { return; }
+        candidates.push(replaced.has(lc(h)) ? null : i);
+      });
+      continue;
+    }
+
+    let mapped: number | null = null;
+    if (item?.class === 'COLUMN_REF' && Array.isArray(item.column_names)) {
+      const parts: string[] = item.column_names;
+      let name: string | null = null;
+      if (parts.length === 1) { name = parts[0]; }
+      else if (parts.length === 2 && lc(parts[0]) === lc(qualifier)) { name = parts[1]; } // not a struct field
+      // A bare name equal to an earlier alias is ambiguous (alias vs column)
+      if (name !== null && !(parts.length === 1 && earlierAliases.has(lc(name)))) {
+        mapped = headerIndex.get(lc(name)) ?? null;
+      }
+    }
+    candidates.push(mapped);
+    if (item?.alias) { earlierAliases.add(lc(item.alias)); }
+  }
+
+  return { candidates, qualifier };
+}
+
+/**
+ * Layers 1 + 1b preparation: analyze `sql` and build the rewritten query.
+ * Returns null (read-only) on any doubt or error.
+ */
+export async function planEditableQuery(engine: IQueryEngine, sql: string, base: EditBase): Promise<EditPlan | null> {
+  if (!base.rowIdColumn) { return null; }
+  try {
+    // Without the bundled json extension DuckDB would try to download it
+    // (and hang offline): never call json_serialize_sql in that case.
+    if (!(await engine.hasBundledExtension?.('json'))) { return null; }
+
+    const serialized = await engine.query(`SELECT json_serialize_sql(${sqlString(sql)})`);
+    const { ast, stringify } = parseAstJson(serialized.rows[0]?.[0] ?? 'null');
+    const analysis = analyzeSelectAst(ast, base);
+    if (!analysis || !analysis.candidates.some(c => c !== null)) { return null; }
+
+    // Append (not prepend: ORDER BY 1 and other positional references stay valid)
+    ast.statements[0].node.select_list.push({
+      class: 'COLUMN_REF', type: 'COLUMN_REF', alias: ORIG_RID_COLUMN, query_location: 0,
+      column_names: [analysis.qualifier, base.rowIdColumn],
+    });
+    const rewritten = await engine.query(`SELECT json_deserialize_sql(${sqlString(stringify(ast))})`);
+    const rewrittenSql = rewritten.rows[0]?.[0];
+    if (!rewrittenSql) { return null; }
+    return { sql: rewrittenSql, candidates: analysis.candidates };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Layers 1c + 2: given the temp table holding the REWRITTEN result, return the
+ * final per-column map (base column index or null), or null when the result
+ * must be discarded (it differs from the original query, or can't be checked).
+ */
+export async function verifyEditablePlan(
+  engine: IQueryEngine,
+  tempTable: string,
+  originalSql: string,
+  base: EditBase,
+  visibleHeaders: string[],
+  candidates: (number | null)[],
+): Promise<(number | null)[] | null> {
+  if (!base.rowIdColumn || visibleHeaders.length !== candidates.length) { return null; }
+  const q = SqlBuilder.quote;
+  const temp = q(tempTable);
+  const original = originalSql.trim().replace(/;+\s*$/, '');
+  try {
+    // 1c. Same rows as the original query (multiset equality, column by position)
+    const tempRows = `SELECT * EXCLUDE (${q(ORIG_RID_COLUMN)}) FROM ${temp}`;
+    const origRows = `SELECT * FROM (${original})`;
+    const diff = await engine.query(
+      `SELECT (SELECT count(*) FROM (${origRows} EXCEPT ALL ${tempRows})), ` +
+      `(SELECT count(*) FROM (${tempRows} EXCEPT ALL ${origRows}))`
+    );
+    if (Number(diff.rows[0][0]) !== 0 || Number(diff.rows[0][1]) !== 0) { return null; }
+
+    // 2. Every candidate value equals the file cell of the same row
+    const mapped = candidates.map((c, i) => ({ c, i })).filter(x => x.c !== null) as { c: number; i: number }[];
+    const checks = mapped.map(({ c, i }) =>
+      `count(*) FILTER (WHERE r.${q(visibleHeaders[i])} IS DISTINCT FROM t.${q(base.headers[c])})`
+    );
+    const result = await engine.query(
+      `SELECT count(*) FILTER (WHERE t.${q(base.rowIdColumn)} IS NULL)${checks.length ? ', ' + checks.join(', ') : ''} ` +
+      `FROM ${temp} r LEFT JOIN ${q(base.name)} t ON t.${q(base.rowIdColumn)} = r.${q(ORIG_RID_COLUMN)}`
+    );
+    const row = result.rows[0];
+    if (Number(row[0]) !== 0) { return null; } // a result row without its file row
+
+    const final = [...candidates];
+    mapped.forEach(({ i }, k) => { if (Number(row[1 + k]) !== 0) { final[i] = null; } });
+    return final;
+  } catch {
+    return null;
+  }
+}
