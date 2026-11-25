@@ -23,7 +23,7 @@ import { buildSync } from 'esbuild';
 import { Uri } from 'vscode';
 import { TableManager } from '../../src/services/TableManager';
 import { TableExporter } from '../../src/services/TableExporter';
-import { DeleteRowCommand } from '../../src/services/CommandHistory';
+import { DeleteRowsCommand } from '../../src/services/CommandHistory';
 
 const ROOT = join(__dirname, '..', '..');
 const DUCKDB_DIST = join(ROOT, 'node_modules', '@duckdb', 'duckdb-wasm', 'dist');
@@ -184,7 +184,7 @@ describe('Value serialization via real duckdb-worker', () => {
       const meta = tm.getTableMeta('people')!;
       tm.registerTable({ ...meta, name: 'undo_t', filePath: '' });
 
-      const cmd = new DeleteRowCommand(tm, engine as any, 'undo_t', 0);
+      const cmd = new DeleteRowsCommand(tm, 'undo_t', [0]);
       await cmd.execute();
       await cmd.undo();
 

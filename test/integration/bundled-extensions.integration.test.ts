@@ -129,7 +129,7 @@ describe('Bundled DuckDB extensions', () => {
     it('TableManager opens a Parquet file', async () => {
       const e = engine();
       await e.query(`CREATE TABLE src AS SELECT * FROM (VALUES (1, 'Alice'), (2, 'Bob')) v(id, name)`);
-      const bytes = await withTimeout(e.exportParquet('src'));
+      const bytes = await withTimeout(e.exportParquet('SELECT * FROM src'));
       const dir = mkdtempSync(join(tmpdir(), 'duckcsv-pq-'));
       try {
         const file = join(dir, 'people.parquet');

@@ -7,6 +7,7 @@
 
 import { IQueryEngine } from './IQueryEngine';
 import { TableManager, uniqueTempName } from './TableManager';
+import { isInternalColumn, ROW_ID_COLUMN } from '../shared/internalColumns';
 
 export interface InlineQueryResult {
   tempTableName: string;
@@ -45,8 +46,9 @@ export class InlineQueryManager {
     const tempName = uniqueTempName('__inline_qr_');
     const trimmedSql = sql.trim();
 
-    // Try to inject rowid into the SELECT for edit support
-    const withRowid = trimmedSql.replace(/^SELECT\s/i, 'SELECT rowid as __orig_rid, ');
+    // Try to inject the stable row id into the SELECT for edit support
+    // (only resolves when the query reads a single table loaded from a file)
+    const withRowid = trimmedSql.replace(/^SELECT\s/i, `SELECT "${ROW_ID_COLUMN}" as __orig_rid, `);
     let hasOrigRid = false;
 
     try {
@@ -71,8 +73,9 @@ export class InlineQueryManager {
 
     // Get schema + count (exclude __orig_rid from visible headers)
     const schemaResult = await this.engine.query(
-      `SELECT column_name, data_type FROM information_schema.columns WHERE table_name = '${tempName}' AND column_name != '__orig_rid' ORDER BY ordinal_position`
+      `SELECT column_name, data_type FROM information_schema.columns WHERE table_name = '${tempName}' ORDER BY ordinal_position`
     );
+    const visible = schemaResult.rows.filter(r => !isInternalColumn(r[0]));
     const countResult = await this.engine.query(`SELECT COUNT(*) FROM "${tempName}"`);
 
     // Drop previous inline query table
@@ -82,9 +85,9 @@ export class InlineQueryManager {
     this.inlineTable = tempName;
     this.tableManager.registerTable({
       name: tempName, filePath: '', delimiter: 'Comma', delimiterChar: ',',
-      headers: schemaResult.rows.map(r => r[0]),
-      columnTypes: schemaResult.rows.map(r => r[1]),
-      originalTypes: schemaResult.rows.map(r => r[1]),
+      headers: visible.map(r => r[0]),
+      columnTypes: visible.map(r => r[1]),
+      originalTypes: visible.map(r => r[1]),
       rowCount: Number(countResult.rows[0][0]),
       useOrigRid: hasOrigRid,
     });

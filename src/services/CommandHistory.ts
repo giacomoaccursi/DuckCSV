@@ -3,11 +3,13 @@
  *
  * Each mutation is wrapped in a Command object with execute() and undo().
  * CommandHistory maintains a stack for Cmd+Z / Cmd+Shift+Z support.
+ *
+ * Rows are addressed by their stable id (see shared/internalColumns.ts), which
+ * never changes: an undone delete or a redone insert puts the row back with the
+ * same id and position, so every other command in the history stays valid.
  */
 
-import { TableManager } from './TableManager';
-import { IQueryEngine } from './IQueryEngine';
-import { SqlBuilder } from './SqlBuilder';
+import { RowSnapshot, TableManager } from './TableManager';
 
 export interface Command {
   execute(): Promise<void>;
@@ -42,69 +44,57 @@ export class EditCellCommand implements Command {
   }
 }
 
+/** Insert an empty row at the end (append) or above/below a given row. */
 export class InsertRowCommand implements Command {
   readonly description = 'Insert row';
-  private insertedRowid: number = -1;
+  private inserted: RowSnapshot | null = null;
 
   constructor(
     private readonly tableManager: TableManager,
-    private readonly tableName: string
+    private readonly tableName: string,
+    private readonly at?: { rowid: number; position: 'above' | 'below' }
   ) {}
 
-  getInsertedRowid(): number { return this.insertedRowid; }
+  getInsertedRowid(): number { return this.inserted?.id ?? -1; }
 
   async execute(): Promise<void> {
-    this.insertedRowid = await this.tableManager.addRow(this.tableName);
+    if (this.inserted) {
+      // Redo: same id and position as the first time
+      await this.tableManager.restoreRows(this.tableName, [this.inserted]);
+      return;
+    }
+    this.inserted = this.at
+      ? await this.tableManager.addRowAt(this.tableName, this.at.rowid, this.at.position)
+      : await this.tableManager.addRow(this.tableName);
   }
 
   async undo(): Promise<void> {
-    if (this.insertedRowid >= 0) {
-      await this.tableManager.deleteRow(this.tableName, this.insertedRowid);
+    if (this.inserted) {
+      await this.tableManager.deleteRows(this.tableName, [this.inserted.id]);
     }
   }
 }
 
-export class DeleteRowCommand implements Command {
+/** Delete one or more rows; undo restores them with their id, position and values. */
+export class DeleteRowsCommand implements Command {
   readonly description: string;
-  private deletedData: string[] = [];
+  private deleted: RowSnapshot[] = [];
 
   constructor(
     private readonly tableManager: TableManager,
-    private readonly engine: IQueryEngine,
     private readonly tableName: string,
-    private readonly rowid: number
+    private readonly rowids: number[]
   ) {
-    this.description = `Delete row ${rowid}`;
+    this.description = rowids.length === 1 ? `Delete row ${rowids[0]}` : `Delete ${rowids.length} rows`;
   }
 
   async execute(): Promise<void> {
-    // Save row data before deleting for undo
-    const meta = this.tableManager.getTableMeta(this.tableName);
-    if (meta) {
-      // Capture values as DuckDB-formatted text so undo restores them exactly
-      const columns = SqlBuilder.selectAsText(meta.headers);
-      const result = await this.engine.query(
-        `SELECT ${columns} FROM "${this.tableName.replace(/"/g, '""')}" WHERE rowid = ${this.rowid}`
-      );
-      if (result.rows.length > 0) {
-        this.deletedData = result.rows[0];
-      }
-    }
-    await this.tableManager.deleteRow(this.tableName, this.rowid);
+    this.deleted = await this.tableManager.snapshotRows(this.tableName, this.rowids);
+    await this.tableManager.deleteRows(this.tableName, this.rowids);
   }
 
   async undo(): Promise<void> {
-    // Re-insert the deleted row
-    const meta = this.tableManager.getTableMeta(this.tableName);
-    if (!meta || this.deletedData.length === 0) { return; }
-
-    const values = this.deletedData.map(v =>
-      v === null || v === '' ? 'NULL' : `'${v.replace(/'/g, "''")}'`
-    ).join(', ');
-    await this.engine.query(
-      `INSERT INTO "${this.tableName.replace(/"/g, '""')}" VALUES (${values})`
-    );
-    this.tableManager.invalidateView();
+    await this.tableManager.restoreRows(this.tableName, this.deleted);
   }
 }
 

@@ -10,7 +10,7 @@ import { TableManager } from '../services/TableManager';
 import { EngineRestartReason } from '../services/IQueryEngine';
 import { Services } from '../services/Services';
 import { defaultSidePanelOpener } from './SidePanelOpener';
-import { CommandHistory, EditCellCommand, InsertRowCommand, DeleteRowCommand } from '../services/CommandHistory';
+import { CommandHistory, Command, EditCellCommand, InsertRowCommand, DeleteRowsCommand } from '../services/CommandHistory';
 import { pickFormatAndSave } from '../shared/formatPicker';
 import { WebviewMessage, DataPagePayload } from '../types';
 import { buildPreviewHtml } from './buildPreviewHtml';
@@ -27,7 +27,6 @@ export class CsvPreviewPanel extends BasePanel {
   private tableName: string = '';
   private fileName: string = '';
   private fileSize: number = 0;
-  private totalRows: number = 0;
   private isDirty: boolean = false;
   private lastMtime: number = 0;
   private reloading: boolean = false;
@@ -109,7 +108,7 @@ export class CsvPreviewPanel extends BasePanel {
       columnTypes: meta.columnTypes,
       rows: result.rows,
       rowids: result.rowids,
-      totalRows: this.totalRows,
+      totalRows: meta.rowCount,
       filteredRows: result.filteredCount,
       delimiter: meta.delimiter,
       fileName: this.fileName,
@@ -213,7 +212,6 @@ export class CsvPreviewPanel extends BasePanel {
   private async doExport(outputPath: string): Promise<void> {
     this.postMessage({ type: 'saving', saving: true });
     try {
-      await this.tableManager.awaitPendingRebuild();
       await this.tableExporter.exportAuto(this.tableName, outputPath);
       this.isDirty = false;
       this.panel.title = this.fileName;
@@ -252,7 +250,6 @@ export class CsvPreviewPanel extends BasePanel {
       const tableName = this.tableName || TableManager.baseTableName(this.currentUri);
       const meta = await this.tableManager.loadTable(this.currentUri, tableName, stat.mtime);
       this.tableName = meta.name;
-      this.totalRows = meta.rowCount;
 
       this.panel.title = `${this.fileName}`;
       await this.sendCurrentPage();
@@ -268,7 +265,7 @@ export class CsvPreviewPanel extends BasePanel {
   private async handleEditCell(rowid: number, columnIndex: number, value: string): Promise<void> {
     try {
       const meta = this.tableManager.getTableMeta(this.tableName);
-      const previousValue = meta ? await this.getCellValue(rowid, columnIndex) : '';
+      const previousValue = meta ? await this.tableManager.getCellText(this.tableName, rowid, columnIndex) : '';
 
       const cmd = new EditCellCommand(this.tableManager, this.tableName, rowid, columnIndex, value);
       cmd.setPreviousValue(previousValue);
@@ -283,51 +280,40 @@ export class CsvPreviewPanel extends BasePanel {
   }
 
   private async handleAddRow(): Promise<void> {
-    try {
-      const cmd = new InsertRowCommand(this.tableManager, this.tableName);
-      await this.commandHistory.execute(cmd);
-      this.totalRows++;
-      this.markDirty();
-      this.viewState.applyFilters({});
-      this.viewState.applySearch('');
-      this.postMessage({ type: 'rowMutation', data: { totalRows: this.totalRows, filteredRows: this.totalRows } });
-    } catch (error: unknown) {
-      this.postError(error);
-    }
+    // Appending clears filters/search so the new row is visible
+    this.viewState.applyFilters({});
+    this.viewState.applySearch('');
+    await this.runRowCommand(new InsertRowCommand(this.tableManager, this.tableName));
   }
 
   private async handleAddRowAt(rowid: number, position: 'above' | 'below'): Promise<void> {
-    try {
-      await this.tableManager.addRowAt(this.tableName, rowid, position);
-      this.totalRows++;
-      this.markDirty();
-      this.postMessage({ type: 'rowMutation', data: { totalRows: this.totalRows, filteredRows: this.totalRows } });
-    } catch (error: unknown) {
-      this.postError(error);
-    }
+    await this.runRowCommand(new InsertRowCommand(this.tableManager, this.tableName, { rowid, position }));
   }
 
   private async handleDeleteRow(rowid: number): Promise<void> {
+    await this.runRowCommand(new DeleteRowsCommand(this.tableManager, this.tableName, [rowid]));
+  }
+
+  private async handleDeleteRows(rowids: number[]): Promise<void> {
+    await this.runRowCommand(new DeleteRowsCommand(this.tableManager, this.tableName, rowids));
+  }
+
+  /** Run an insert/delete through the undo history and report the real row counts. */
+  private async runRowCommand(cmd: Command): Promise<void> {
     try {
-      const cmd = new DeleteRowCommand(this.tableManager, this.engine, this.tableName, rowid);
       await this.commandHistory.execute(cmd);
-      this.totalRows--;
       this.markDirty();
-      this.postMessage({ type: 'rowMutation', data: { totalRows: this.totalRows, filteredRows: this.totalRows } });
+      this.postMessage({ type: 'rowMutation', data: await this.rowCounts() });
     } catch (error: unknown) {
       this.postError(error);
     }
   }
 
-  private async handleDeleteRows(rowids: number[]): Promise<void> {
-    try {
-      await this.tableManager.deleteRows(this.tableName, rowids);
-      this.totalRows -= rowids.length;
-      this.markDirty();
-      this.postMessage({ type: 'rowMutation', data: { totalRows: this.totalRows, filteredRows: this.totalRows } });
-    } catch (error: unknown) {
-      this.postError(error);
-    }
+  private async rowCounts(): Promise<{ totalRows: number; filteredRows: number }> {
+    const meta = this.tableManager.getTableMeta(this.tableName);
+    const totalRows = meta?.rowCount ?? 0;
+    const filteredRows = await this.tableManager.getFilteredCount(this.tableName, this.viewState);
+    return { totalRows, filteredRows };
   }
 
   // ─── Helpers ─────────────────────────────────────────────────────────────
@@ -359,19 +345,6 @@ export class CsvPreviewPanel extends BasePanel {
     } catch (error: unknown) {
       this.postError(error);
     }
-  }
-
-  private async getCellValue(rowid: number, columnIndex: number): Promise<string> {
-    try {
-      const meta = this.tableManager.getTableMeta(this.tableName);
-      if (!meta) { return ''; }
-      const colName = `"${meta.headers[columnIndex].replace(/"/g, '""')}"`;
-      const tableName = `"${this.tableName.replace(/"/g, '""')}"`;
-      const result = await this.engine.query(
-        `SELECT CAST(${colName} AS VARCHAR) FROM ${tableName} WHERE rowid = ${rowid}`
-      );
-      return result.rows[0]?.[0] || '';
-    } catch { return ''; }
   }
 
   private async reloadIfChanged(): Promise<void> {

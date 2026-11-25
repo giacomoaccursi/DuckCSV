@@ -12,6 +12,7 @@ import { defaultSidePanelOpener } from './SidePanelOpener';
 import { pickFormatAndSave } from '../shared/formatPicker';
 import { WebviewMessage, DataPagePayload } from '../types';
 import { BasePanel } from './BasePanel';
+import { isInternalColumn } from '../shared/internalColumns';
 import { EngineRestartReason } from '../services/IQueryEngine';
 import { buildQueryResultHtml } from './buildQueryResultHtml';
 
@@ -58,8 +59,10 @@ export class QueryResultPanel extends BasePanel {
     const schemaResult = await engine.query(
       `SELECT column_name, data_type FROM information_schema.columns WHERE table_name = '${tableName}' ORDER BY ordinal_position`
     );
-    const headers = schemaResult.rows.map(r => r[0]);
-    const columnTypes = schemaResult.rows.map(r => r[1]);
+    // Internal bookkeeping columns (e.g. from SELECT *) are never shown
+    const visible = schemaResult.rows.filter(r => !isInternalColumn(r[0]));
+    const headers = visible.map(r => r[0]);
+    const columnTypes = visible.map(r => r[1]);
     const countResult = await engine.query(`SELECT COUNT(*) FROM "${tableName}"`);
     const totalRows = Number(countResult.rows[0][0]);
 

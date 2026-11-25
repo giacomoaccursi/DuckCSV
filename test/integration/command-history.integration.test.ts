@@ -49,45 +49,17 @@ class TestEngine {
   dispose() { if (this.conn) { this.conn.close(); } if (this.db) { this.db.dropFiles(); } }
 }
 
-// ─── Mock TableManager (minimal, uses real SQL) ──────────────────────────────
+// ─── Real TableManager on the test engine ────────────────────────────────────
 
-class MockTableManager {
-  private engine: TestEngine;
-  private meta: any;
-
-  constructor(engine: TestEngine) { this.engine = engine; }
-
-  registerMeta(meta: any) { this.meta = meta; }
-  getTableMeta(_name: string) { return this.meta; }
-  invalidateView() {}
-
-  async updateCell(tableName: string, rowid: number, columnIndex: number, value: string) {
-    const colName = `"${this.meta.headers[columnIndex]}"`;
-    const escaped = value.replace(/'/g, "''");
-    await this.engine.query(`UPDATE "${tableName}" SET ${colName} = '${escaped}' WHERE rowid = ${rowid}`);
-  }
-
-  async addRow(tableName: string): Promise<number> {
-    const nulls = this.meta.headers.map(() => 'NULL').join(', ');
-    await this.engine.query(`INSERT INTO "${tableName}" VALUES (${nulls})`);
-    const r = await this.engine.query(`SELECT MAX(rowid) FROM "${tableName}"`);
-    return Number(r.rows[0][0]);
-  }
-
-  async deleteRow(tableName: string, rowid: number) {
-    await this.engine.query(`DELETE FROM "${tableName}" WHERE rowid = ${rowid}`);
-  }
-}
-
-// ─── Import CommandHistory ───────────────────────────────────────────────────
-
-import { CommandHistory, EditCellCommand, InsertRowCommand, DeleteRowCommand } from '../../src/services/CommandHistory';
+import { TableManager } from '../../src/services/TableManager';
+import { CommandHistory, EditCellCommand, InsertRowCommand, DeleteRowsCommand } from '../../src/services/CommandHistory';
+import { Uri } from 'vscode';
 
 // ─── Tests ───────────────────────────────────────────────────────────────────
 
 describe('CommandHistory Integration', () => {
   let engine: TestEngine;
-  let tm: MockTableManager;
+  let tm: TableManager;
   let history: CommandHistory;
   const csvPath = join(__dirname, '..', '..', 'test-cmd-history-tmp.csv');
 
@@ -95,9 +67,9 @@ describe('CommandHistory Integration', () => {
     engine = new TestEngine();
     await engine.init();
     writeFileSync(csvPath, 'Name,Age\nAlice,30\nBob,25\nCharlie,35\n');
-    await engine.query(`CREATE TABLE t AS SELECT * FROM read_csv_auto('${csvPath.replace(/'/g, "''")}', ignore_errors=true)`);
-    tm = new MockTableManager(engine);
-    tm.registerMeta({ name: 't', headers: ['Name', 'Age'], columnTypes: ['VARCHAR', 'BIGINT'], originalTypes: ['VARCHAR', 'BIGINT'] });
+    tm = new TableManager(engine as any);
+    // Row ids start as the file order (0, 1, 2) and never change afterwards
+    await tm.loadTable(Uri.file(csvPath) as any, 't');
     history = new CommandHistory();
   });
 
@@ -175,9 +147,9 @@ describe('CommandHistory Integration', () => {
     });
   });
 
-  describe('DeleteRowCommand', () => {
+  describe('DeleteRowsCommand', () => {
     it('execute removes the row', async () => {
-      const cmd = new DeleteRowCommand(tm as any, engine, 't', 0);
+      const cmd = new DeleteRowsCommand(tm, 't', [0]);
       await history.execute(cmd);
 
       const r = await engine.query(`SELECT COUNT(*) FROM t`);
@@ -185,7 +157,7 @@ describe('CommandHistory Integration', () => {
     });
 
     it('undo re-inserts the deleted row', async () => {
-      const cmd = new DeleteRowCommand(tm as any, engine, 't', 0);
+      const cmd = new DeleteRowsCommand(tm, 't', [0]);
       await history.execute(cmd);
       await history.undo();
 

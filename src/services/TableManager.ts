@@ -4,11 +4,17 @@
  * Uses a materialized view (temp table with __pos column) for fast positional pagination.
  * The view is cached and only rebuilt when sort/filter changes or after structural mutations.
  *
+ * Row identity: tables loaded from files get two internal columns (see
+ * shared/internalColumns.ts): a stable row id, used by every mutation and sent
+ * to the webview as "rowid", and a logical position defining the row order.
+ * The table is never rebuilt, so ids never change.
+ *
  * Mutation strategy:
  * - updateCell: UPDATE in-place on both table and view (no rebuild)
- * - addRow (append): INSERT + append to view (no rebuild)
- * - addRowAt (positional): INSERT + async table rebuild in background
- * - deleteRow/deleteRows: DELETE from both table and view (no rebuild)
+ * - addRow (append): INSERT at the last position + append to view
+ * - addRowAt (positional): INSERT at the midpoint position + view invalidated
+ * - deleteRows: DELETE from both table and view
+ * - restoreRows (undo of delete / redo of insert): INSERT with the same id and position
  */
 
 import { IQueryEngine } from './IQueryEngine';
@@ -17,6 +23,7 @@ import { SortState, ColumnFilters, ColumnProfile, SelectionStatsPayload } from '
 import * as vscode from 'vscode';
 import { basename, extname } from 'path';
 import { open } from 'fs/promises';
+import { isInternalColumn, INTERNAL_PREFIX, ROW_ID_COLUMN, ROW_POS_COLUMN } from '../shared/internalColumns';
 
 export interface TableMeta {
   name: string;
@@ -29,6 +36,21 @@ export interface TableMeta {
   rowCount: number;
   useOrigRid?: boolean; // Use __orig_rid column as rowid in view (for query results)
   mtime?: number; // mtime of the file when it was loaded into DuckDB
+  /** Internal stable row id column (tables loaded from files). */
+  rowIdColumn?: string;
+  /** Internal row position column (tables loaded from files). */
+  rowPosColumn?: string;
+  /** Next id for a new row. */
+  nextRowId?: number;
+  /** True while the physical scan order equals the position order (fast pagination). */
+  inOrder?: boolean;
+}
+
+/** A row captured for undo: its id, position and cell values (null = SQL NULL). */
+export interface RowSnapshot {
+  id: number;
+  pos: number;
+  values: (string | null)[];
 }
 
 export interface DataPage {
@@ -55,7 +77,6 @@ export class TableManager {
   private viewFingerprint: string = '';
   private viewTotalRows: number = 0;
   private viewBuildPromise: Promise<{ viewName: string; totalRows: number }> | null = null;
-  private pendingRebuild: Promise<void> | null = null;
 
   /**
    * Table names in use on each engine, across every TableManager (i.e. every
@@ -151,6 +172,21 @@ export class TableManager {
     const headers = schemaResult.rows.map(row => row[0]);
     const columnTypes = schemaResult.rows.map(row => row[1]);
 
+    const reserved = headers.find(h => isInternalColumn(h));
+    if (reserved) {
+      await this.engine.query(`DROP TABLE IF EXISTS ${this.q(tableName)}`);
+      throw new Error(
+        `Column "${reserved}" cannot be opened: names starting with "${INTERNAL_PREFIX}" are reserved by DuckCSV. Rename the column and try again.`
+      );
+    }
+
+    // Stable row identity + logical position (initially the file order)
+    const quoted = this.q(tableName);
+    await this.engine.query(`ALTER TABLE ${quoted} ADD COLUMN ${this.q(ROW_ID_COLUMN)} BIGINT`);
+    await this.engine.query(`ALTER TABLE ${quoted} ADD COLUMN ${this.q(ROW_POS_COLUMN)} DOUBLE`);
+    await this.engine.query(`UPDATE ${quoted} SET ${this.q(ROW_ID_COLUMN)} = rowid, ${this.q(ROW_POS_COLUMN)} = rowid`);
+    const nextIdResult = await this.engine.query(`SELECT COALESCE(MAX(${this.q(ROW_ID_COLUMN)}), -1) + 1 FROM ${quoted}`);
+
     // Get row count from DuckDB table statistics (avoids full scan)
     const countResult = await this.engine.query(
       `SELECT estimated_size FROM duckdb_tables() WHERE table_name = '${escaped}'`
@@ -175,6 +211,10 @@ export class TableManager {
       delimiter: delimiterName, delimiterChar,
       headers, columnTypes, originalTypes: [...columnTypes], rowCount,
       mtime,
+      rowIdColumn: ROW_ID_COLUMN,
+      rowPosColumn: ROW_POS_COLUMN,
+      nextRowId: Number(nextIdResult.rows[0][0]),
+      inOrder: true,
     };
     this.ownTable(meta);
     return meta;
@@ -209,7 +249,6 @@ export class TableManager {
     this.viewFingerprint = '';
     this.viewTotalRows = 0;
     this.viewBuildPromise = null;
-    this.pendingRebuild = null;
   }
 
   async dropTable(name: string): Promise<void> {
@@ -252,15 +291,45 @@ export class TableManager {
     const result = await this.engine.query(
       `SELECT column_name FROM information_schema.columns WHERE table_name = '${escaped}' ORDER BY ordinal_position`
     );
-    return result.rows.map(row => row[0]);
+    return result.rows.map(row => row[0]).filter(h => !isInternalColumn(h));
   }
 
   async getColumnTypes(tableName: string): Promise<string[]> {
     const escaped = tableName.replace(/'/g, "''");
     const result = await this.engine.query(
-      `SELECT data_type FROM information_schema.columns WHERE table_name = '${escaped}' ORDER BY ordinal_position`
+      `SELECT column_name, data_type FROM information_schema.columns WHERE table_name = '${escaped}' ORDER BY ordinal_position`
     );
-    return result.rows.map(row => row[0]);
+    return result.rows.filter(row => !isInternalColumn(row[0])).map(row => row[1]);
+  }
+
+  // ─── Row Identity Helpers ────────────────────────────────────────────────
+
+  /** Expression giving the id sent to the webview as "rowid". */
+  private ridExpr(meta: TableMeta | undefined): string {
+    if (meta?.useOrigRid) { return '"__orig_rid"'; }
+    return meta?.rowIdColumn ? this.q(meta.rowIdColumn) : 'rowid';
+  }
+
+  /** Column addressing a row in mutations (stable id when available). */
+  private idColumn(meta: TableMeta | undefined): string {
+    return meta?.rowIdColumn ? this.q(meta.rowIdColumn) : 'rowid';
+  }
+
+  /** Expression giving the logical row order (also the tie-breaker for sorts). */
+  private positionExpr(meta: TableMeta | undefined): string {
+    return meta?.rowPosColumn ? this.q(meta.rowPosColumn) : 'rowid';
+  }
+
+  /** Number of rows matching the current filters/search (for row-count updates). */
+  async getFilteredCount(
+    tableName: string, params: { filters: ColumnFilters; sort: SortState; searchTerm: string }
+  ): Promise<number> {
+    const meta = this.tables.get(tableName);
+    const headers = meta ? meta.headers : await this.getHeaders(tableName);
+    const whereStr = SqlBuilder.buildWhere(params.filters, params.searchTerm, headers);
+    if (!whereStr) { return meta ? meta.rowCount : this.getRowCount(tableName); }
+    const result = await this.engine.query(`SELECT COUNT(*) FROM ${this.q(tableName)} ${whereStr}`);
+    return Number(result.rows[0][0]);
   }
 
   async getRowCount(tableName: string): Promise<number> {
@@ -274,9 +343,6 @@ export class TableManager {
     tableName: string,
     params: { filters: ColumnFilters; sort: SortState; searchTerm: string; offset: number; limit: number }
   ): Promise<DataPage> {
-    // Wait for any background table rebuild (e.g. from addRowAt)
-    if (this.pendingRebuild) { await this.pendingRebuild; }
-
     const meta = this.tables.get(tableName);
     const headers = meta ? meta.headers : await this.getHeaders(tableName);
     const whereStr = SqlBuilder.buildWhere(params.filters, params.searchTerm, headers);
@@ -284,9 +350,10 @@ export class TableManager {
     // Cell values are always read as DuckDB-formatted text (see SqlBuilder.selectAsText)
     const columns = SqlBuilder.selectAsText(headers);
 
-    // Fast path: no sort/filter/search → read directly from table (skip view creation)
-    if (!whereStr && !orderClause) {
-      const ridSource = meta?.useOrigRid ? '"__orig_rid"' : 'rowid';
+    // Fast path: no sort/filter/search and rows physically in position order
+    // → read directly from table (skip view creation)
+    if (!whereStr && !orderClause && meta?.inOrder !== false) {
+      const ridSource = this.ridExpr(meta);
       const result = await this.engine.query(
         `SELECT ${ridSource} as __rid, ${columns} FROM ${this.q(tableName)} LIMIT ${params.limit} OFFSET ${params.offset}`
       );
@@ -564,6 +631,7 @@ export class TableManager {
     const escapedValue = value.replace(/'/g, "''");
     const quoted = this.q(tableName);
     const types = meta ? meta.columnTypes : await this.getColumnTypes(tableName);
+    const idCol = this.idColumn(meta);
 
     // Update the table, widening type if needed
     let typeWidened = false;
@@ -573,10 +641,10 @@ export class TableManager {
       typeWidened = true;
     }
     try {
-      await this.engine.query(`UPDATE ${quoted} SET ${colName} = '${escapedValue}' WHERE rowid = ${rowid}`);
+      await this.engine.query(`UPDATE ${quoted} SET ${colName} = '${escapedValue}' WHERE ${idCol} = ${rowid}`);
     } catch {
       await this.engine.query(`ALTER TABLE ${quoted} ALTER COLUMN ${colName} TYPE VARCHAR`);
-      await this.engine.query(`UPDATE ${quoted} SET ${colName} = '${escapedValue}' WHERE rowid = ${rowid}`);
+      await this.engine.query(`UPDATE ${quoted} SET ${colName} = '${escapedValue}' WHERE ${idCol} = ${rowid}`);
       typeWidened = true;
     }
 
@@ -596,54 +664,145 @@ export class TableManager {
     this.updateViewCell(columnIndex, rowid, value, meta);
   }
 
-  async addRow(tableName: string): Promise<number> {
+  /** Text value of one cell (for undo), '' for NULL. */
+  async getCellText(tableName: string, rowid: number, columnIndex: number): Promise<string> {
     const meta = this.tables.get(tableName);
     const headers = meta ? meta.headers : await this.getHeaders(tableName);
-    const nulls = headers.map(() => "NULL").join(', ');
-
-    await this.engine.query(`INSERT INTO ${this.q(tableName)} VALUES (${nulls})`);
-    const result = await this.engine.query(`SELECT MAX(rowid) FROM ${this.q(tableName)}`);
-    const newRowid = Number(result.rows[0][0]);
-
-    await this.appendRowToView(newRowid, tableName);
-    return newRowid;
+    if (columnIndex < 0 || columnIndex >= headers.length) { return ''; }
+    const result = await this.engine.query(
+      `SELECT CAST(${this.q(headers[columnIndex])} AS VARCHAR) FROM ${this.q(tableName)} WHERE ${this.idColumn(meta)} = ${rowid}`
+    );
+    return result.rows[0]?.[0] ?? '';
   }
 
-  async addRowAt(tableName: string, targetRowid: number, position: 'above' | 'below'): Promise<number> {
-    const meta = this.tables.get(tableName);
-    const headers = meta ? meta.headers : await this.getHeaders(tableName);
-    const nulls = headers.map(() => "NULL").join(', ');
+  /** Append an empty row at the end. */
+  async addRow(tableName: string): Promise<RowSnapshot> {
+    const meta = this.requireEditable(tableName);
+    const maxResult = await this.engine.query(
+      `SELECT COALESCE(MAX(${this.q(meta.rowPosColumn!)}), -1) FROM ${this.q(tableName)}`
+    );
+    const row: RowSnapshot = {
+      id: meta.nextRowId!,
+      pos: Number(maxResult.rows[0][0]) + 1,
+      values: meta.headers.map(() => null),
+    };
+    await this.insertRows(meta, [row]);
+    // Appended at the last position: the physical order still matches
+    await this.appendRowToView(row.id, tableName);
+    return row;
+  }
 
-    // Fast: simple INSERT to get a rowid immediately
-    await this.engine.query(`INSERT INTO ${this.q(tableName)} VALUES (${nulls})`);
-    const result = await this.engine.query(`SELECT MAX(rowid) FROM ${this.q(tableName)}`);
-    const newRowid = Number(result.rows[0][0]);
-
+  /** Insert an empty row right above or below the row `targetRowid`. */
+  async addRowAt(tableName: string, targetRowid: number, position: 'above' | 'below'): Promise<RowSnapshot> {
+    const meta = this.requireEditable(tableName);
+    const row: RowSnapshot = {
+      id: meta.nextRowId!,
+      pos: await this.positionNear(meta, targetRowid, position),
+      values: meta.headers.map(() => null),
+    };
+    await this.insertRows(meta, [row]);
+    meta.inOrder = false;
     this.invalidateView();
+    return row;
+  }
 
-    // Background: rebuild table so physical order matches logical order (for save)
-    this.pendingRebuild = this.rebuildForInsert(tableName, headers, newRowid, targetRowid, position)
-      .finally(() => { this.pendingRebuild = null; });
+  /**
+   * Put rows back with their original id, position and values
+   * (undo of a delete, redo of an insert).
+   */
+  async restoreRows(tableName: string, rows: RowSnapshot[]): Promise<void> {
+    if (rows.length === 0) { return; }
+    const meta = this.requireEditable(tableName);
+    await this.insertRows(meta, rows);
+    meta.inOrder = false;
+    this.invalidateView();
+  }
 
-    return newRowid;
+  /** Capture rows (values + id + position) before deleting them, for undo. */
+  async snapshotRows(tableName: string, rowids: number[]): Promise<RowSnapshot[]> {
+    if (rowids.length === 0) { return []; }
+    const meta = this.requireEditable(tableName);
+    const cols = meta.headers.map(h => `CAST(${this.q(h)} AS VARCHAR), ${this.q(h)} IS NULL`).join(', ');
+    const result = await this.engine.query(
+      `SELECT ${this.q(meta.rowIdColumn!)}, ${this.q(meta.rowPosColumn!)}, ${cols} FROM ${this.q(tableName)} ` +
+      `WHERE ${this.q(meta.rowIdColumn!)} IN (${rowids.join(', ')}) ORDER BY ${this.q(meta.rowPosColumn!)}`
+    );
+    return result.rows.map(r => ({
+      id: Number(r[0]),
+      pos: Number(r[1]),
+      values: meta.headers.map((_, i) => (r[3 + i * 2] === 'true' ? null : r[2 + i * 2])),
+    }));
   }
 
   async deleteRow(tableName: string, rowid: number): Promise<void> {
-    await this.engine.query(`DELETE FROM ${this.q(tableName)} WHERE rowid = ${rowid}`);
-    await this.removeRowFromView(rowid);
+    await this.deleteRows(tableName, [rowid]);
   }
 
   async deleteRows(tableName: string, rowids: number[]): Promise<void> {
     if (rowids.length === 0) { return; }
-    if (rowids.length === 1) { return this.deleteRow(tableName, rowids[0]); }
-
+    const meta = this.tables.get(tableName);
     const idList = rowids.join(', ');
-    await this.engine.query(`DELETE FROM ${this.q(tableName)} WHERE rowid IN (${idList})`);
+    const deleted = await this.engine.query(
+      `DELETE FROM ${this.q(tableName)} WHERE ${this.idColumn(meta)} IN (${idList}) RETURNING 1`
+    );
+    if (meta) { meta.rowCount -= deleted.rows.length; }
 
     if (this.viewTable && this.viewFingerprint) {
-      await this.engine.query(`DELETE FROM ${this.q(this.viewTable)} WHERE __rid IN (${idList})`);
-      this.viewTotalRows -= rowids.length;
+      const fromView = await this.engine.query(
+        `DELETE FROM ${this.q(this.viewTable)} WHERE __rid IN (${idList}) RETURNING 1`
+      );
+      this.viewTotalRows -= fromView.rows.length;
     }
+  }
+
+  private requireEditable(tableName: string): TableMeta {
+    const meta = this.tables.get(tableName);
+    if (!meta?.rowIdColumn || !meta.rowPosColumn || meta.nextRowId === undefined) {
+      throw new Error(`Table "${tableName}" cannot be edited`);
+    }
+    return meta;
+  }
+
+  private async insertRows(meta: TableMeta, rows: RowSnapshot[]): Promise<void> {
+    const cols = [...meta.headers, meta.rowIdColumn!, meta.rowPosColumn!].map(h => this.q(h)).join(', ');
+    const literal = (v: string | null) => (v === null ? 'NULL' : `'${v.replace(/'/g, "''")}'`);
+    const tuples = rows.map(r => `(${[...r.values.map(literal), String(r.id), String(r.pos)].join(', ')})`);
+    await this.engine.query(`INSERT INTO ${this.q(meta.name)} (${cols}) VALUES ${tuples.join(', ')}`);
+    meta.rowCount += rows.length;
+    meta.nextRowId = Math.max(meta.nextRowId!, ...rows.map(r => r.id + 1));
+  }
+
+  /**
+   * Position strictly between the target row and its neighbour (above/below).
+   * When repeated inserts exhaust DOUBLE precision, positions are renumbered
+   * (ids never change, so nothing else is affected).
+   */
+  private async positionNear(meta: TableMeta, targetRowid: number, position: 'above' | 'below'): Promise<number> {
+    const t = this.q(meta.name);
+    const pos = this.q(meta.rowPosColumn!);
+    const id = this.q(meta.rowIdColumn!);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const target = await this.engine.query(`SELECT ${pos} FROM ${t} WHERE ${id} = ${targetRowid}`);
+      if (target.rows.length === 0) { throw new Error('The row no longer exists'); }
+      const p = Number(target.rows[0][0]);
+      const neighbour = await this.engine.query(
+        position === 'above'
+          ? `SELECT MAX(${pos}) FROM ${t} WHERE ${pos} < ${p}`
+          : `SELECT MIN(${pos}) FROM ${t} WHERE ${pos} > ${p}`
+      );
+      const raw = neighbour.rows[0][0];
+      if (raw === '' || raw === null || raw === undefined) {
+        return position === 'above' ? p - 1 : p + 1;
+      }
+      const other = Number(raw);
+      const mid = (p + other) / 2;
+      if (mid !== p && mid !== other) { return mid; }
+      // No room left between the two rows: renumber positions 0..n-1 and retry
+      await this.engine.query(
+        `UPDATE ${t} SET ${pos} = s.rn FROM (SELECT ${id} AS sid, ROW_NUMBER() OVER (ORDER BY ${pos}, ${id}) - 1 AS rn FROM ${t}) s WHERE ${t}.${id} = s.sid`
+      );
+    }
+    throw new Error('Could not find a position for the new row');
   }
 
   // ─── Materialized View ───────────────────────────────────────────────────
@@ -652,15 +811,9 @@ export class TableManager {
     this.viewFingerprint = '';
   }
 
-  async awaitPendingRebuild(): Promise<void> {
-    if (this.pendingRebuild) { await this.pendingRebuild; }
-  }
-
   private async ensureView(
     tableName: string, headers: string[], whereStr: string, orderClause: string
   ): Promise<{ viewName: string; totalRows: number }> {
-    if (this.pendingRebuild) { await this.pendingRebuild; }
-
     const fingerprint = `${tableName}|${whereStr}|${orderClause}`;
 
     if (this.viewTable && this.viewFingerprint === fingerprint) {
@@ -696,13 +849,17 @@ export class TableManager {
 
     const meta = this.tables.get(tableName);
     const columns = headers.map(h => this.q(h)).join(', ');
-    const ridSource = meta?.useOrigRid ? '"__orig_rid"' : 'rowid';
 
-    // Use subquery to ensure ORDER BY is applied before ROW_NUMBER
+    // Positions come from an explicit ORDER BY inside the window: the user's
+    // sort, then the logical row position as tie-breaker. This makes the order
+    // deterministic (equal values keep the file order) and identical for every
+    // query reading the view (pages, selection stats).
+    const sortExpr = orderClause.replace(/^ORDER BY\s+/i, '');
+    const windowOrder = [sortExpr, this.positionExpr(meta)].filter(Boolean).join(', ');
     await this.engine.query(
       `CREATE TEMP TABLE ${this.q(viewName)} AS ` +
-      `SELECT (ROW_NUMBER() OVER() - 1) as __pos, __rid, ${columns} FROM ` +
-      `(SELECT ${ridSource} as __rid, ${columns} FROM ${this.q(tableName)} ${whereStr} ${orderClause}) sub`
+      `SELECT (ROW_NUMBER() OVER (ORDER BY ${windowOrder}) - 1) as __pos, ${this.ridExpr(meta)} as __rid, ${columns} ` +
+      `FROM ${this.q(tableName)} ${whereStr}`
     );
 
     const countResult = await this.engine.query(`SELECT COUNT(*) FROM ${this.q(viewName)}`);
@@ -724,16 +881,9 @@ export class TableManager {
     const nextPos = Number(maxResult.rows[0][0]) + 1;
 
     await this.engine.query(
-      `INSERT INTO ${viewQ} SELECT ${nextPos} as __pos, ${newRowid} as __rid, ${columns} FROM ${this.q(tableName)} WHERE rowid = ${newRowid}`
+      `INSERT INTO ${viewQ} SELECT ${nextPos} as __pos, ${newRowid} as __rid, ${columns} FROM ${this.q(tableName)} WHERE ${this.idColumn(meta)} = ${newRowid}`
     );
     this.viewTotalRows++;
-  }
-
-  /** Remove a row from the view (for deleteRow). */
-  private async removeRowFromView(rowid: number): Promise<void> {
-    if (!this.viewTable || !this.viewFingerprint) { return; }
-    await this.engine.query(`DELETE FROM ${this.q(this.viewTable)} WHERE __rid = ${rowid}`);
-    this.viewTotalRows--;
   }
 
   /** Update a single cell in the view (for updateCell). */
@@ -748,38 +898,6 @@ export class TableManager {
     } catch {
       this.invalidateView();
     }
-  }
-
-  // ─── Background Table Rebuild ────────────────────────────────────────────
-
-  /**
-   * Rebuild the table so a newly inserted row is at the correct physical position.
-   * Runs asynchronously — getDataPage waits for completion via pendingRebuild.
-   */
-  private async rebuildForInsert(
-    tableName: string, headers: string[], newRowid: number, targetRowid: number, position: 'above' | 'below'
-  ): Promise<void> {
-    const quoted = this.q(tableName);
-    const cols = headers.map(h => this.q(h)).join(', ');
-    const tempName = uniqueTempName('__temp_reorder_');
-    const tempQ = this.q(tempName);
-
-    const pivot = position === 'above' ? targetRowid : targetRowid + 1;
-    const newRowPos = position === 'above' ? `${targetRowid} - 0.5` : `${targetRowid} + 0.5`;
-
-    await this.engine.query(
-      `CREATE TABLE ${tempQ} AS SELECT ${cols} FROM (` +
-      `  SELECT ${cols}, rowid as __rid FROM ${quoted} WHERE rowid < ${pivot} AND rowid != ${newRowid}` +
-      `  UNION ALL` +
-      `  SELECT ${cols}, ${newRowid} as __rid FROM ${quoted} WHERE rowid = ${newRowid}` +
-      `  UNION ALL` +
-      `  SELECT ${cols}, rowid as __rid FROM ${quoted} WHERE rowid >= ${pivot} AND rowid != ${newRowid}` +
-      `) ORDER BY CASE WHEN __rid = ${newRowid} THEN ${newRowPos} ELSE __rid END`
-    );
-
-    await this.engine.query(`DROP TABLE ${quoted}`);
-    await this.engine.query(`ALTER TABLE ${tempQ} RENAME TO ${quoted}`);
-    this.invalidateView();
   }
 
   // ─── Type Helpers ────────────────────────────────────────────────────────

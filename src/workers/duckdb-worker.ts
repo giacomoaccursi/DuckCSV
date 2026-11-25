@@ -55,7 +55,8 @@ interface RegisterFileRequest {
 interface ExportParquetRequest {
   id: number;
   type: 'exportParquet';
-  tableName: string;
+  /** SELECT producing the rows/columns to export (the caller chooses columns and order) */
+  query: string;
   compression: 'ZSTD' | 'SNAPPY' | 'UNCOMPRESSED';
 }
 
@@ -241,22 +242,11 @@ function dropFile(msg: DropFileRequest): void {
 // ─── Parquet Export ──────────────────────────────────────────────────────────
 
 function exportParquet(msg: ExportParquetRequest): void {
-  const { id, tableName, compression } = msg;
+  const { id, query, compression } = msg;
   const vfsPath = `/tmp/__export_${id}.parquet`;
-  const quoted = `"${tableName.replace(/"/g, '""')}"`;
 
   try {
-    // Exclude internal __orig_rid column if present
-    const schemaResult = conn.query(
-      `SELECT column_name FROM information_schema.columns WHERE table_name = '${tableName.replace(/'/g, "''")}' AND column_name != '__orig_rid' ORDER BY ordinal_position`
-    );
-    const columns: string[] = [];
-    for (let i = 0; i < schemaResult.numRows; i++) {
-      columns.push(`"${schemaResult.getChildAt(0)?.get(i)}"`);
-    }
-    const selectCols = columns.length > 0 ? columns.join(', ') : '*';
-
-    conn.query(`COPY (SELECT ${selectCols} FROM ${quoted}) TO '${vfsPath}' (FORMAT PARQUET, COMPRESSION ${compression})`);
+    conn.query(`COPY (${query}) TO '${vfsPath}' (FORMAT PARQUET, COMPRESSION ${compression})`);
     const buffer: Uint8Array = db.copyFileToBuffer(vfsPath);
     db.dropFile(vfsPath);
     parentPort?.postMessage({ id, type: 'parquetBuffer', buffer }, [buffer.buffer as ArrayBuffer]);
