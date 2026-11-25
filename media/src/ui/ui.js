@@ -103,10 +103,15 @@ export function showContextMenu(x, y, items) {
     const btn = document.createElement('button');
     btn.className = 'context-menu-item';
     btn.textContent = item.label;
-    btn.addEventListener('click', () => {
-      item.action();
-      closeContextMenu();
-    });
+    if (item.title) { btn.title = item.title; }
+    if (item.disabled) {
+      btn.disabled = true;
+    } else {
+      btn.addEventListener('click', () => {
+        item.action();
+        closeContextMenu();
+      });
+    }
     contextMenuEl.appendChild(btn);
   });
 

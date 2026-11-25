@@ -408,6 +408,13 @@ export class CsvPreviewPanel extends BasePanel {
   }
 
   private async handleAddRowAt(rowid: number, position: 'above' | 'below'): Promise<void> {
+    // A position only means something in the file order: under a sort the row
+    // would be placed by the sort, under a filter/search it would be hidden
+    const { sort, filters, searchTerm } = this.viewState;
+    if (sort.direction !== 'none' || Object.values(filters).some(v => v.length > 0) || searchTerm) {
+      this.postError(new Error('Rows can be inserted above or below only in the file order: clear the sort, filters and search first (or add the row at the end).'));
+      return;
+    }
     await this.runRowCommand(new InsertRowCommand(this.tableManager, this.tableName, { rowid, position }));
   }
 

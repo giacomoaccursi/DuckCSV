@@ -238,11 +238,12 @@ describe('Row identity', () => {
       await expectContent(after);
     });
 
-    it('works the same while a sort is active', async () => {
+    it('delete, undo and redo work the same while a sort is active', async () => {
       await send({ type: 'sort', columnIndex: 2, direction: 'desc' }); // E, D, C, B, A
-      await insertAt(0, 'below');         // shown position: under Eve
-      await deleteAt(2);                  // a real row (Dan or the new one, whichever is shown there)
-      await undo(); await undo();
+      await deleteAt(1);                  // Dan, as shown under the sort
+      await undo();
+      await redo();
+      await undo();
       await send({ type: 'sort', columnIndex: 0, direction: 'none' });
       await expectContent(ROWS);
     });

@@ -6,6 +6,14 @@
 import { sendMessage } from '../core/messaging.js';
 import { getSelection, getSelectionMode } from './selection.js';
 import { getDataWindow } from '../data/data-page.js';
+import { state } from '../core/state.js';
+
+/** The grid shows rows in the file order (no sort, filter or search). */
+export function isFileOrder() {
+  const sorted = state.sort && state.sort.direction && state.sort.direction !== 'none';
+  const filtered = Object.values(state.filters || {}).some(values => Array.isArray(values) && values.length > 0);
+  return !sorted && !filtered && !state.searchTerm;
+}
 
 /**
  * Build context menu items for a right-click event.
@@ -30,9 +38,12 @@ export function buildContextMenuItems(e) {
       };
     }
 
+    // Inserting at a position only makes sense in the file order
+    const positional = isFileOrder();
+    const insertHint = positional ? undefined : 'Clear the sort, filters and search to insert a row here';
     const items = [
-      { label: 'Insert row above', action: () => sendMessage({ type: 'addRowAt', rowid, position: 'above' }) },
-      { label: 'Insert row below', action: () => sendMessage({ type: 'addRowAt', rowid, position: 'below' }) },
+      { label: 'Insert row above', disabled: !positional, title: insertHint, action: () => sendMessage({ type: 'addRowAt', rowid, position: 'above' }) },
+      { label: 'Insert row below', disabled: !positional, title: insertHint, action: () => sendMessage({ type: 'addRowAt', rowid, position: 'below' }) },
     ];
 
     const sel = getSelection();

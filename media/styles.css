@@ -1015,6 +1015,15 @@ body.selecting {
     cursor: pointer;
 }
 
+.context-menu-item:disabled {
+    opacity: 0.5;
+    cursor: default;
+}
+
+.context-menu-item:disabled:hover {
+    background: none;
+}
+
 .context-menu-item:hover {
     background-color: var(--hover-bg);
 }
