@@ -374,7 +374,7 @@ export class CsvPreviewPanel extends BasePanel {
       const cmd = new EditCellCommand(this.tableManager, target.baseTable, rowid, target.baseColumnIndex, value);
       cmd.setPreviousValue(current ?? '');
       await this.commandHistory.execute(cmd);
-      await this.inlineQuery.syncRowsFromBase([rowid]);
+      this.reportStaleColumns(await this.inlineQuery.syncRowsFromBase([rowid]));
 
       this.markDirty();
       const inlineMeta = this.tableManager.getTableMeta(this.inlineQuery.getActiveTable() ?? '');
@@ -384,6 +384,15 @@ export class CsvPreviewPanel extends BasePanel {
       const displayed = await this.inlineQuery.displayedText(rowid, columnIndex).catch(() => '');
       this.rejectEdit(rowid, columnIndex, displayed, error);
     }
+  }
+
+  /** Computed columns of the query result that couldn't follow the edit. */
+  private reportStaleColumns(columns: string[]): void {
+    if (columns.length === 0) { return; }
+    vscode.window.showInformationMessage(
+      `DuckCSV: ${columns.length === 1 ? 'column' : 'columns'} ${columns.join(', ')} of the query result may be out of date ` +
+      `after the edit (${columns.length === 1 ? 'it depends' : 'they depend'} on other rows or can't be recomputed). Run the query again to refresh.`
+    );
   }
 
   /** Tell the webview to put the cell back as it was, and why. */
@@ -467,7 +476,7 @@ export class CsvPreviewPanel extends BasePanel {
     if (!this.commandHistory.canUndo()) { return; }
     try {
       const cmd = await this.commandHistory.undo();
-      await this.inlineQuery.syncRowsFromBase(cmd?.rowids ?? []);
+      this.reportStaleColumns(await this.inlineQuery.syncRowsFromBase(cmd?.rowids ?? []));
       this.tableManager.invalidateView();
       this.markDirty();
       await this.sendCurrentPage();
@@ -480,7 +489,7 @@ export class CsvPreviewPanel extends BasePanel {
     if (!this.commandHistory.canRedo()) { return; }
     try {
       const cmd = await this.commandHistory.redo();
-      await this.inlineQuery.syncRowsFromBase(cmd?.rowids ?? []);
+      this.reportStaleColumns(await this.inlineQuery.syncRowsFromBase(cmd?.rowids ?? []));
       this.tableManager.invalidateView();
       this.markDirty();
       await this.sendCurrentPage();

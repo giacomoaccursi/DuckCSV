@@ -12,7 +12,7 @@ import { IQueryEngine } from './IQueryEngine';
 import { TableManager, TableMeta, uniqueTempName } from './TableManager';
 import { SqlBuilder } from './SqlBuilder';
 import { isInternalColumn, ORIG_RID_COLUMN } from '../shared/internalColumns';
-import { planEditableQuery, verifyEditablePlan } from './QueryEditability';
+import { ColumnRefresh, planEditableQuery, verifyEditablePlan } from './QueryEditability';
 
 export interface InlineQueryResult {
   tempTableName: string;
@@ -44,6 +44,10 @@ export class InlineQueryManager {
   /** Per result column: index of the base column it edits, or null (read-only). */
   private editMap: (number | null)[] | null = null;
   private editBase: string | null = null;
+  /** Per result column: how it follows edits of the file (see ColumnRefresh). */
+  private refresh: ColumnRefresh[] = [];
+  /** Out-of-date columns already reported to the user for this result. */
+  private reportedStale = new Set<string>();
 
   constructor(
     private readonly engine: IQueryEngine,
@@ -129,6 +133,14 @@ export class InlineQueryManager {
     this.inlineTable = tempName;
     this.editMap = map && map.some(c => c !== null) ? map : null;
     this.editBase = this.editMap ? editBase!.name : null;
+    // A column the data check turned read-only can't follow edits either
+    this.refresh = this.editMap && plan
+      ? this.editMap.map((c, i) => {
+        const r = plan.refresh?.[i] ?? { kind: 'stale' as const };
+        return c === null && r.kind === 'mapped' ? { kind: 'stale' as const } : r;
+      })
+      : [];
+    this.reportedStale = new Set();
     this.tableManager.registerTable({
       name: tempName, filePath: '', delimiter: 'Comma', delimiterChar: ',',
       headers: visible.map(c => c.name),
@@ -186,35 +198,67 @@ export class InlineQueryManager {
 
   /**
    * After the base table changed for some rows (edit, undo, redo), copy the new
-   * values into the displayed result so it keeps showing what will be saved.
+   * values into the displayed result so it keeps showing what will be saved:
+   * file columns are copied, computed columns recomputed for those rows.
+   * Returns the names of columns that could not follow and are now out of date
+   * (each reported once per result).
    */
-  async syncRowsFromBase(rowids: number[]): Promise<void> {
-    if (!this.inlineTable || !this.editMap || !this.editBase || rowids.length === 0) { return; }
+  async syncRowsFromBase(rowids: number[]): Promise<string[]> {
+    if (!this.inlineTable || !this.editMap || !this.editBase || rowids.length === 0) { return []; }
     const inlineMeta = this.tableManager.getTableMeta(this.inlineTable);
     const baseMeta = this.tableManager.getTableMeta(this.editBase);
-    if (!inlineMeta || !baseMeta?.rowIdColumn) { return; }
+    if (!inlineMeta || !baseMeta?.rowIdColumn) { return []; }
 
     const q = SqlBuilder.quote;
     const temp = q(this.inlineTable);
-    let changed = false;
-    for (let i = 0; i < this.editMap.length; i++) {
-      const baseIndex = this.editMap[i];
-      if (baseIndex === null) { continue; }
+    const rid = `${temp}.${q(ORIG_RID_COLUMN)}`;
+    const ids = rowids.join(', ');
+    const stale: string[] = [];
+
+    for (let i = 0; i < inlineMeta.headers.length; i++) {
       const resultCol = q(inlineMeta.headers[i]);
-      const update =
-        `UPDATE ${temp} SET ${resultCol} = t.${q(baseMeta.headers[baseIndex])} FROM ${q(this.editBase)} t ` +
-        `WHERE t.${q(baseMeta.rowIdColumn)} = ${temp}.${q(ORIG_RID_COLUMN)} AND ${temp}.${q(ORIG_RID_COLUMN)} IN (${rowids.join(', ')})`;
+      const baseIndex = this.editMap[i];
+      const refresh = this.refresh[i] ?? { kind: 'stale' };
+      let update: string | null = null;
+      if (baseIndex !== null && baseIndex !== undefined) {
+        update = `UPDATE ${temp} SET ${resultCol} = t.${q(baseMeta.headers[baseIndex])} FROM ${q(this.editBase)} t ` +
+          `WHERE t.${q(baseMeta.rowIdColumn)} = ${rid} AND ${rid} IN (${ids})`;
+      } else if (refresh.kind === 'computed') {
+        update = `UPDATE ${temp} SET ${resultCol} = r.__v FROM (SELECT * FROM (${refresh.sql}) WHERE __rid IN (${ids})) r ` +
+          `WHERE r.__rid = ${rid}`;
+      }
+      if (update === null) {
+        stale.push(inlineMeta.headers[i]);
+        continue;
+      }
+      if (!(await this.runUpdate(update, temp, resultCol, inlineMeta, i))) {
+        // e.g. the expression no longer applies (text typed into a number)
+        this.refresh[i] = { kind: 'stale' };
+        stale.push(inlineMeta.headers[i]);
+      }
+    }
+    this.tableManager.invalidateView();
+
+    const toReport = stale.filter(name => !this.reportedStale.has(name));
+    toReport.forEach(name => this.reportedStale.add(name));
+    return toReport;
+  }
+
+  /** Run an UPDATE of the result, widening the result column to text if needed. */
+  private async runUpdate(update: string, temp: string, resultCol: string, inlineMeta: TableMeta, i: number): Promise<boolean> {
+    try {
+      await this.engine.query(update);
+      return true;
+    } catch {
       try {
-        await this.engine.query(update);
-      } catch {
-        // The base column was widened (e.g. text typed into a number): widen the result column too
         await this.engine.query(`ALTER TABLE ${temp} ALTER COLUMN ${resultCol} TYPE VARCHAR`);
         await this.engine.query(update);
         inlineMeta.columnTypes[i] = 'VARCHAR';
+        return true;
+      } catch {
+        return false;
       }
-      changed = true;
     }
-    if (changed) { this.tableManager.invalidateView(); }
   }
 
   /** Drop the inline query temp table and unregister it. */
@@ -226,6 +270,7 @@ export class InlineQueryManager {
     }
     this.editMap = null;
     this.editBase = null;
+    this.refresh = [];
   }
 
   /** Reset state without dropping (used after engine cancel/restart). */

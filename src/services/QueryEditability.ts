@@ -31,14 +31,35 @@ export interface EditBase {
 export interface AstAnalysis {
   /** Per result column (in order): index of the base column it references, or null. */
   candidates: (number | null)[];
+  /**
+   * Per result column that is not a direct reference: the expression computing
+   * it (to recompute it for edited rows), or null when it depends on other
+   * rows (window functions, subqueries) and can't be recomputed per row.
+   */
+  expressions: (Ast | null)[];
   /** Name to qualify the injected row id with (table alias or table name). */
   qualifier: string;
 }
+
+/** How a result column follows edits of the file table. */
+export type ColumnRefresh =
+  | { kind: 'mapped' }                 // a file column: edited directly
+  | { kind: 'computed'; sql: string }  // recomputed per row: SELECT __v, __rid FROM <table>
+  | { kind: 'stale' };                 // depends on other rows: can only be refreshed by re-running
 
 export interface EditPlan {
   /** SQL to execute: the original query with the row id appended as __orig_rid. */
   sql: string;
   candidates: (number | null)[];
+  /** Per result column: how it follows edits (see ColumnRefresh). */
+  refresh: ColumnRefresh[];
+}
+
+/** Whether an expression depends on rows other than its own. */
+function dependsOnOtherRows(node: Ast): boolean {
+  if (!node || typeof node !== 'object') { return false; }
+  if (node.class === 'WINDOW' || node.class === 'SUBQUERY') { return true; }
+  return Object.values(node).some(v => (Array.isArray(v) ? v.some(dependsOnOtherRows) : dependsOnOtherRows(v)));
 }
 
 // The serialized AST is an untyped JSON document produced by DuckDB.
@@ -124,6 +145,8 @@ export function analyzeSelectAst(ast: Ast, base: EditBase): AstAnalysis | null {
   const headerIndex = new Map(base.headers.map((h, i) => [lc(h), i] as const));
   const earlierAliases = new Set<string>();
   const candidates: (number | null)[] = [];
+  const expressions: (Ast | null)[] = [];
+  const computed = (expr: Ast) => (dependsOnOtherRows(expr) ? null : expr);
 
   for (const item of node.select_list) {
     if (item?.class === 'STAR') {
@@ -131,11 +154,13 @@ export function analyzeSelectAst(ast: Ast, base: EditBase): AstAnalysis | null {
       if (item.columns || item.expr || (item.qualified_exclude_list?.length ?? 0) > 0) { return null; }
       if (item.relation_name && lc(item.relation_name) !== lc(qualifier)) { return null; }
       const excluded = new Set((item.exclude_list ?? []).map((n: string) => lc(n)));
-      const replaced = new Set((item.replace_list ?? []).map((r: Ast) => lc(String(r?.key ?? ''))));
+      const replaced = new Map<string, Ast>((item.replace_list ?? []).map((r: Ast) => [lc(String(r?.key ?? '')), r?.value]));
       // RENAME only changes result names, not where values come from
       base.headers.forEach((h, i) => {
         if (excluded.has(lc(h))) { return; }
-        candidates.push(replaced.has(lc(h)) ? null : i);
+        const replacement = replaced.get(lc(h));
+        candidates.push(replacement ? null : i);
+        expressions.push(replacement ? computed(replacement) : null);
       });
       continue;
     }
@@ -152,10 +177,11 @@ export function analyzeSelectAst(ast: Ast, base: EditBase): AstAnalysis | null {
       }
     }
     candidates.push(mapped);
+    expressions.push(mapped === null ? computed(item) : null);
     if (item?.alias) { earlierAliases.add(lc(item.alias)); }
   }
 
-  return { candidates, qualifier };
+  return { candidates, expressions, qualifier };
 }
 
 /**
@@ -174,15 +200,33 @@ export async function planEditableQuery(engine: IQueryEngine, sql: string, base:
     const analysis = analyzeSelectAst(ast, base);
     if (!analysis || !analysis.candidates.some(c => c !== null)) { return null; }
 
-    // Append (not prepend: ORDER BY 1 and other positional references stay valid)
-    ast.statements[0].node.select_list.push({
-      class: 'COLUMN_REF', type: 'COLUMN_REF', alias: ORIG_RID_COLUMN, query_location: 0,
+    const rowIdRef = (alias: string) => ({
+      class: 'COLUMN_REF', type: 'COLUMN_REF', alias, query_location: 0,
       column_names: [analysis.qualifier, base.rowIdColumn],
     });
-    const rewritten = await engine.query(`SELECT json_deserialize_sql(${sqlString(stringify(ast))})`);
-    const rewrittenSql = rewritten.rows[0]?.[0];
+    const deserialize = async (doc: Ast): Promise<string | undefined> =>
+      (await engine.query(`SELECT json_deserialize_sql(${sqlString(stringify(doc))})`)).rows[0]?.[0];
+
+    // Per computed column: "SELECT <expr> AS __v, <row id> AS __rid FROM <same table>"
+    const refresh: ColumnRefresh[] = [];
+    for (let i = 0; i < analysis.candidates.length; i++) {
+      const expr = analysis.expressions[i];
+      if (analysis.candidates[i] !== null) { refresh.push({ kind: 'mapped' }); continue; }
+      if (!expr) { refresh.push({ kind: 'stale' }); continue; }
+      const doc = JSON.parse(JSON.stringify(ast));
+      Object.assign(doc.statements[0].node, {
+        select_list: [{ ...JSON.parse(JSON.stringify(expr)), alias: '__v' }, rowIdRef('__rid')],
+        where_clause: null, modifiers: [], qualify: null, sample: null, having: null,
+      });
+      const sql = await deserialize(doc).catch(() => undefined);
+      refresh.push(sql ? { kind: 'computed', sql } : { kind: 'stale' });
+    }
+
+    // Append (not prepend: ORDER BY 1 and other positional references stay valid)
+    ast.statements[0].node.select_list.push(rowIdRef(ORIG_RID_COLUMN));
+    const rewrittenSql = await deserialize(ast);
     if (!rewrittenSql) { return null; }
-    return { sql: rewrittenSql, candidates: analysis.candidates };
+    return { sql: rewrittenSql, candidates: analysis.candidates, refresh };
   } catch {
     return null;
   }
