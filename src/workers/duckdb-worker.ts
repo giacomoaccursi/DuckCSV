@@ -7,6 +7,8 @@
 
 import { parentPort } from 'worker_threads';
 import { join } from 'path';
+import { mkdtempSync, rmSync } from 'fs';
+import { tmpdir } from 'os';
 import { seedExtensionCache } from './bundledExtensions';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -243,15 +245,27 @@ function dropFile(msg: DropFileRequest): void {
 
 function exportParquet(msg: ExportParquetRequest): void {
   const { id, query, compression } = msg;
-  const vfsPath = `/tmp/__export_${id}.parquet`;
+  // DuckDB-WASM under Node writes COPY targets to the real file system: use a
+  // private, unique directory (concurrent exports, several VS Code windows)
+  // and always remove it.
+  const dir = mkdtempSync(join(tmpdir(), 'duckcsv-export-'));
+  const file = join(dir, 'export.parquet');
 
+  let buffer: Uint8Array | null = null;
+  let error: string | undefined;
   try {
-    conn.query(`COPY (${query}) TO '${vfsPath}' (FORMAT PARQUET, COMPRESSION ${compression})`);
-    const buffer: Uint8Array = db.copyFileToBuffer(vfsPath);
-    db.dropFile(vfsPath);
-    parentPort?.postMessage({ id, type: 'parquetBuffer', buffer }, [buffer.buffer as ArrayBuffer]);
+    conn.query(`COPY (${query}) TO '${file.replace(/'/g, "''")}' (FORMAT PARQUET, COMPRESSION ${compression})`);
+    buffer = db.copyFileToBuffer(file);
   } catch (err: unknown) {
-    const error = err instanceof Error ? err.message : 'Parquet export failed';
+    error = err instanceof Error ? err.message : 'Parquet export failed';
+  } finally {
+    try { db.dropFile(file); } catch { /* not registered */ }
+    rmSync(dir, { recursive: true, force: true });
+  }
+  // Reply only after cleanup: once the export resolves, no temp file is left
+  if (buffer) {
+    parentPort?.postMessage({ id, type: 'parquetBuffer', buffer }, [buffer.buffer as ArrayBuffer]);
+  } else {
     parentPort?.postMessage({ id, type: 'parquetBuffer', buffer: null, error });
   }
 }
