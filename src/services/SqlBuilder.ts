@@ -11,6 +11,17 @@ export class SqlBuilder {
     return `"${name.replace(/"/g, '""')}"`;
   }
 
+  /**
+   * Build a select list that returns every column as text formatted by DuckDB.
+   * Use this wherever cell values are read for display or export: it avoids
+   * lossy JS conversions (BIGINT > 2^53, DECIMAL scale, DATE/TIMESTAMP).
+   */
+  static selectAsText(headers: string[]): string {
+    return headers
+      .map(h => `CAST(${SqlBuilder.quote(h)} AS VARCHAR) AS ${SqlBuilder.quote(h)}`)
+      .join(', ');
+  }
+
   /** Build a WHERE clause from column filters and a search term. */
   static buildWhere(filters: ColumnFilters, searchTerm: string, headers: string[]): string {
     const clauses: string[] = [];

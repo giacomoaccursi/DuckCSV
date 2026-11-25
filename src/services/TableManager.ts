@@ -257,10 +257,11 @@ export class TableManager {
     const headers = meta ? meta.headers : await this.getHeaders(tableName);
     const whereStr = SqlBuilder.buildWhere(params.filters, params.searchTerm, headers);
     const orderClause = SqlBuilder.buildOrderBy(params.sort, headers);
+    // Cell values are always read as DuckDB-formatted text (see SqlBuilder.selectAsText)
+    const columns = SqlBuilder.selectAsText(headers);
 
     // Fast path: no sort/filter/search → read directly from table (skip view creation)
     if (!whereStr && !orderClause) {
-      const columns = headers.map(h => this.q(h)).join(', ');
       const ridSource = meta?.useOrigRid ? '"__orig_rid"' : 'rowid';
       const result = await this.engine.query(
         `SELECT ${ridSource} as __rid, ${columns} FROM ${this.q(tableName)} LIMIT ${params.limit} OFFSET ${params.offset}`
@@ -282,9 +283,8 @@ export class TableManager {
     // Guard: if the view was replaced by a concurrent buildView, retry once
     if (this.viewTable !== viewName) {
       const retry = await this.ensureView(tableName, headers, whereStr, orderClause);
-      const cols = headers.map(h => this.q(h)).join(', ');
       const retryResult = await this.engine.query(
-        `SELECT __rid, ${cols} FROM ${this.q(retry.viewName)} ORDER BY __pos LIMIT ${params.limit} OFFSET ${params.offset}`
+        `SELECT __rid, ${columns} FROM ${this.q(retry.viewName)} ORDER BY __pos LIMIT ${params.limit} OFFSET ${params.offset}`
       );
       if (retryResult.rows.length === 0) {
         return { rows: [], rowids: [], filteredCount: retry.totalRows };
@@ -295,8 +295,6 @@ export class TableManager {
         filteredCount: retry.totalRows,
       };
     }
-
-    const columns = headers.map(h => this.q(h)).join(', ');
 
     const result = await this.engine.query(
       `SELECT __rid, ${columns} FROM ${this.q(viewName)} ORDER BY __pos LIMIT ${params.limit} OFFSET ${params.offset}`

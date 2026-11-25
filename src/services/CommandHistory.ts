@@ -7,6 +7,7 @@
 
 import { TableManager } from './TableManager';
 import { IQueryEngine } from './IQueryEngine';
+import { SqlBuilder } from './SqlBuilder';
 
 export interface Command {
   execute(): Promise<void>;
@@ -80,7 +81,8 @@ export class DeleteRowCommand implements Command {
     // Save row data before deleting for undo
     const meta = this.tableManager.getTableMeta(this.tableName);
     if (meta) {
-      const columns = meta.headers.map(h => `"${h.replace(/"/g, '""')}"`).join(', ');
+      // Capture values as DuckDB-formatted text so undo restores them exactly
+      const columns = SqlBuilder.selectAsText(meta.headers);
       const result = await this.engine.query(
         `SELECT ${columns} FROM "${this.tableName.replace(/"/g, '""')}" WHERE rowid = ${this.rowid}`
       );

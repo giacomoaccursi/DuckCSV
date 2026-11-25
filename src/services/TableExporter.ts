@@ -8,6 +8,7 @@ import { DuckDbEngine } from './DuckDbEngine';
 import { TableManager } from './TableManager';
 import { createWriteStream, writeFileSync } from 'fs';
 import { quoteCsvField } from '../shared/csvUtils';
+import { SqlBuilder } from './SqlBuilder';
 import { EXPORT_BATCH_SIZE } from '../shared/constants';
 
 export class TableExporter {
@@ -22,7 +23,8 @@ export class TableExporter {
 
     const { headers, delimiterChar } = meta;
     const quotedTable = `"${tableName.replace(/"/g, '""')}"`;
-    const columns = headers.map(h => `"${h.replace(/"/g, '""')}"`).join(', ');
+    // Read values as DuckDB-formatted text so Save doesn't alter them
+    const columns = SqlBuilder.selectAsText(headers);
 
     const headerLine = headers.map(h => quoteCsvField(h, delimiterChar)).join(delimiterChar);
 
