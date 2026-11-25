@@ -13,6 +13,7 @@ import { pickFormatAndSave } from '../shared/formatPicker';
 import { WebviewMessage, DataPagePayload } from '../types';
 import { BasePanel } from './BasePanel';
 import { isInternalColumn } from '../shared/internalColumns';
+import { escapeHtml } from '../shared/csvUtils';
 import { EngineRestartReason } from '../services/IQueryEngine';
 import { buildQueryResultHtml } from './buildQueryResultHtml';
 
@@ -172,7 +173,8 @@ export class QueryResultPanel extends BasePanel {
   private static buildErrorHtml(webview: vscode.Webview, extensionUri: vscode.Uri, sql: string, err: unknown): string {
     const styleUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, 'media', 'styles.css'));
     const psyduckUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, 'media', 'psyduck.png'));
-    const errorMsg = err instanceof Error ? err.message : 'Query failed';
+    const errorMsg = escapeHtml(err instanceof Error ? err.message : 'Query failed');
+    const safeSql = escapeHtml(sql);
 
     return `<!DOCTYPE html><html><head>
       <meta charset="UTF-8">
@@ -180,7 +182,7 @@ export class QueryResultPanel extends BasePanel {
       <link href="${styleUri}" rel="stylesheet">
     </head><body>
       <div id="app">
-        <div class="toolbar"><div class="toolbar-left"><span class="stats">SQL: ${sql}</span></div></div>
+        <div class="toolbar"><div class="toolbar-left"><span class="stats">SQL: ${safeSql}</span></div></div>
         <div class="query-error">
           <img class="duck-error-icon" src="${psyduckUri}" alt="Error" />
           <span>${errorMsg}</span>
