@@ -164,6 +164,37 @@ describe('Save As and CSV dialect', () => {
       expect(readFileSync(path, 'utf8')).toBe(ORIGINAL);
     });
 
+    it('to .tsv writes tabs, and later saves keep them', async () => {
+      const path = file('people.csv', ORIGINAL);
+      const out = join(tmp, 'people.tsv');
+      const p = await open(path);
+      chooseSaveAs(out);
+      await p.send({ type: 'saveAs' });
+      expect(readFileSync(out, 'utf8')).toBe('id\tname\n1\tAlice\n2\tBob\n');
+
+      await edit(p, 0, 1, 'Zara');
+      await p.send({ type: 'save' });
+      expect(readFileSync(out, 'utf8')).toBe('id\tname\n1\tZara\n2\tBob\n');
+    });
+
+    it('a TSV saved as .csv writes commas', async () => {
+      const path = file('people.tsv', 'id\tname\n1\tAlice\n');
+      const out = join(tmp, 'people.csv');
+      const p = await open(path);
+      chooseSaveAs(out);
+      await p.send({ type: 'saveAs' });
+      expect(readFileSync(out, 'utf8')).toBe('id,name\n1,Alice\n');
+    });
+
+    it('a semicolon CSV saved as another .csv keeps semicolons', async () => {
+      const path = file('semi.csv', 'id;name\n1;Alice\n');
+      const out = join(tmp, 'copy.csv');
+      const p = await open(path);
+      chooseSaveAs(out);
+      await p.send({ type: 'saveAs' });
+      expect(readFileSync(out, 'utf8')).toBe('id;name\n1;Alice\n');
+    });
+
     it('a cancelled Save As changes nothing', async () => {
       const path = file('people.csv', ORIGINAL);
       const p = await open(path);

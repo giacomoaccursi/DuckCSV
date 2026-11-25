@@ -166,6 +166,16 @@ describe('Save safety', () => {
       expect(statSync(path).mode & 0o777).toBe(0o640);
     });
 
+    it('keeps the file owner and group', async () => {
+      const path = file('people.csv');
+      const before = statSync(path);
+      const p = await open(path);
+      await editFirstName(p, 'Zara');
+      await p.send({ type: 'save' });
+      const after = statSync(path);
+      expect([after.uid, after.gid]).toEqual([before.uid, before.gid]);
+    });
+
     it('saving through a symlink updates the target and keeps the link', async () => {
       const target = file('data/real.csv');
       const link = join(tmp, 'link.csv');

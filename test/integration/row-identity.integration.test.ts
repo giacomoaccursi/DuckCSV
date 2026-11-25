@@ -183,6 +183,48 @@ describe('Row identity', () => {
     });
   });
 
+  // ─── Insert at a position needs the file order ───────────────────────────
+
+  describe('insert at a position needs the file order', () => {
+    // Under a sort the new row would be placed by the sort, under a filter or
+    // a search it would be hidden: inserting above/below is refused there
+    for (const [label, msg] of [
+      ['a sort', { type: 'sort', columnIndex: 1, direction: 'desc' }],
+      ['a filter', { type: 'setFilters', filters: { 1: ['Alice', 'Bob'] } }],
+      ['a search', { type: 'search', term: 'o' }],
+    ] as const) {
+      it(`is refused with ${label}, and nothing changes`, async () => {
+        await send(msg);
+        const target = await rowidAt(0);
+        p.clearMessages();
+
+        await p.send({ type: 'addRowAt', rowid: target, position: 'above' });
+
+        expect(p.last('error')?.message).toMatch(/sort, filters and search/);
+        expect(p.last('rowMutation')).toBeUndefined();
+        p.clearMessages();
+        await send({ type: 'sort', columnIndex: 0, direction: 'none' });
+        await send({ type: 'setFilters', filters: {} });
+        await send({ type: 'search', term: '' });
+        await expectContent(ROWS);
+      });
+    }
+
+    it('works again once the view is back to the file order', async () => {
+      await send({ type: 'sort', columnIndex: 1, direction: 'desc' });
+      await send({ type: 'sort', columnIndex: 1, direction: 'none' });
+      await insertAt(1, 'above');
+      await expectContent([ROWS[0], EMPTY, ROWS[1], ROWS[2], ROWS[3], ROWS[4]]);
+    });
+
+    it('appending at the end is still allowed with a filter (the filter is cleared)', async () => {
+      await send({ type: 'setFilters', filters: { 1: ['Alice'] } });
+      await send({ type: 'addRow' });
+      expect(p.last('rowMutation').data).toEqual({ totalRows: 6, filteredRows: 6 });
+      await expectContent([...ROWS, EMPTY]);
+    });
+  });
+
   // ─── Delete ──────────────────────────────────────────────────────────────
 
   describe('delete', () => {

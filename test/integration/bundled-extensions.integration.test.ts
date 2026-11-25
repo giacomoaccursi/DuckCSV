@@ -146,6 +146,25 @@ describe('Bundled DuckDB extensions', () => {
     });
   });
 
+  describe('extensions that are not bundled', () => {
+    // No automatic downloads: DuckDB-WASM would block forever when offline
+    it('fail at once with a clear error and DuckDB keeps working', async () => {
+      const e = engine();
+      for (const sql of [`SELECT * FROM read_xlsx('x.xlsx')`, `SELECT ST_Point(1, 2)`]) {
+        await expect(withTimeout(e.query(sql), 10_000)).rejects.toThrow(/extension/i);
+      }
+      expect((await withTimeout(e.query('SELECT 42'))).rows).toEqual([['42']]);
+    });
+
+    it('do not prevent the bundled ones from working', async () => {
+      const e = engine();
+      await expect(withTimeout(e.query(`SELECT * FROM read_xlsx('x.xlsx')`), 10_000)).rejects.toThrow(/excel/i);
+      expect((await withTimeout(e.query(`SELECT json_serialize_sql('SELECT 1') IS NOT NULL`))).rows).toEqual([['true']]);
+      expect((await withTimeout(e.query(`SELECT CAST(timezone('UTC', TIMESTAMPTZ '2024-01-01 10:00:00+02') AS VARCHAR)`))).rows)
+        .toEqual([['2024-01-01 08:00:00']]);
+    });
+  });
+
   describe('private cache', () => {
     it('is filled in the given cache directory', async () => {
       const cacheDir = tempCacheDir();

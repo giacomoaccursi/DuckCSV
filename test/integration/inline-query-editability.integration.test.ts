@@ -385,6 +385,12 @@ describe('Inline query editability', () => {
       expect(cte.rows.map(r => r[0])).toEqual(['Alice', 'Bob', 'Bob', 'Carol', 'Eve']);
     });
 
+    it('a query needing an extension that is not bundled shows its error (no hang)', async () => {
+      const sent = p.send({ type: 'executeQuery', sql: `SELECT * FROM read_xlsx('x.xlsx')`, mode: 'inline' });
+      await Promise.race([sent, new Promise((_, reject) => setTimeout(() => reject(new Error('TIMEOUT: DuckDB is blocked')), 10_000))]);
+      expect(p.last('queryError')?.message).toMatch(/excel/i);
+    });
+
     it('without the bundled json extension results are read-only and nothing hangs', async () => {
       const e2 = createRealEngine({ extensionsDir: join(tmp, 'no-extensions') });
       try {
