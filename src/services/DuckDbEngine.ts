@@ -3,12 +3,16 @@
  *
  * All queries are executed in a separate thread so the extension host
  * stays responsive. Supports cancellation by terminating the worker.
+ *
+ * A single engine is shared by every panel. When the worker goes away
+ * (cancel() or an unexpected crash) every in-memory table is lost, so the
+ * engine notifies onDidRestart listeners and panels reload their data.
  */
 
 import * as vscode from 'vscode';
 import { Worker } from 'worker_threads';
 import { join } from 'path';
-import { IQueryEngine } from './IQueryEngine';
+import { IQueryEngine, EngineRestartReason } from './IQueryEngine';
 
 export interface QueryResponse {
   columns: string[];
@@ -18,15 +22,39 @@ export interface QueryResponse {
   error?: string;
 }
 
+export interface DuckDbEngineOptions {
+  /** Path of the bundled worker script (default: dist/duckdb-worker.js next to this file). */
+  workerPath?: string;
+  /** Directory containing the DuckDB WASM bundles (default: same directory as this file). */
+  wasmDir?: string;
+}
+
+export const QUERY_CANCELLED_MESSAGE = 'Query cancelled';
+export const WORKER_CRASHED_MESSAGE = 'DuckDB worker stopped unexpectedly';
+
+type Pending = { resolve: (r: any) => void; reject: (e: Error) => void };
+
 export class DuckDbEngine implements vscode.Disposable, IQueryEngine {
+  private readonly workerPath: string;
+  private readonly wasmDir: string;
   private worker: Worker | null = null;
   private initPromise: Promise<void> | null = null;
+  private rejectInit: ((e: Error) => void) | null = null;
   private nextId = 1;
-  private pending = new Map<number, { resolve: (r: QueryResponse) => void; reject: (e: Error) => void }>();
-  private parquetPending = new Map<number, { resolve: (b: Uint8Array) => void; reject: (e: Error) => void }>();
+  private pending = new Map<number, Pending>();
+  private parquetPending = new Map<number, Pending>();
+  private restartListeners = new Set<(reason: EngineRestartReason) => void>();
+  private disposed = false;
+
+  constructor(options: DuckDbEngineOptions = {}) {
+    this.workerPath = options.workerPath ?? join(__dirname, 'duckdb-worker.js');
+    this.wasmDir = options.wasmDir ?? __dirname;
+  }
 
   dispose(): void {
-    this.terminate();
+    this.disposed = true;
+    this.restartListeners.clear();
+    this.terminate(new Error(QUERY_CANCELLED_MESSAGE));
   }
 
   /**
@@ -34,13 +62,7 @@ export class DuckDbEngine implements vscode.Disposable, IQueryEngine {
    * Throws if the worker is not ready or the query fails.
    */
   async query(sql: string): Promise<QueryResponse> {
-    await this.ensureReady();
-
-    return new Promise<QueryResponse>((resolve, reject) => {
-      const id = this.nextId++;
-      this.pending.set(id, { resolve, reject });
-      this.worker!.postMessage({ type: 'query', id, sql });
-    });
+    return this.send(this.pending, id => ({ type: 'query', id, sql }));
   }
 
   /**
@@ -48,114 +70,148 @@ export class DuckDbEngine implements vscode.Disposable, IQueryEngine {
    * This bypasses DuckDB's file cache so re-reads pick up changes from disk.
    */
   async registerFile(virtualName: string, content: string): Promise<void> {
-    await this.ensureReady();
+    await this.send(this.pending, id => ({ type: 'registerFile', id, virtualName, content }));
+  }
 
-    return new Promise<void>((resolve, reject) => {
-      const id = this.nextId++;
-      this.pending.set(id, {
-        resolve: (_r: QueryResponse) => resolve(),
-        reject,
-      });
-      this.worker!.postMessage({ type: 'registerFile', id, virtualName, content });
-    });
+  /**
+   * Forget DuckDB's cached contents for a file so the next read sees the
+   * current file on disk. Cheap, and does not affect any other table.
+   */
+  async dropFile(path: string): Promise<void> {
+    await this.send(this.pending, id => ({ type: 'dropFile', id, path }));
   }
 
   /**
    * Cancel all pending queries by terminating the worker.
-   * A new worker will be created on the next query.
+   * A new worker will be created on the next query. Every in-memory table is
+   * lost, so restart listeners are notified (only if a worker was running).
    */
   cancel(): void {
-    this.terminate();
+    const hadWorker = this.worker !== null;
+    this.terminate(new Error(QUERY_CANCELLED_MESSAGE));
+    if (hadWorker) { this.notifyRestart('cancelled'); }
+  }
+
+  /**
+   * Subscribe to worker restarts (cancel() or crash). After a restart every
+   * table created on this engine is gone and must be reloaded.
+   */
+  onDidRestart(listener: (reason: EngineRestartReason) => void): vscode.Disposable {
+    this.restartListeners.add(listener);
+    return { dispose: () => { this.restartListeners.delete(listener); } };
   }
 
   /**
    * Export a table to Parquet format. Returns the raw Parquet file bytes.
    */
   async exportParquet(tableName: string, compression: 'ZSTD' | 'SNAPPY' = 'ZSTD'): Promise<Uint8Array> {
-    await this.ensureReady();
-
-    return new Promise<Uint8Array>((resolve, reject) => {
-      const id = this.nextId++;
-      this.parquetPending.set(id, { resolve, reject });
-      this.worker!.postMessage({ type: 'exportParquet', id, tableName, compression });
-    });
+    return this.send(this.parquetPending, id => ({ type: 'exportParquet', id, tableName, compression }));
   }
 
   // ─── Internal ──────────────────────────────────────────────────────────────
 
+  private async send<T>(map: Map<number, Pending>, build: (id: number) => object): Promise<T> {
+    await this.ensureReady();
+
+    return new Promise<T>((resolve, reject) => {
+      // The worker may have been terminated while we were waiting for it
+      if (!this.worker) { reject(new Error(QUERY_CANCELLED_MESSAGE)); return; }
+      const id = this.nextId++;
+      map.set(id, { resolve, reject });
+      this.worker.postMessage(build(id));
+    });
+  }
+
   private ensureReady(): Promise<void> {
+    if (this.disposed) { return Promise.reject(new Error('DuckDB engine disposed')); }
     if (!this.initPromise) {
       this.initPromise = this.spawnWorker();
     }
     return this.initPromise;
   }
 
-  private intentionalTermination = false;
-
   private spawnWorker(): Promise<void> {
     return new Promise<void>((resolve, reject) => {
-      const workerPath = join(__dirname, 'duckdb-worker.js');
-      this.worker = new Worker(workerPath);
+      const worker = new Worker(this.workerPath);
+      this.worker = worker;
+      this.rejectInit = reject;
+      // Every handler below ignores events from a worker that has been replaced
+      const isCurrent = () => this.worker === worker;
 
-      this.worker.on('message', (msg: any) => {
+      worker.on('message', (msg: any) => {
+        if (!isCurrent()) { return; }
+
         if (msg.type === 'ready') {
+          this.rejectInit = null;
           resolve();
           return;
         }
 
-        if (msg.type === 'result') {
-          const pending = this.pending.get(msg.id);
-          if (pending) {
-            this.pending.delete(msg.id);
-            if (msg.error) {
-              pending.reject(new Error(msg.error));
-            } else {
-              pending.resolve(msg);
-            }
-          }
+        if (msg.type === 'initError') {
+          this.rejectInit = null;
+          this.resetWorkerState();
+          void worker.terminate();
+          reject(new Error(msg.error));
+          return;
         }
 
-        if (msg.type === 'parquetBuffer') {
-          const pending = this.parquetPending.get(msg.id);
+        if (msg.type === 'result' || msg.type === 'parquetBuffer') {
+          const map = msg.type === 'result' ? this.pending : this.parquetPending;
+          const pending = map.get(msg.id);
           if (pending) {
-            this.parquetPending.delete(msg.id);
+            map.delete(msg.id);
             if (msg.error) {
               pending.reject(new Error(msg.error));
             } else {
-              pending.resolve(msg.buffer);
+              pending.resolve(msg.type === 'result' ? msg : msg.buffer);
             }
           }
         }
       });
 
-      this.worker.on('error', (err) => {
-        reject(err);
+      worker.on('error', (err) => {
+        if (!isCurrent()) { return; }
+        // 'exit' always follows 'error'; reject now with the real error
+        this.rejectInit?.(err);
+        this.rejectInit = null;
         this.rejectAllPending(err);
       });
 
-      this.worker.on('exit', () => {
-        // Only reset state if this wasn't an intentional termination
-        // (intentional termination already cleaned up in terminate())
-        if (!this.intentionalTermination) {
-          this.worker = null;
-          this.initPromise = null;
-        }
-        this.intentionalTermination = false;
+      worker.on('exit', () => {
+        // Intentional terminations already replaced/cleared this.worker
+        if (!isCurrent()) { return; }
+        const err = new Error(WORKER_CRASHED_MESSAGE);
+        this.rejectInit?.(err);
+        this.resetWorkerState();
+        this.rejectAllPending(err);
+        this.notifyRestart('crashed');
       });
 
       // Send init message with WASM directory
-      this.worker.postMessage({ type: 'init', wasmDir: __dirname });
+      worker.postMessage({ type: 'init', wasmDir: this.wasmDir });
     });
   }
 
-  private terminate(): void {
-    this.intentionalTermination = true;
-    if (this.worker) {
-      this.worker.terminate();
-      this.worker = null;
-    }
+  private terminate(err: Error): void {
+    const worker = this.worker;
+    const rejectInit = this.rejectInit;
+    this.resetWorkerState();
+    if (worker) { void worker.terminate(); }
+    rejectInit?.(err);
+    this.rejectAllPending(err);
+  }
+
+  private resetWorkerState(): void {
+    this.worker = null;
     this.initPromise = null;
-    this.rejectAllPending(new Error('Query cancelled'));
+    this.rejectInit = null;
+  }
+
+  private notifyRestart(reason: EngineRestartReason): void {
+    if (this.disposed) { return; }
+    for (const listener of [...this.restartListeners]) {
+      try { listener(reason); } catch { /* a faulty listener must not break the others */ }
+    }
   }
 
   private rejectAllPending(err: Error): void {

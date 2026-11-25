@@ -5,7 +5,14 @@
 
 import { QueryResponse } from './DuckDbEngine';
 
+/** Why the engine lost its in-memory database. */
+export type EngineRestartReason = 'cancelled' | 'crashed';
+
 export interface IQueryEngine {
   query(sql: string): Promise<QueryResponse>;
   cancel(): void;
+  /** Forget cached contents of a file so the next read sees it fresh (optional for mocks). */
+  dropFile?(path: string): Promise<void>;
+  /** Subscribe to worker restarts, after which every table is gone (optional for mocks). */
+  onDidRestart?(listener: (reason: EngineRestartReason) => void): { dispose(): void };
 }

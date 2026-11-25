@@ -52,7 +52,13 @@ interface ExportParquetRequest {
   compression: 'ZSTD' | 'SNAPPY' | 'UNCOMPRESSED';
 }
 
-type WorkerMessage = QueryRequest | InitRequest | RegisterFileRequest | ExportParquetRequest;
+interface DropFileRequest {
+  id: number;
+  type: 'dropFile';
+  path: string;
+}
+
+type WorkerMessage = QueryRequest | InitRequest | RegisterFileRequest | ExportParquetRequest | DropFileRequest;
 
 // ─── State ───────────────────────────────────────────────────────────────────
 
@@ -64,8 +70,13 @@ let conn: any = null;
 parentPort?.on('message', async (msg: WorkerMessage) => {
   switch (msg.type) {
     case 'init':
-      await initialize(msg.wasmDir);
-      parentPort?.postMessage({ type: 'ready' } as InitResponse);
+      try {
+        await initialize(msg.wasmDir);
+        parentPort?.postMessage({ type: 'ready' } as InitResponse);
+      } catch (err: unknown) {
+        const error = err instanceof Error ? err.message : 'DuckDB initialization failed';
+        parentPort?.postMessage({ type: 'initError', error });
+      }
       break;
 
     case 'query':
@@ -78,6 +89,10 @@ parentPort?.on('message', async (msg: WorkerMessage) => {
 
     case 'exportParquet':
       exportParquet(msg);
+      break;
+
+    case 'dropFile':
+      dropFile(msg);
       break;
   }
 });
@@ -174,6 +189,20 @@ function registerFile(msg: RegisterFileRequest): void {
     const error = err instanceof Error ? err.message : 'Failed to register file';
     parentPort?.postMessage({ id, type: 'result', columns: [], columnTypes: [], rows: [], numRows: 0, error });
   }
+}
+
+// ─── File Cache ──────────────────────────────────────────────────────────────
+
+/**
+ * Forget DuckDB's cached handle/contents for a file, so the next read sees
+ * the current content on disk. Dropping a file that was never opened is a no-op.
+ */
+function dropFile(msg: DropFileRequest): void {
+  const { id, path } = msg;
+  try {
+    db.dropFile(path);
+  } catch { /* not registered — nothing cached */ }
+  parentPort?.postMessage({ id, type: 'result', columns: [], columnTypes: [], rows: [], numRows: 0 });
 }
 
 // ─── Parquet Export ──────────────────────────────────────────────────────────
