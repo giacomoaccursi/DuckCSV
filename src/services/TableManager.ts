@@ -573,7 +573,6 @@ export class TableManager {
     if (columnIndex < 0 || columnIndex >= headers.length) { return []; }
 
     const colName = this.q(headers[columnIndex]);
-    const escapedTerm = valueTerm.replace(/'/g, "''").replace(/%/g, '\\%').replace(/_/g, '\\_');
 
     const otherFilters: ColumnFilters = {};
     for (const [idx, values] of Object.entries(filters)) {
@@ -582,8 +581,7 @@ export class TableManager {
     }
     const baseWhere = SqlBuilder.buildWhere(otherFilters, searchTerm, headers);
     const notNull = `${colName} IS NOT NULL`;
-    const ilike = `CAST(${colName} AS VARCHAR) ILIKE '%${escapedTerm}%' ESCAPE '\\'`;
-    const conditions = [notNull, ilike];
+    const conditions = [notNull, SqlBuilder.containsText(colName, valueTerm)];
     const whereStr = baseWhere
       ? `${baseWhere} AND ${conditions.join(' AND ')}`
       : `WHERE ${conditions.join(' AND ')}`;
