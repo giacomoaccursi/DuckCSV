@@ -7,13 +7,13 @@
  */
 
 import { dom } from './core/dom.js';
-import { state } from './core/state.js';
+import { state, isColumnEditable } from './core/state.js';
 import { sendMessage } from './core/messaging.js';
 import { insertAtCursor } from './core/utils.js';
 import { renderHeader, renderRows, getScroller } from './ui/renderer.js';
 import { applyDataPage, onPageDataReceived, onRowMutation } from './data/data-page.js';
 import { showLoading, hideLoading, showError, showTooltip, hideTooltip, showContextMenu } from './ui/ui.js';
-import { startCellEdit, isEditing, onCellEditConfirm, setAfterCommit } from './ui/editing.js';
+import { startCellEdit, isEditing, onCellEditConfirm, onCellEditRejected, setAfterCommit } from './ui/editing.js';
 import { initResize } from './ui/resize.js';
 import { openFilterDropdown, onColumnValuesReceived } from './ui/filter-dropdown.js';
 import { clearQuery, isQueryActive, isQueryRunning, setQueryRunning, setSystemLoading, showAutocomplete, closeAutocomplete, handleAutocompleteKeydown, showQueryError } from './query/query.js';
@@ -38,6 +38,7 @@ function handleExtensionMessage(message) {
     case 'pageData': onPageDataReceived(message); break;
     case 'columnValues': onColumnValuesReceived(message.data); break;
     case 'cellEditConfirm': onCellEditConfirm(message.data); break;
+    case 'cellEditRejected': onCellEditRejected(message.data); break;
     case 'rowMutation': onRowMutation(message.data); break;
     case 'loading':
       if (message.loading) { showLoading(message.message); setSystemLoading(true); }
@@ -99,7 +100,8 @@ function bindEvents() {
     const row = sel.endRow;
     const col = sel.endCol;
     const td = document.querySelector(`tr[data-row-index="${row}"] td[data-column-index="${col}"]`);
-    if (td) { clearSelection(); startCellEdit(td); }
+    // Read-only columns of a query result: keep the selection, don't edit
+    if (td && isColumnEditable(col)) { clearSelection(); startCellEdit(td); }
   }});
 
   // Preview-specific: toolbar buttons
@@ -175,7 +177,7 @@ function bindEvents() {
   document.addEventListener('dblclick', (e) => {
     if (document.body.dataset.readonly) { return; }
     const td = e.target.closest('td.editable-cell');
-    if (td) { clearSelection(); startCellEdit(td); }
+    if (td && isColumnEditable(parseInt(td.dataset.columnIndex, 10))) { clearSelection(); startCellEdit(td); }
   });
 
   // Profile button click handler

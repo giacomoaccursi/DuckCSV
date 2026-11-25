@@ -37,4 +37,14 @@ export const state = {
   columnValues: null,
   colorColumnsEnabled: false,
   columnWidths: {},
+  // Inline query results: per column, whether its cells can be edited.
+  // null = table mode (every column editable).
+  editableColumns: null,
 };
+
+/** Whether cells of column `colIndex` can be edited in the current view. */
+export function isColumnEditable(colIndex) {
+  return !state.editableColumns || state.editableColumns[colIndex] === true;
+}
+
+export const READONLY_CELL_TITLE = "Query result: this column can't be edited (computed, ambiguous, or not a column of this file). Clear the query to edit the table.";

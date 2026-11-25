@@ -51,6 +51,7 @@ export function applyDataPage(data, { setOriginalHeaders = false, trackDirty = t
     state.tableName = data.tableName || '';
   }
   state.columnTypes = data.columnTypes || [];
+  state.editableColumns = Array.isArray(data.editableColumns) ? data.editableColumns : null;
   state.totalRows = data.totalRows;
   state.filteredRows = data.filteredRows;
   state.delimiter = data.delimiter;

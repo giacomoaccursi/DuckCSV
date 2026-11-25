@@ -4,7 +4,7 @@
  */
 
 import { dom } from '../core/dom.js';
-import { state, COLUMN_COLORS } from '../core/state.js';
+import { state, COLUMN_COLORS, isColumnEditable, READONLY_CELL_TITLE } from '../core/state.js';
 import { escapeHtml, escapeRegex } from '../core/utils.js';
 import { createVirtualScroller } from './virtual-scroll.js';
 import { isInSelection } from './selection.js';
@@ -254,7 +254,7 @@ function createRow(index) {
       td.textContent = text;
     }
 
-    td.title = 'Double-click to edit';
+    applyEditability(td, colIndex);
     td.dataset.columnIndex = colIndex;
     td.dataset.rowid = rowid;
     td.dataset.fullText = text;
@@ -330,10 +330,18 @@ function recycleRow(tr, index) {
       td.textContent = text;
     }
 
+    applyEditability(td, colIndex);
     td.dataset.columnIndex = colIndex;
     td.dataset.rowid = rowid;
     td.dataset.fullText = text;
   }
+}
+
+/** Mark cells of non-editable columns (inline query results) and explain why. */
+function applyEditability(td, colIndex) {
+  const editable = isColumnEditable(colIndex);
+  td.classList.toggle('readonly-cell', !editable);
+  td.title = editable ? 'Double-click to edit' : READONLY_CELL_TITLE;
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────

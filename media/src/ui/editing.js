@@ -2,7 +2,7 @@
  * Inline cell editing: double-click to edit, Enter/Escape/blur to commit/cancel.
  */
 
-import { state } from '../core/state.js';
+import { state, isColumnEditable } from '../core/state.js';
 import { sendMessage } from '../core/messaging.js';
 import { updateStats } from './ui.js';
 import { getScroller, renderHeader } from './renderer.js';
@@ -14,10 +14,12 @@ let afterCommitFn = null;
 export function setAfterCommit(fn) { afterCommitFn = fn; }
 
 export function startCellEdit(td) {
-  if (editingCell) { commitEdit(); }
-
   const rowid = parseInt(td.dataset.rowid, 10);
   const columnIndex = parseInt(td.dataset.columnIndex, 10);
+  // Columns of an inline query result that don't map to the file can't be edited
+  if (!isColumnEditable(columnIndex)) { return false; }
+
+  if (editingCell) { commitEdit(); }
   const currentValue = td.dataset.fullText || '';
 
   const input = document.createElement('input');
@@ -41,6 +43,23 @@ export function startCellEdit(td) {
 
   input.addEventListener('keydown', handleKeydown);
   input.addEventListener('blur', handleBlur);
+}
+
+/**
+ * The extension refused an edit (e.g. the query result no longer matches the
+ * file): put the cell back to the value it had, in the DOM and in the cache.
+ */
+export function onCellEditRejected(data) {
+  if (!data) { return; }
+  const dw = getDataWindow();
+  if (dw) { dw.updateCell(data.rowid, data.columnIndex, data.value); }
+  const td = document.querySelector(`td.editable-cell[data-rowid="${data.rowid}"][data-column-index="${data.columnIndex}"]`);
+  if (td && !td.classList.contains('editing')) {
+    td.textContent = data.value;
+    td.dataset.fullText = data.value;
+    td.classList.add('cell-rejected');
+    setTimeout(() => td.classList.remove('cell-rejected'), 1500);
+  }
 }
 
 export function isEditing() {
