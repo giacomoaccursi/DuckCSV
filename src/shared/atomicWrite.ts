@@ -5,13 +5,13 @@
  * temporary file is removed.
  *
  *  - symlinks: the link's target is written (the link stays a link)
- *  - permissions: the original file mode is kept
+ *  - permissions: the original file mode (and owner/group, when allowed) is kept
  *  - read-only files are not overwritten (rename would bypass the mode)
  *  - every error is returned as a rejection (no stream 'error' events)
  */
 
 import { constants } from 'fs';
-import { access, chmod, open, realpath, rename, rm, stat } from 'fs/promises';
+import { access, chmod, chown, open, realpath, rename, rm, stat } from 'fs/promises';
 import { randomBytes } from 'crypto';
 import { basename, dirname, join } from 'path';
 
@@ -38,7 +38,11 @@ export async function writeFileAtomic(targetPath: string, produce: (write: Write
     await produce(chunk => handle.appendFile(chunk));
     await handle.sync();
     await handle.close();
-    if (existing) { await chmod(tmp, existing.mode & 0o7777); }
+    if (existing) {
+      await chmod(tmp, existing.mode & 0o7777);
+      // Keep owner/group when allowed (always a no-op for the file's own user)
+      await chown(tmp, existing.uid, existing.gid).catch(() => { /* not permitted: keep ours */ });
+    }
     await rename(tmp, realTarget);
     renamed = true;
   } finally {
