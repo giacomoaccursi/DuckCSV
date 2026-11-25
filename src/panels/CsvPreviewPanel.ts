@@ -6,7 +6,8 @@
 import * as vscode from 'vscode';
 import { basename, resolve } from 'path';
 import { realpath } from 'fs/promises';
-import { rejectedRowsSavePrompt, rejectedRowsWarning } from '../shared/rejectedRows';
+import { rejectedRowsSavePrompt } from '../shared/rejectedRows';
+import { showReadIssues } from './readIssues';
 import { TableExporter } from '../services/TableExporter';
 import { TableManager, TableMeta } from '../services/TableManager';
 import { InlineEditError } from '../services/InlineQueryManager';
@@ -322,8 +323,7 @@ export class CsvPreviewPanel extends BasePanel {
       this.commandHistory.clear();
       this.acknowledgedMtime = undefined;
 
-      const warning = rejectedRowsWarning(this.fileName, meta);
-      if (warning) { vscode.window.showWarningMessage(warning); }
+      showReadIssues(this.currentUri, meta);
 
       this.panel.title = `${this.fileName}`;
       await this.sendCurrentPage();

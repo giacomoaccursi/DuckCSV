@@ -5,8 +5,7 @@
 
 import * as vscode from 'vscode';
 import { TableManager, TableMeta } from '../services/TableManager';
-import { basename } from 'path';
-import { rejectedRowsWarning } from '../shared/rejectedRows';
+import { showReadIssues } from './readIssues';
 import { DuckDbEngine } from '../services/DuckDbEngine';
 import { Services } from '../services/Services';
 import { defaultSidePanelOpener } from './SidePanelOpener';
@@ -240,10 +239,9 @@ export class CsvWorkspacePanel extends BasePanel {
     await this.sendCurrentPage();
   }
 
-  /** Rows of the file that could not be read are not shown: say so. */
+  /** Parts of the file that could not be read exactly: say so (and offer to show them). */
   private warnAboutRejectedRows(uri: vscode.Uri, meta: TableMeta): void {
-    const warning = rejectedRowsWarning(basename(uri.fsPath), meta);
-    if (warning) { vscode.window.showWarningMessage(warning); }
+    showReadIssues(uri, meta);
   }
 
   private sendTableList(): void {
