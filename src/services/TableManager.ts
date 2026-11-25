@@ -909,8 +909,13 @@ export class TableManager {
     }
   }
 
-  /** Escape glob-special characters so DuckDB treats the path as a literal file path. */
+  /**
+   * Escape glob-special characters so DuckDB treats the path as a literal file path.
+   * Braces are NOT escaped: DuckDB-WASM rejects `\{` (invalid range) while it
+   * reads `{x}` literally. Known limitation: names with `{a,b}` or an unmatched
+   * `{` are still expanded/rejected by DuckDB.
+   */
   private escapeGlobChars(path: string): string {
-    return path.replace(/([*?{}[\]()])/g, '\\$1');
+    return path.replace(/([*?[\]()])/g, '\\$1');
   }
 }
