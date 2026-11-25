@@ -17,7 +17,12 @@ import { basename, dirname, join } from 'path';
 
 export type WriteChunk = (chunk: string | Uint8Array) => Promise<void>;
 
-export async function writeFileAtomic(targetPath: string, produce: (write: WriteChunk) => Promise<void>): Promise<void> {
+/**
+ * Replace `targetPath` atomically with a file produced by `writeTemp`, which
+ * receives the path of a not-yet-existing temporary file next to the target
+ * and must create it (e.g. DuckDB's COPY TO).
+ */
+export async function replaceFileAtomic(targetPath: string, writeTemp: (tempPath: string) => Promise<void>): Promise<void> {
   // Write next to the real file when the path is a symlink
   const realTarget = await realpath(targetPath).catch(() => targetPath);
   const existing = await stat(realTarget).catch(() => undefined);
@@ -30,14 +35,14 @@ export async function writeFileAtomic(targetPath: string, produce: (write: Write
     }
   }
 
-  const tmp = join(dirname(realTarget), `.${basename(realTarget)}.duckcsv-${process.pid}-${randomBytes(6).toString('hex')}.tmp`);
-  const handle = await open(tmp, 'wx', existing ? existing.mode & 0o7777 : 0o666);
+  // Not ".tmp": DuckDB's COPY TO strips a ".tmp" suffix from the path it writes
+  const tmp = join(dirname(realTarget), `.${basename(realTarget)}.duckcsv-${process.pid}-${randomBytes(6).toString('hex')}.part`);
   let renamed = false;
   try {
-    // appendFile writes the whole chunk (write() may write only part of it)
-    await produce(chunk => handle.appendFile(chunk));
-    await handle.sync();
-    await handle.close();
+    await writeTemp(tmp);
+    // Make the content durable before it replaces the original
+    const handle = await open(tmp, 'r+');
+    try { await handle.sync(); } finally { await handle.close(); }
     if (existing) {
       await chmod(tmp, existing.mode & 0o7777);
       // Keep owner/group when allowed (always a no-op for the file's own user)
@@ -47,8 +52,23 @@ export async function writeFileAtomic(targetPath: string, produce: (write: Write
     renamed = true;
   } finally {
     if (!renamed) {
-      await handle.close().catch(() => { /* already closed */ });
       await rm(tmp, { force: true }).catch(() => { /* best effort */ });
+      // DuckDB writes through its own "tmp_" sibling first
+      await rm(join(dirname(tmp), `tmp_${basename(tmp)}`), { force: true }).catch(() => { /* best effort */ });
     }
   }
+}
+
+/** Atomic write of content produced in chunks by `produce`. */
+export async function writeFileAtomic(targetPath: string, produce: (write: WriteChunk) => Promise<void>): Promise<void> {
+  const existingMode = await realpath(targetPath).then(p => stat(p)).then(s => s.mode & 0o7777, () => 0o666);
+  await replaceFileAtomic(targetPath, async tmp => {
+    const handle = await open(tmp, 'wx', existingMode);
+    try {
+      // appendFile writes the whole chunk (write() may write only part of it)
+      await produce(chunk => handle.appendFile(chunk));
+    } finally {
+      await handle.close();
+    }
+  });
 }

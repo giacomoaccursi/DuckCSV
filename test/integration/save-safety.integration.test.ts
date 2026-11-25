@@ -111,10 +111,10 @@ describe('Save safety', () => {
       const p = await open(path);
       await editFirstName(p, 'Zara');
 
-      // Make the export fail after the file was opened for writing
+      // Make the export fail while the file is being written (either writer)
       const original = engine.query.bind(engine);
       vi.spyOn(engine, 'query').mockImplementation(async (sql: string) => {
-        if (/^SELECT CAST\(/.test(sql) && /LIMIT \d+ OFFSET/.test(sql)) { throw new Error('disk exploded'); }
+        if (/^COPY \(/.test(sql) || (/^SELECT CAST\(/.test(sql) && /LIMIT \d+ OFFSET/.test(sql))) { throw new Error('disk exploded'); }
         return original(sql);
       });
       await p.send({ type: 'save' });
