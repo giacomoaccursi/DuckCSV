@@ -370,6 +370,80 @@ describe('Inline query editability', () => {
     });
   });
 
+  // ─── Computed columns follow the edits ───────────────────────────────────
+
+  describe('computed columns after an edit', () => {
+    let info: ReturnType<typeof vi.fn>;
+    beforeEach(() => {
+      info = vi.fn(async () => undefined);
+      vi.spyOn(vscode.window as any, 'showInformationMessage').mockImplementation(info as any);
+    });
+    const shown = async () => (await p.fetchPage(0, 50))!.rows;
+    const infos = () => info.mock.calls.map(c => String(c[0]));
+
+    it('a function of the edited column is recomputed', async () => {
+      const r = await runInline('SELECT name, upper(name) AS shout FROM people ORDER BY id');
+      await p.send({ type: 'editCell', rowid: r.rowids[0], columnIndex: 0, value: 'Zara' });
+      expect((await shown())[0]).toEqual(['Zara', 'ZARA']);
+      expect((await shown())[1]).toEqual(['Bob', 'BOB']); // other rows untouched
+      expect(infos()).toEqual([]);
+    });
+
+    it('arithmetic on the edited column is recomputed', async () => {
+      const r = await runInline('SELECT amount, amount * 2 AS twice FROM people ORDER BY id');
+      await p.send({ type: 'editCell', rowid: r.rowids[0], columnIndex: 0, value: '7' });
+      expect((await shown())[0]).toEqual(['7.0', '14.0']);
+    });
+
+    it('a NULL made non-NULL is recomputed (coalesce)', async () => {
+      const r = await runInline("SELECT city, coalesce(city, '?') AS c FROM people ORDER BY id");
+      expect((await shown())[2]).toEqual(['', '?']);
+      await p.send({ type: 'editCell', rowid: r.rowids[2], columnIndex: 0, value: 'Bari' });
+      expect((await shown())[2]).toEqual(['Bari', 'Bari']);
+    });
+
+    it('a * REPLACE expression is recomputed', async () => {
+      const r = await runInline('SELECT * REPLACE (upper(name) AS name), name AS raw FROM people ORDER BY id');
+      const raw = r.headers.indexOf('raw');
+      await p.send({ type: 'editCell', rowid: r.rowids[0], columnIndex: raw, value: 'zoe' });
+      const row = (await shown())[0];
+      expect(row[1]).toBe('ZOE');
+      expect(row[raw]).toBe('zoe');
+    });
+
+    it('undo and redo recompute it too', async () => {
+      const r = await runInline('SELECT name, upper(name) AS shout FROM people ORDER BY id');
+      await p.send({ type: 'editCell', rowid: r.rowids[0], columnIndex: 0, value: 'Zara' });
+      await p.send({ type: 'undo' });
+      expect((await shown())[0]).toEqual(['Alice', 'ALICE']);
+      await p.send({ type: 'redo' });
+      expect((await shown())[0]).toEqual(['Zara', 'ZARA']);
+    });
+
+    it('a column that depends on other rows (window) is reported as out of date', async () => {
+      const r = await runInline('SELECT name, row_number() OVER (ORDER BY name) AS rn FROM people ORDER BY id');
+      const before = (await shown())[0][1];
+      await p.send({ type: 'editCell', rowid: r.rowids[0], columnIndex: 0, value: 'Zzz' });
+      expect((await shown())[0]).toEqual(['Zzz', before]); // not recomputed in place
+      expect(infos().some(m => /rn/.test(m) && /run the query again/i.test(m))).toBe(true);
+    });
+
+    it('a recomputation that no longer works is reported, the edit still applies', async () => {
+      const r = await runInline('SELECT amount, amount * 2 AS twice FROM people ORDER BY id');
+      await p.send({ type: 'editCell', rowid: r.rowids[0], columnIndex: 0, value: 'n/a' }); // amount becomes text
+      expect(p.last('error')).toBeUndefined();
+      expect((await shown())[0][0]).toBe('n/a');
+      expect(infos().some(m => /twice/.test(m) && /run the query again/i.test(m))).toBe(true);
+      expect(diff(await saveAndRead())).toEqual([[1, 'amount', 'n/a']]);
+    });
+
+    it('nothing is reported when there are no computed columns', async () => {
+      const r = await runInline('SELECT name, city FROM people ORDER BY id');
+      await p.send({ type: 'editCell', rowid: r.rowids[0], columnIndex: 0, value: 'Zara' });
+      expect(infos()).toEqual([]);
+    });
+  });
+
   // ─── Other panels / environments ─────────────────────────────────────────
 
   describe('outside the preview', () => {

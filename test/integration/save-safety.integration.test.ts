@@ -418,6 +418,17 @@ describe('Save safety', () => {
       expect(w).toMatch(/bad\.csv/);
     });
 
+    it('"Show Line" opens the file at the first unreadable line', async () => {
+      const path = file('bad.csv', BAD);
+      warn.mockImplementation(async (_m: string, ...rest: unknown[]) => ((rest[0] as any)?.modal ? undefined : 'Show Line'));
+      const showDoc = vi.spyOn(vscode.window as any, 'showTextDocument');
+
+      await open(path);
+      await vi.waitFor(() => expect(showDoc).toHaveBeenCalled());
+
+      expect((showDoc.mock.calls[0][1] as any).selection.start.line).toBe(3); // line 4
+    });
+
     it('a clean file reports nothing', async () => {
       await open(file('good.csv'));
       expect(warnings().filter(m => /could not be read/i.test(m))).toEqual([]);

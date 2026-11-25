@@ -14,7 +14,21 @@ export class Uri {
   toString(): string { return `file://${this.fsPath}`; }
 }
 
+export class Position {
+  constructor(readonly line: number, readonly character: number) {}
+}
+
+export class Range {
+  readonly start: Position;
+  readonly end: Position;
+  constructor(startLine: number, startCharacter: number, endLine: number, endCharacter: number) {
+    this.start = new Position(startLine, startCharacter);
+    this.end = new Position(endLine, endCharacter);
+  }
+}
+
 export const workspace = {
+  openTextDocument: async (uri: Uri) => ({ uri }),
   fs: {
     stat: async (uri: Uri) => {
       const stats = statSync(uri.fsPath);
@@ -30,6 +44,7 @@ export const window = {
   showWarningMessage: () => {},
   showInformationMessage: () => {},
   showQuickPick: async () => undefined,
+  showTextDocument: async () => undefined,
   showSaveDialog: async () => undefined,
   activeTextEditor: undefined,
 };

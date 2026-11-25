@@ -239,6 +239,28 @@ describe('Save As and CSV dialect', () => {
       expect(w).toMatch(/line 4/);
     });
 
+    it('an unterminated quote: "Show Line" opens the file at that line', async () => {
+      const content = 'id,name,note\n1,Ann,ok\n2,Bob,"say ""hi"""\n3,"Carol,unterminated\n4,Dan,fine\n';
+      const path = file('broken.csv', content);
+      warn.mockImplementation(async (_m: string, ...rest: unknown[]) => ((rest[0] as any)?.modal ? undefined : 'Show Line'));
+      const openDoc = vi.spyOn(vscode.workspace as any, 'openTextDocument');
+      const showDoc = vi.spyOn(vscode.window as any, 'showTextDocument');
+
+      await open(path);
+      await vi.waitFor(() => expect(showDoc).toHaveBeenCalled());
+
+      expect((openDoc.mock.calls[0][0] as any).fsPath).toBe(path);
+      const options = showDoc.mock.calls[0][1] as any;
+      expect(options.selection.start.line).toBe(3); // 0-based: line 4 of the file
+      expect(options.preview).toBe(false);
+    });
+
+    it('the quote warning offers "Show Line" only when the line is known', async () => {
+      await open(file('broken.csv', 'id,name,note\n1,Ann,ok\n2,Bob,"say ""hi"""\n3,"Carol,unterminated\n4,Dan,fine\n'));
+      const call = warn.mock.calls.find(c => /quot/i.test(String(c[0])))!;
+      expect(call.slice(1)).toEqual(['Show Line']);
+    });
+
     it('an unterminated quote: saving over the file asks first; Cancel leaves it byte-identical', async () => {
       const content = 'id,name,note\n1,Ann,ok\n2,Bob,"say ""hi"""\n3,"Carol,unterminated\n4,Dan,fine\n';
       const path = file('broken.csv', content);
