@@ -12,6 +12,7 @@ import { defaultSidePanelOpener } from './SidePanelOpener';
 import { pickFormatAndSave } from '../shared/formatPicker';
 import { WebviewMessage, DataPagePayload } from '../types';
 import { BasePanel } from './BasePanel';
+import { EngineRestartReason } from '../services/IQueryEngine';
 import { buildQueryResultHtml } from './buildQueryResultHtml';
 
 export class QueryResultPanel extends BasePanel {
@@ -21,6 +22,7 @@ export class QueryResultPanel extends BasePanel {
   private sql: string;
   private totalRows: number;
   private sourceFileName: string;
+  private resultLost = false;
 
   static async open(
     extensionUri: vscode.Uri,
@@ -94,7 +96,7 @@ export class QueryResultPanel extends BasePanel {
   }
 
   protected getActiveTableName(): string {
-    return this.tableName;
+    return this.resultLost ? '' : this.tableName;
   }
 
   protected buildPayload(
@@ -134,6 +136,17 @@ export class QueryResultPanel extends BasePanel {
 
   protected onDispose(): void {
     this.tableManager.dropTable(this.tableName).catch(() => { /* best-effort cleanup on dispose */ });
+  }
+
+  protected async onEngineRestart(reason: EngineRestartReason): Promise<void> {
+    // The result table is gone and its source tables are being reloaded by
+    // their own panels: ask the user to re-run instead of guessing.
+    this.tableManager.unregisterTable(this.tableName);
+    this.resultLost = true;
+    this.postMessage({
+      type: 'error',
+      message: `This result is no longer available because ${this.describeRestart(reason)}. Run the query again.`,
+    });
   }
 
   private async handleExport(): Promise<void> {

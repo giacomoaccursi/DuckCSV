@@ -28,12 +28,22 @@ export interface TableMeta {
   originalTypes: string[]; // Types assigned by DuckDB at load time
   rowCount: number;
   useOrigRid?: boolean; // Use __orig_rid column as rowid in view (for query results)
+  mtime?: number; // mtime of the file when it was loaded into DuckDB
 }
 
 export interface DataPage {
   rows: string[][];
   rowids: number[];
   filteredCount: number;
+}
+
+/**
+ * Make a unique name for an internal temp table. Date.now() alone is not
+ * enough: two panels can create one in the same millisecond on the same engine.
+ */
+let tempNameCounter = 0;
+export function uniqueTempName(prefix: string): string {
+  return `${prefix}${Date.now()}_${++tempNameCounter}`;
 }
 
 export class TableManager {
@@ -48,103 +58,81 @@ export class TableManager {
   private pendingRebuild: Promise<void> | null = null;
 
   /**
-   * Shared across all TableManager instances: tracks the mtime of each file
-   * at the time it was last loaded into DuckDB. This allows any instance to
-   * detect if a file has changed since the last load (even if a different
-   * instance performed that load).
+   * Table names in use on each engine, across every TableManager (i.e. every
+   * panel). All panels share one DuckDB database, so a name owned by one panel
+   * must never be dropped or replaced by another.
    */
-  private static fileMtimes = new Map<string, number>();
-
-  /** Get the last known mtime for a file path (used by panels to check for changes). */
-  static getFileMtime(filePath: string): number | undefined {
-    return TableManager.fileMtimes.get(filePath);
-  }
+  private static namesByEngine = new WeakMap<object, Set<string>>();
 
   constructor(private readonly engine: IQueryEngine) {}
 
+  private get usedNames(): Set<string> {
+    let names = TableManager.namesByEngine.get(this.engine);
+    if (!names) {
+      names = new Set();
+      TableManager.namesByEngine.set(this.engine, names);
+    }
+    return names;
+  }
+
+  /**
+   * Pick a table name: keep `base` if this manager already owns it (reload),
+   * otherwise the first of base, base_2, base_3… not used by any manager.
+   */
+  private allocateName(base: string): string {
+    if (this.tables.has(base) || !this.usedNames.has(base)) { return base; }
+    let counter = 2;
+    while (this.usedNames.has(`${base}_${counter}`)) { counter++; }
+    return `${base}_${counter}`;
+  }
+
+  private ownTable(meta: TableMeta): void {
+    this.tables.set(meta.name, meta);
+    this.usedNames.add(meta.name);
+  }
+
+  private releaseTable(name: string): void {
+    if (this.tables.delete(name)) { this.usedNames.delete(name); }
+  }
+
   // ─── Table Lifecycle ─────────────────────────────────────────────────────
 
+  /**
+   * Load (or reload) a file as a table.
+   * @param customName preferred name; if another panel owns it a suffix is added.
+   *   Pass the name returned by a previous load to reload the same table.
+   */
   async loadTable(uri: vscode.Uri, customName?: string, knownMtime?: number): Promise<TableMeta> {
-    const tableName = customName ?? this.deriveTableName(uri);
-    const filePath = uri.fsPath.replace(/\\/g, '/').replace(/'/g, "''");
+    const tableName = this.allocateName(customName ?? TableManager.baseTableName(uri));
+    const rawPath = uri.fsPath.replace(/\\/g, '/');
+    const filePath = rawPath.replace(/'/g, "''");
     const safeFilePath = this.escapeGlobChars(filePath);
     const isParquet = uri.fsPath.toLowerCase().endsWith('.parquet');
 
-    // Check if the file on disk has changed since we last loaded it.
-    // DuckDB caches file contents internally, so if the file was modified
-    // we must restart the worker to guarantee a fresh read from disk.
-    const lastKnownMtime = TableManager.fileMtimes.get(uri.fsPath);
-    let fileChanged = false;
-    let currentMtime: number;
-
-    if (lastKnownMtime !== undefined) {
-      // Use caller-provided mtime if available (avoids redundant stat)
-      if (knownMtime !== undefined) {
-        currentMtime = knownMtime;
-      } else {
-        const stat = await vscode.workspace.fs.stat(uri);
-        currentMtime = stat.mtime;
-      }
-      fileChanged = currentMtime !== lastKnownMtime;
-    } else {
-      // First load ever — use caller-provided mtime or stat after load
-      currentMtime = knownMtime ?? 0;
-    }
-
-    if (fileChanged) {
-      // Worker must be restarted to clear DuckDB's internal file cache.
-      this.engine.cancel();
-
-      // After cancel, all in-memory tables are gone — reload the others.
-      const tablesToRestore = Array.from(this.tables.values()).filter(t => t.name !== tableName);
-      this.tables.clear();
-      this.viewTable = null;
-      this.viewFingerprint = '';
-      this.viewTotalRows = 0;
-
-      for (const t of tablesToRestore) {
-        const tPath = t.filePath.replace(/\\/g, '/').replace(/'/g, "''");
-        const tSafePath = this.escapeGlobChars(tPath);
-        const tIsParquet = t.filePath.toLowerCase().endsWith('.parquet');
-        try {
-          if (tIsParquet) {
-            await this.engine.query(`CREATE TABLE ${this.q(t.name)} AS SELECT * FROM read_parquet('${tSafePath}')`);
-          } else {
-            await this.engine.query(`CREATE TABLE ${this.q(t.name)} AS SELECT * FROM read_csv_auto('${tSafePath}', ignore_errors=true)`);
-          }
-          const countResult = await this.engine.query(`SELECT COUNT(*) FROM ${this.q(t.name)}`);
-          t.rowCount = Number(countResult.rows[0][0]);
-          this.tables.set(t.name, t);
-          // Update stored mtime for restored tables
-          const tStat = await vscode.workspace.fs.stat(vscode.Uri.file(t.filePath));
-          TableManager.fileMtimes.set(t.filePath, tStat.mtime);
-        } catch {
-          // Table file may have been deleted or moved — skip it
-          TableManager.fileMtimes.delete(t.filePath);
-        }
-      }
-    } else {
-      // No file change detected — just drop the old table if it exists in DuckDB.
-      this.viewTable = null;
-      this.viewFingerprint = '';
-      this.viewTotalRows = 0;
+    // Reserve the name before the first await so concurrent loads can't take it
+    this.usedNames.add(tableName);
+    try {
+      return await this.createTableFromFile(uri, tableName, rawPath, safeFilePath, isParquet, knownMtime);
+    } catch (err) {
+      // The table is gone or was never created: free the name
       this.tables.delete(tableName);
-      await this.engine.query(`DROP TABLE IF EXISTS ${this.q(tableName)}`);
+      this.usedNames.delete(tableName);
+      throw err;
     }
+  }
 
-    // Record the current mtime so we can detect future changes.
-    // Do this BEFORE the CREATE TABLE so we capture the mtime of the file
-    // that DuckDB is about to read (not a potentially newer version).
-    if (currentMtime === 0) {
-      try {
-        const stat = await vscode.workspace.fs.stat(uri);
-        currentMtime = stat.mtime;
-      } catch { /* ignore */ }
-    }
-    TableManager.fileMtimes.set(uri.fsPath, currentMtime);
+  private async createTableFromFile(
+    uri: vscode.Uri, tableName: string, rawPath: string, safeFilePath: string, isParquet: boolean, knownMtime?: number
+  ): Promise<TableMeta> {
+    const mtime = knownMtime ?? (await vscode.workspace.fs.stat(uri)).mtime;
 
-    // Use list syntax ['path'] to prevent DuckDB from interpreting special
-    // characters (parentheses, brackets, etc.) as glob patterns.
+    // Drop only this table (and its view) — never anything owned by other panels
+    this.dropViewFor(tableName);
+    await this.engine.query(`DROP TABLE IF EXISTS ${this.q(tableName)}`);
+
+    // DuckDB caches file contents: forget them so we read the file as it is now
+    await this.engine.dropFile?.(rawPath);
+
     if (isParquet) {
       await this.engine.query(
         `CREATE TABLE ${this.q(tableName)} AS SELECT * FROM read_parquet('${safeFilePath}')`
@@ -186,21 +174,56 @@ export class TableManager {
       name: tableName, filePath: uri.fsPath,
       delimiter: delimiterName, delimiterChar,
       headers, columnTypes, originalTypes: [...columnTypes], rowCount,
+      mtime,
     };
-    this.tables.set(tableName, meta);
+    this.ownTable(meta);
     return meta;
   }
 
+  /**
+   * Call after the engine restarted (every table is gone): reload every
+   * file-backed table under its current name, forget the others.
+   * Returns the tables that could not be reloaded.
+   */
+  async reloadAfterRestart(): Promise<TableMeta[]> {
+    this.resetViewState();
+    const failed: TableMeta[] = [];
+    for (const meta of [...this.tables.values()]) {
+      if (!meta.filePath) {
+        this.releaseTable(meta.name);
+        continue;
+      }
+      try {
+        await this.loadTable(vscode.Uri.file(meta.filePath), meta.name);
+      } catch {
+        this.releaseTable(meta.name);
+        failed.push(meta);
+      }
+    }
+    return failed;
+  }
+
+  /** Forget the materialized view (e.g. after an engine restart). */
+  resetViewState(): void {
+    this.viewTable = null;
+    this.viewFingerprint = '';
+    this.viewTotalRows = 0;
+    this.viewBuildPromise = null;
+    this.pendingRebuild = null;
+  }
+
   async dropTable(name: string): Promise<void> {
+    // Only drop tables this manager owns: another panel may use the same name
+    if (!this.tables.has(name)) { return; }
+    this.dropViewFor(name);
+    this.releaseTable(name);
     await this.engine.query(`DROP TABLE IF EXISTS ${this.q(name)}`);
-    this.tables.delete(name);
   }
 
   async dropAllTables(): Promise<void> {
-    for (const name of this.tables.keys()) {
-      await this.engine.query(`DROP TABLE IF EXISTS ${this.q(name)}`);
+    for (const name of [...this.tables.keys()]) {
+      await this.dropTable(name);
     }
-    this.tables.clear();
   }
 
   getLoadedTables(): TableMeta[] {
@@ -213,12 +236,13 @@ export class TableManager {
 
   /** Register an existing table (e.g. from a query result) without loading from file. */
   registerTable(meta: TableMeta): void {
-    this.tables.set(meta.name, meta);
+    this.ownTable(meta);
   }
 
   /** Remove a table from the registry without dropping it from DuckDB. */
   unregisterTable(name: string): void {
-    this.tables.delete(name);
+    this.dropViewFor(name);
+    this.releaseTable(name);
   }
 
   // ─── Schema Queries ──────────────────────────────────────────────────────
@@ -666,7 +690,7 @@ export class TableManager {
       await this.engine.query(`DROP TABLE IF EXISTS ${this.q(this.viewTable)}`);
     }
 
-    const viewName = `__view_${Date.now()}`;
+    const viewName = uniqueTempName('__view_');
     this.viewTable = viewName;
     this.viewFingerprint = fingerprint;
 
@@ -737,7 +761,7 @@ export class TableManager {
   ): Promise<void> {
     const quoted = this.q(tableName);
     const cols = headers.map(h => this.q(h)).join(', ');
-    const tempName = `__temp_reorder_${Date.now()}`;
+    const tempName = uniqueTempName('__temp_reorder_');
     const tempQ = this.q(tempName);
 
     const pivot = position === 'above' ? targetRowid : targetRowid + 1;
@@ -825,15 +849,22 @@ export class TableManager {
     return SqlBuilder.quote(name);
   }
 
-  private deriveTableName(uri: vscode.Uri): string {
+  /** SQL-friendly table name derived from a file name (before de-duplication). */
+  static baseTableName(uri: vscode.Uri): string {
     const fileName = basename(uri.fsPath, extname(uri.fsPath));
     let name = fileName.toLowerCase().replace(/[^a-z0-9_]/g, '_');
     if (/^\d/.test(name)) { name = '_' + name; }
-    if (!this.tables.has(name)) { return name; }
+    return name;
+  }
 
-    let counter = 2;
-    while (this.tables.has(`${name}_${counter}`)) { counter++; }
-    return `${name}_${counter}`;
+  /** Drop the materialized view if it was built for `tableName`. */
+  private dropViewFor(tableName: string): void {
+    if (!this.viewTable || !this.viewFingerprint.startsWith(`${tableName}|`)) { return; }
+    const view = this.viewTable;
+    this.viewTable = null;
+    this.viewFingerprint = '';
+    this.viewTotalRows = 0;
+    this.engine.query(`DROP TABLE IF EXISTS ${this.q(view)}`).catch(() => { /* best effort */ });
   }
 
   /**

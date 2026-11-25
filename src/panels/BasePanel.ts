@@ -11,7 +11,8 @@
 
 import * as vscode from 'vscode';
 import { TableManager } from '../services/TableManager';
-import { DuckDbEngine } from '../services/DuckDbEngine';
+import { DuckDbEngine, QUERY_CANCELLED_MESSAGE, WORKER_CRASHED_MESSAGE } from '../services/DuckDbEngine';
+import { EngineRestartReason } from '../services/IQueryEngine';
 import { TableExporter } from '../services/TableExporter';
 import { InlineQueryManager } from '../services/InlineQueryManager';
 import { ISidePanelOpener } from './SidePanelOpener';
@@ -59,6 +60,12 @@ export abstract class BasePanel {
       this.disposables
     );
 
+    // The engine is shared by every panel: when it restarts (Stop in any panel,
+    // or a crash) all tables are gone and each panel must reload its own data.
+    this.disposables.push(
+      this.engine.onDidRestart(reason => { void this.handleEngineRestart(reason); })
+    );
+
     this.panel.webview.html = html;
   }
 
@@ -78,6 +85,12 @@ export abstract class BasePanel {
 
   /** Subclass-specific cleanup on dispose. */
   protected abstract onDispose(): void;
+
+  /**
+   * Called after the shared engine restarted: every table is gone.
+   * Inline query state and the materialized view are already reset.
+   */
+  protected abstract onEngineRestart(reason: EngineRestartReason): Promise<void>;
 
   // ─── Message Router ──────────────────────────────────────────────────────
 
@@ -139,6 +152,34 @@ export abstract class BasePanel {
     }
   }
 
+  // ─── Engine Restart ──────────────────────────────────────────────────────
+
+  private async handleEngineRestart(reason: EngineRestartReason): Promise<void> {
+    if (this.disposed) { return; }
+    this.inlineQuery.reset();
+    this.tableManager.resetViewState();
+    this.pageRequestId++; // discard pages requested before the restart
+    try {
+      await this.onEngineRestart(reason);
+    } catch (error: unknown) {
+      this.postError(error);
+    }
+  }
+
+  /** Human-readable reason for messages shown to the user. */
+  protected describeRestart(reason: EngineRestartReason): string {
+    return reason === 'cancelled' ? 'a running query was stopped' : 'DuckDB stopped unexpectedly';
+  }
+
+  /**
+   * Errors expected while the engine restarts (tables momentarily missing,
+   * queries rejected by the terminated worker). The restart handler reloads.
+   */
+  protected isTransientEngineError(error: unknown): boolean {
+    const msg = error instanceof Error ? error.message : '';
+    return msg.includes('does not exist') || msg.includes(QUERY_CANCELLED_MESSAGE) || msg.includes(WORKER_CRASHED_MESSAGE);
+  }
+
   // ─── Shared Data Flow ────────────────────────────────────────────────────
 
   /** The effective table: inline query table if active, otherwise the panel's table. */
@@ -172,11 +213,9 @@ export abstract class BasePanel {
       payload.isQueryResult = this.inlineQuery.isActive();
       this.postMessage({ type: 'dataPage', data: payload });
     } catch (error: unknown) {
-      // Suppress transient "table does not exist" errors that occur when the
-      // DuckDB worker is restarted (e.g. due to file change detection).
-      // The table will be recreated momentarily and the panel will reload.
-      const msg = error instanceof Error ? error.message : '';
-      if (msg.includes('does not exist')) { return; }
+      // Suppress transient errors while the engine restarts: the restart
+      // handler reloads the tables and sends a fresh page.
+      if (this.isTransientEngineError(error)) { return; }
       this.postError(error);
     }
   }
@@ -289,8 +328,7 @@ export abstract class BasePanel {
         rowids: result.rowids,
       });
     } catch (error: unknown) {
-      const msg = error instanceof Error ? error.message : '';
-      if (msg.includes('does not exist')) { return; }
+      if (this.isTransientEngineError(error)) { return; }
       this.postError(error);
     }
   }

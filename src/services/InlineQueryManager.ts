@@ -6,7 +6,7 @@
  */
 
 import { IQueryEngine } from './IQueryEngine';
-import { TableManager } from './TableManager';
+import { TableManager, uniqueTempName } from './TableManager';
 
 export interface InlineQueryResult {
   tempTableName: string;
@@ -42,7 +42,7 @@ export class InlineQueryManager {
    * Returns the temp table name, or an error/cancelled indicator.
    */
   async executeInline(sql: string): Promise<InlineQueryResult> {
-    const tempName = `__inline_qr_${Date.now()}`;
+    const tempName = uniqueTempName('__inline_qr_');
     const trimmedSql = sql.trim();
 
     // Try to inject rowid into the SELECT for edit support

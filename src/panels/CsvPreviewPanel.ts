@@ -6,6 +6,8 @@
 import * as vscode from 'vscode';
 import { basename } from 'path';
 import { TableExporter } from '../services/TableExporter';
+import { TableManager } from '../services/TableManager';
+import { EngineRestartReason } from '../services/IQueryEngine';
 import { Services } from '../services/Services';
 import { defaultSidePanelOpener } from './SidePanelOpener';
 import { CommandHistory, EditCellCommand, InsertRowCommand, DeleteRowCommand } from '../services/CommandHistory';
@@ -71,8 +73,11 @@ export class CsvPreviewPanel extends BasePanel {
     services: Services,
     uri: vscode.Uri
   ) {
-    super(panel, extensionUri, services.tableManager, services.engine, defaultSidePanelOpener, buildPreviewHtml(panel.webview, extensionUri));
-    this.tableExporter = services.tableExporter;
+    // Each preview owns its TableManager (tables + materialized view): sharing
+    // one between previews let mutations in one panel touch another's view.
+    const tableManager = new TableManager(services.engine);
+    super(panel, extensionUri, tableManager, services.engine, defaultSidePanelOpener, buildPreviewHtml(panel.webview, extensionUri));
+    this.tableExporter = new TableExporter(services.engine, tableManager);
     this.currentUri = uri;
     this.historyService = services.queryHistory;
     this.historyKey = uri.fsPath;
@@ -145,9 +150,9 @@ export class CsvPreviewPanel extends BasePanel {
         await this.handleSaveAs();
         return true;
       case 'cancelQuery':
+        // Restarts the shared engine; every panel (this one included) reloads
+        // its tables in onEngineRestart.
         this.engine.cancel();
-        this.clearInlineQuery();
-        await this.loadDocument();
         return true;
       case 'undo':
         await this.handleUndo();
@@ -174,6 +179,20 @@ export class CsvPreviewPanel extends BasePanel {
     if (this.tableName) {
       this.tableManager.dropTable(this.tableName).catch(() => { /* best-effort cleanup on dispose */ });
     }
+  }
+
+  protected async onEngineRestart(reason: EngineRestartReason): Promise<void> {
+    if (!this.tableName) { return; }
+    if (this.isDirty) {
+      vscode.window.showWarningMessage(
+        `DuckCSV: unsaved changes to ${this.fileName} were lost because ${this.describeRestart(reason)}.`
+      );
+    }
+    // The edits are gone as of now, not when the reload finishes
+    this.isDirty = false;
+    this.panel.title = this.fileName;
+    this.commandHistory.clear();
+    await this.loadDocument();
   }
 
   // ─── Save ────────────────────────────────────────────────────────────────
@@ -228,8 +247,9 @@ export class CsvPreviewPanel extends BasePanel {
 
       this.postMessage({ type: 'loading', loading: true, message: `Loading ${this.fileName} (${this.formatSize(this.fileSize)})...` });
 
-      let tableName = this.fileName.replace(/\.[^.]+$/, '').toLowerCase().replace(/[^a-z0-9_]/g, '_');
-      if (/^\d/.test(tableName)) { tableName = '_' + tableName; }
+      // Reuse our table name on reload; on first load the TableManager adds a
+      // suffix if another panel already uses the name derived from the file.
+      const tableName = this.tableName || TableManager.baseTableName(this.currentUri);
       const meta = await this.tableManager.loadTable(this.currentUri, tableName, stat.mtime);
       this.tableName = meta.name;
       this.totalRows = meta.rowCount;

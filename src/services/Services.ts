@@ -4,13 +4,9 @@
  */
 
 import { DuckDbEngine } from './DuckDbEngine';
-import { TableManager } from './TableManager';
-import { TableExporter } from './TableExporter';
 import { QueryHistoryService } from './QueryHistoryService';
 
 export interface Services {
   engine: DuckDbEngine;
-  tableManager: TableManager;
-  tableExporter: TableExporter;
   queryHistory: QueryHistoryService;
 }

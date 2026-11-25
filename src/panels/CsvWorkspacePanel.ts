@@ -9,6 +9,7 @@ import { DuckDbEngine } from '../services/DuckDbEngine';
 import { Services } from '../services/Services';
 import { defaultSidePanelOpener } from './SidePanelOpener';
 import { WebviewMessage, DataPagePayload, TableInfo } from '../types';
+import { EngineRestartReason } from '../services/IQueryEngine';
 import { buildWorkspaceHtml } from './buildWorkspaceHtml';
 import { BasePanel } from './BasePanel';
 
@@ -116,23 +117,8 @@ export class CsvWorkspacePanel extends BasePanel {
         return true;
 
       case 'cancelQuery':
+        // Restarts the shared engine; every panel reloads in onEngineRestart.
         this.engine.cancel();
-        this.clearInlineQuery();
-        if (this.activeTable) {
-          this.postMessage({ type: 'loading', loading: true });
-          try {
-            const tablesToReload = this.tableManager.getLoadedTables().map(t => ({ name: t.name, path: t.filePath }));
-            await this.tableManager.dropAllTables();
-            for (const t of tablesToReload) {
-              await this.tableManager.loadTable(vscode.Uri.file(t.path), t.name);
-            }
-            await this.sendCurrentPage();
-          } catch (error: unknown) {
-            this.postError(error);
-          } finally {
-            this.postMessage({ type: 'loading', loading: false });
-          }
-        }
         return true;
 
       default:
@@ -142,6 +128,32 @@ export class CsvWorkspacePanel extends BasePanel {
 
   protected onDispose(): void {
     this.tableManager.dropAllTables().catch(() => { /* best-effort cleanup on dispose */ });
+  }
+
+  protected async onEngineRestart(reason: EngineRestartReason): Promise<void> {
+    if (this.tableManager.getLoadedTables().length === 0) { return; }
+    this.postMessage({ type: 'loading', loading: true });
+    try {
+      const failed = await this.tableManager.reloadAfterRestart();
+      if (failed.length > 0) {
+        vscode.window.showWarningMessage(
+          `DuckCSV: could not reload ${failed.map(t => t.name).join(', ')} after ${this.describeRestart(reason)}.`
+        );
+      }
+      if (!this.tableManager.getTableMeta(this.activeTable)) {
+        const tables = this.tableManager.getLoadedTables();
+        this.activeTable = tables.length > 0 ? tables[0].name : '';
+        this.viewState.reset();
+      }
+      this.sendTableList();
+      if (this.activeTable) {
+        await this.sendCurrentPage();
+      } else {
+        this.postMessage({ type: 'dataPage', data: this.emptyPayload() });
+      }
+    } finally {
+      this.postMessage({ type: 'loading', loading: false });
+    }
   }
 
   // ─── Workspace-specific Logic ────────────────────────────────────────────
@@ -256,8 +268,7 @@ export class CsvWorkspacePanel extends BasePanel {
     for (const meta of tables) {
       try {
         const stat = await vscode.workspace.fs.stat(vscode.Uri.file(meta.filePath));
-        const lastKnown = TableManager.getFileMtime(meta.filePath);
-        if (lastKnown !== undefined && stat.mtime !== lastKnown) {
+        if (meta.mtime !== undefined && stat.mtime !== meta.mtime) {
           changed.push({ filePath: meta.filePath, name: meta.name });
         }
       } catch { /* file may not exist */ }
@@ -265,8 +276,8 @@ export class CsvWorkspacePanel extends BasePanel {
 
     if (changed.length === 0) { return; }
 
-    // Only reload the changed files — loadTable handles the worker restart
-    // and restores unchanged tables internally.
+    // Only reload the changed files (loadTable re-reads them from disk;
+    // other tables and other panels are not touched).
     this.postMessage({ type: 'loading', loading: true });
     try {
       for (const t of changed) {

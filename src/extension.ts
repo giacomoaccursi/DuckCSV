@@ -7,19 +7,15 @@
 
 import * as vscode from 'vscode';
 import { DuckDbEngine } from './services/DuckDbEngine';
-import { TableManager } from './services/TableManager';
-import { TableExporter } from './services/TableExporter';
 import { QueryHistoryService } from './services/QueryHistoryService';
 import { Services } from './services/Services';
 import { registerPreviewCommands } from './commands/previewCommand';
 
 export function activate(context: vscode.ExtensionContext): void {
   const engine = new DuckDbEngine();
-  const tableManager = new TableManager(engine);
-  const tableExporter = new TableExporter(engine, tableManager);
   const queryHistory = new QueryHistoryService(context.globalState);
 
-  const services: Services = { engine, tableManager, tableExporter, queryHistory };
+  const services: Services = { engine, queryHistory };
 
   context.subscriptions.push(engine);
 
