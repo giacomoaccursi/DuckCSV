@@ -48,6 +48,14 @@ export interface TableMeta {
   rejectedRows?: number;
   /** A few examples of rejected rows, for messages. */
   rejectedSamples?: { line: number; error: string }[];
+  /**
+   * The file's quoting could not be read reliably (e.g. an unterminated
+   * quote made DuckDB read it without quote handling): number of fields that
+   * start with a quote character, shown literally and rewritten by a save.
+   */
+  quoteSuspectCells?: number;
+  /** Line of the first quoting problem, when it could be located. */
+  quoteIssueLine?: number;
 }
 
 /** A row captured for undo: its id, position and cell values (null = SQL NULL). */
@@ -151,6 +159,8 @@ export class TableManager {
   ): Promise<TableMeta> {
     const mtime = knownMtime ?? (await vscode.workspace.fs.stat(uri)).mtime;
     let rejected: { count: number; samples: { line: number; error: string }[] } = { count: 0, samples: [] };
+    // Dialect as detected by DuckDB (quotes taken into account), CSV only
+    const dialect = isParquet ? undefined : await this.sniffDialect(safeFilePath);
 
     // Drop only this table (and its view) — never anything owned by other panels
     this.dropViewFor(tableName);
@@ -203,12 +213,24 @@ export class TableManager {
       rowCount = await this.getRowCount(tableName);
     }
 
-    // Detect delimiter (only for CSV/TSV — Parquet uses Comma as default for export)
+    // Delimiter for saving (CSV/TSV — Parquet uses Comma as default for export):
+    // the one DuckDB parsed with; the first-line count is only a fallback.
     let delimiterName = 'Comma';
     let delimiterChar = ',';
     if (!isParquet) {
-      const detectedDelimiter = await this.detectDelimiterFast(uri.fsPath);
+      const detectedDelimiter = dialect?.delimiter ?? await this.detectDelimiterFast(uri.fsPath);
       ({ name: delimiterName, char: delimiterChar } = this.delimiterInfo(detectedDelimiter));
+    }
+
+    // Quoting read without quote handling (unterminated quote?): fields that
+    // start with a quote are shown literally and would be rewritten by a save
+    let quoteSuspectCells = 0;
+    let quoteIssueLine: number | undefined;
+    if (dialect && dialect.quote === '') {
+      quoteSuspectCells = await this.countQuoteStartingCells(tableName, headers, columnTypes);
+      if (quoteSuspectCells > 0) {
+        quoteIssueLine = await this.locateQuoteProblem(safeFilePath, headers, delimiterChar);
+      }
     }
 
     const meta: TableMeta = {
@@ -222,9 +244,69 @@ export class TableManager {
       inOrder: true,
       rejectedRows: rejected.count,
       rejectedSamples: rejected.samples,
+      quoteSuspectCells,
+      quoteIssueLine,
     };
     this.ownTable(meta);
     return meta;
+  }
+
+  /** Delimiter and quote character DuckDB detects for the file ('' = no quoting). */
+  private async sniffDialect(safeFilePath: string): Promise<{ delimiter: string; quote: string } | undefined> {
+    try {
+      const r = await this.engine.query(`SELECT Delimiter, Quote FROM sniff_csv('${safeFilePath}', ignore_errors=true)`);
+      const [delimiter, quote] = r.rows[0] ?? [];
+      if (!delimiter || delimiter.length !== 1) { return undefined; }
+      return { delimiter, quote: quote && quote !== '(empty)' ? quote : '' };
+    } catch {
+      return undefined;
+    }
+  }
+
+  private async countQuoteStartingCells(tableName: string, headers: string[], types: string[]): Promise<number> {
+    const text = headers.filter((_, i) => types[i] === 'VARCHAR');
+    if (text.length === 0) { return 0; }
+    const checks = text.map(h => `count(*) FILTER (WHERE starts_with(${this.q(h)}, '"'))`).join(' + ');
+    const r = await this.engine.query(`SELECT ${checks} FROM ${this.q(tableName)}`);
+    return Number(r.rows[0][0]);
+  }
+
+  /**
+   * Best effort: read the file with standard quoting to find the first line
+   * that breaks it (typically an unterminated quote).
+   */
+  private async locateQuoteProblem(safeFilePath: string, headers: string[], delimiter: string): Promise<number | undefined> {
+    const rejectsTable = uniqueTempName('__duckcsv_quote_rejects_');
+    const rejectsScan = uniqueTempName('__duckcsv_quote_scan_');
+    const str = (v: string) => `'${v.replace(/'/g, "''")}'`;
+    try {
+      const columns = `{${headers.map(h => `${str(h)}: 'VARCHAR'`).join(', ')}}`;
+      await this.engine.query(
+        `SELECT count(*) FROM read_csv('${safeFilePath}', auto_detect=false, header=true, columns=${columns}, ` +
+        `delim=${str(delimiter)}, quote='"', escape='"', ignore_errors=true, store_rejects=true, ` +
+        `rejects_table='${rejectsTable}', rejects_scan='${rejectsScan}')`
+      );
+      const r = await this.engine.query(`SELECT min(line) FROM ${this.q(rejectsTable)}`);
+      const line = Number(r.rows[0]?.[0]);
+      return Number.isFinite(line) && line > 0 ? line : undefined;
+    } catch {
+      return undefined;
+    } finally {
+      await this.engine.query(`DROP TABLE IF EXISTS ${this.q(rejectsTable)}`).catch(() => { /* best effort */ });
+      await this.engine.query(`DROP TABLE IF EXISTS ${this.q(rejectsScan)}`).catch(() => { /* best effort */ });
+    }
+  }
+
+  /** After saving the table to `filePath`: the file now holds exactly the table. */
+  markSavedTo(tableName: string, filePath: string, mtime: number): void {
+    const meta = this.tables.get(tableName);
+    if (!meta) { return; }
+    meta.filePath = filePath;
+    meta.mtime = mtime;
+    meta.rejectedRows = 0;
+    meta.rejectedSamples = [];
+    meta.quoteSuspectCells = 0;
+    meta.quoteIssueLine = undefined;
   }
 
   /**

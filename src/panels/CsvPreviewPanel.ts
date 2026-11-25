@@ -234,20 +234,19 @@ export class CsvPreviewPanel extends BasePanel {
     this.postMessage({ type: 'saving', saving: true });
     try {
       await this.tableExporter.exportAuto(this.tableName, outputPath);
+
+      // The file now holds exactly the table: no unreadable rows / quote issues
+      // left, and its mtime is the one we know (no "changed on disk" prompt)
+      const stat = await vscode.workspace.fs.stat(this.currentUri).then(st => st, () => undefined);
+      if (stat) {
+        this.lastMtime = stat.mtime;
+        this.fileSize = stat.size;
+      }
+      this.acknowledgedMtime = undefined;
+      if (toSource) { this.tableManager.markSavedTo(this.tableName, this.currentUri.fsPath, stat?.mtime ?? this.lastMtime); }
+
       this.isDirty = false;
       this.panel.title = this.fileName;
-      if (toSource) {
-        // The unreadable rows are gone from the file now
-        const meta = this.tableManager.getTableMeta(this.tableName);
-        if (meta) { meta.rejectedRows = 0; meta.rejectedSamples = []; }
-      }
-
-      // Update lastMtime so reloadIfChanged doesn't trigger unnecessarily
-      try {
-        const stat = await vscode.workspace.fs.stat(this.currentUri);
-        this.lastMtime = stat.mtime;
-      } catch { /* ignore */ }
-
       this.postMessage({ type: 'saved' });
       await this.sendCurrentPage();
     } catch (error: unknown) {
@@ -260,7 +259,7 @@ export class CsvPreviewPanel extends BasePanel {
 
   /**
    * Before overwriting the source file: ask if it changed on disk since it was
-   * loaded (6) or if saving would remove rows that could not be read (8).
+   * loaded, or if saving would remove/rewrite parts DuckCSV could not read.
    */
   private async confirmOverwriteSource(): Promise<boolean> {
     const onDisk = await vscode.workspace.fs.stat(this.currentUri).then(st => st.mtime, () => undefined);
@@ -272,8 +271,9 @@ export class CsvPreviewPanel extends BasePanel {
       if (choice !== OVERWRITE) { return false; }
     }
     const meta = this.tableManager.getTableMeta(this.tableName);
-    if (meta?.rejectedRows) {
-      const choice = await vscode.window.showWarningMessage(rejectedRowsSavePrompt(this.fileName, meta), { modal: true }, SAVE_ANYWAY);
+    const prompt = meta && rejectedRowsSavePrompt(this.fileName, meta);
+    if (prompt) {
+      const choice = await vscode.window.showWarningMessage(prompt, { modal: true }, SAVE_ANYWAY);
       if (choice !== SAVE_ANYWAY) { return false; }
     }
     return true;
