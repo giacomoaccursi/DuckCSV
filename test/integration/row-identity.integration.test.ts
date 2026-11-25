@@ -406,6 +406,32 @@ describe('Row identity', () => {
       expect(ws.last('tableList').tables[0].headers).toEqual(HEADER);
     });
 
+    it('a CSV with a column named exactly like an internal one gets a clear error', async () => {
+      const bad = join(tmp, 'exact.csv');
+      writeFileSync(bad, 'id,__duckcsv_row_id\n1,x\n');
+      CsvPreviewPanel.createOrShow(extUri, services, vscode.Uri.file(bad) as any, 1 as any);
+      const panel = created[created.length - 1];
+      await panel.send({ type: 'ready' });
+      expect(panel.last('error')?.message).toMatch(/reserved by DuckCSV/);
+    });
+
+    it('if the read order check ever failed, ids are reassigned from the physical order', async () => {
+      const file = join(tmp, 'fallback.csv');
+      writeFileSync(file, toCsv(ROWS));
+      const original = engine.query.bind(engine);
+      const spy = vi.spyOn(engine, 'query').mockImplementation(async (sql: string) => {
+        // Pretend the ids assigned while reading were not in the file order
+        if (/count\(\*\) FILTER \(WHERE "__duckcsv_row_id" <> rowid\)/.test(sql)) { return { columns: [], columnTypes: [], rows: [['3']], numRows: 1 }; }
+        return original(sql);
+      });
+      const other = await openPreview(file);
+      expect(spy.mock.calls.some(c => /^UPDATE .* SET "__duckcsv_row_id" = rowid/.test(String(c[0])))).toBe(true);
+      spy.mockRestore();
+      expect((await view(other)).rows).toEqual(ROWS);
+      const ids = await engine.query(`SELECT count(*) FILTER (WHERE "__duckcsv_row_id" <> rowid OR "__duckcsv_row_pos" <> rowid) FROM "${other.last('dataPage').data.tableName}"`);
+      expect(ids.rows).toEqual([['0']]);
+    });
+
     it('a CSV that already uses the reserved prefix gets a clear error', async () => {
       const bad = join(tmp, 'reserved.csv');
       writeFileSync(bad, 'id,__duckcsv_mine\n1,x\n');
