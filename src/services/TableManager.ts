@@ -44,6 +44,10 @@ export interface TableMeta {
   nextRowId?: number;
   /** True while the physical scan order equals the position order (fast pagination). */
   inOrder?: boolean;
+  /** Rows of the file that could not be read (not loaded: saving over the file removes them). */
+  rejectedRows?: number;
+  /** A few examples of rejected rows, for messages. */
+  rejectedSamples?: { line: number; error: string }[];
 }
 
 /** A row captured for undo: its id, position and cell values (null = SQL NULL). */
@@ -146,6 +150,7 @@ export class TableManager {
     uri: vscode.Uri, tableName: string, rawPath: string, safeFilePath: string, isParquet: boolean, knownMtime?: number
   ): Promise<TableMeta> {
     const mtime = knownMtime ?? (await vscode.workspace.fs.stat(uri)).mtime;
+    let rejected: { count: number; samples: { line: number; error: string }[] } = { count: 0, samples: [] };
 
     // Drop only this table (and its view) — never anything owned by other panels
     this.dropViewFor(tableName);
@@ -159,9 +164,9 @@ export class TableManager {
         `CREATE TABLE ${this.q(tableName)} AS SELECT * FROM read_parquet('${safeFilePath}')`
       );
     } else {
-      await this.engine.query(
-        `CREATE TABLE ${this.q(tableName)} AS SELECT * FROM read_csv_auto('${safeFilePath}', ignore_errors=true)`
-      );
+      // Same parsing as before (unreadable rows are skipped), but DuckDB also
+      // records which rows it skipped, so the user can be told about them.
+      rejected = await this.loadCsvRecordingRejects(tableName, safeFilePath);
     }
 
     // Get schema + row count in minimal queries
@@ -215,9 +220,39 @@ export class TableManager {
       rowPosColumn: ROW_POS_COLUMN,
       nextRowId: Number(nextIdResult.rows[0][0]),
       inOrder: true,
+      rejectedRows: rejected.count,
+      rejectedSamples: rejected.samples,
     };
     this.ownTable(meta);
     return meta;
+  }
+
+  /**
+   * read_csv with ignore_errors + store_rejects: loads exactly the rows the
+   * lenient parser accepts and returns how many (and which) were skipped.
+   */
+  private async loadCsvRecordingRejects(
+    tableName: string, safeFilePath: string
+  ): Promise<{ count: number; samples: { line: number; error: string }[] }> {
+    const rejectsTable = uniqueTempName('__duckcsv_rejects_');
+    const rejectsScan = uniqueTempName('__duckcsv_rejects_scan_');
+    try {
+      await this.engine.query(
+        `CREATE TABLE ${this.q(tableName)} AS SELECT * FROM read_csv_auto('${safeFilePath}', ignore_errors=true, ` +
+        `store_rejects=true, rejects_table='${rejectsTable}', rejects_scan='${rejectsScan}')`
+      );
+      const count = await this.engine.query(`SELECT count(DISTINCT line) FROM ${this.q(rejectsTable)}`);
+      const samples = await this.engine.query(
+        `SELECT line, first(error_message) FROM ${this.q(rejectsTable)} GROUP BY line ORDER BY line LIMIT 3`
+      );
+      return {
+        count: Number(count.rows[0][0]),
+        samples: samples.rows.map(r => ({ line: Number(r[0]), error: r[1] })),
+      };
+    } finally {
+      await this.engine.query(`DROP TABLE IF EXISTS ${this.q(rejectsTable)}`).catch(() => { /* best effort */ });
+      await this.engine.query(`DROP TABLE IF EXISTS ${this.q(rejectsScan)}`).catch(() => { /* best effort */ });
+    }
   }
 
   /**

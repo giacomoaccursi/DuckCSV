@@ -4,7 +4,9 @@
  */
 
 import * as vscode from 'vscode';
-import { TableManager } from '../services/TableManager';
+import { TableManager, TableMeta } from '../services/TableManager';
+import { basename } from 'path';
+import { rejectedRowsWarning } from '../shared/rejectedRows';
 import { DuckDbEngine } from '../services/DuckDbEngine';
 import { Services } from '../services/Services';
 import { defaultSidePanelOpener } from './SidePanelOpener';
@@ -165,6 +167,7 @@ export class CsvWorkspacePanel extends BasePanel {
 
     try {
       const meta = await this.tableManager.loadTable(uri);
+      this.warnAboutRejectedRows(uri, meta);
       if (!this.activeTable) {
         this.activeTable = meta.name;
         this.viewState.reset();
@@ -196,6 +199,7 @@ export class CsvWorkspacePanel extends BasePanel {
     try {
       for (const uri of uris) {
         const meta = await this.tableManager.loadTable(uri);
+        this.warnAboutRejectedRows(uri, meta);
         if (!this.activeTable) { this.activeTable = meta.name; }
       }
       this.viewState.reset();
@@ -234,6 +238,12 @@ export class CsvWorkspacePanel extends BasePanel {
     this.activeTable = tableName;
     this.viewState.reset();
     await this.sendCurrentPage();
+  }
+
+  /** Rows of the file that could not be read are not shown: say so. */
+  private warnAboutRejectedRows(uri: vscode.Uri, meta: TableMeta): void {
+    const warning = rejectedRowsWarning(basename(uri.fsPath), meta);
+    if (warning) { vscode.window.showWarningMessage(warning); }
   }
 
   private sendTableList(): void {

@@ -6,6 +6,7 @@
 import * as vscode from 'vscode';
 import { basename, resolve } from 'path';
 import { realpath } from 'fs/promises';
+import { rejectedRowsSavePrompt, rejectedRowsWarning } from '../shared/rejectedRows';
 import { TableExporter } from '../services/TableExporter';
 import { TableManager, TableMeta } from '../services/TableManager';
 import { InlineEditError } from '../services/InlineQueryManager';
@@ -21,6 +22,7 @@ import { BasePanel } from './BasePanel';
 const RELOAD_FROM_DISK = 'Reload from Disk';
 const KEEP_MY_CHANGES = 'Keep My Changes';
 const OVERWRITE = 'Overwrite';
+const SAVE_ANYWAY = 'Save Anyway';
 
 /** Whether two paths are the same file (symlinks resolved). */
 async function samePath(a: string, b: string): Promise<boolean> {
@@ -234,6 +236,11 @@ export class CsvPreviewPanel extends BasePanel {
       await this.tableExporter.exportAuto(this.tableName, outputPath);
       this.isDirty = false;
       this.panel.title = this.fileName;
+      if (toSource) {
+        // The unreadable rows are gone from the file now
+        const meta = this.tableManager.getTableMeta(this.tableName);
+        if (meta) { meta.rejectedRows = 0; meta.rejectedSamples = []; }
+      }
 
       // Update lastMtime so reloadIfChanged doesn't trigger unnecessarily
       try {
@@ -251,7 +258,10 @@ export class CsvPreviewPanel extends BasePanel {
     }
   }
 
-  /** Before overwriting the source file: ask if it changed on disk since it was loaded. */
+  /**
+   * Before overwriting the source file: ask if it changed on disk since it was
+   * loaded (6) or if saving would remove rows that could not be read (8).
+   */
   private async confirmOverwriteSource(): Promise<boolean> {
     const onDisk = await vscode.workspace.fs.stat(this.currentUri).then(st => st.mtime, () => undefined);
     if (onDisk !== undefined && onDisk !== this.lastMtime) {
@@ -260,6 +270,11 @@ export class CsvPreviewPanel extends BasePanel {
         { modal: true }, OVERWRITE
       );
       if (choice !== OVERWRITE) { return false; }
+    }
+    const meta = this.tableManager.getTableMeta(this.tableName);
+    if (meta?.rejectedRows) {
+      const choice = await vscode.window.showWarningMessage(rejectedRowsSavePrompt(this.fileName, meta), { modal: true }, SAVE_ANYWAY);
+      if (choice !== SAVE_ANYWAY) { return false; }
     }
     return true;
   }
@@ -285,6 +300,9 @@ export class CsvPreviewPanel extends BasePanel {
       // New data: the undo history (and an acknowledged external change) no longer apply
       this.commandHistory.clear();
       this.acknowledgedMtime = undefined;
+
+      const warning = rejectedRowsWarning(this.fileName, meta);
+      if (warning) { vscode.window.showWarningMessage(warning); }
 
       this.panel.title = `${this.fileName}`;
       await this.sendCurrentPage();
