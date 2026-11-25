@@ -556,13 +556,20 @@ export class TableManager {
       return { count, hasNumeric: false };
     }
 
-    // Build a subquery that selects only the rows in the positional range
+    // Select exactly the rows displayed at positions startRow..endRow: the same
+    // source the grid pages come from (materialized view, or the table in
+    // position order on the fast path), so ties in the sort can't differ.
     const whereStr = SqlBuilder.buildWhere(filters, searchTerm, headers);
     const orderClause = SqlBuilder.buildOrderBy(sort, headers);
-
-    // Use a CTE with ROW_NUMBER to get positional access
-    const allCols = numericCols.map(c => this.q(headers[c]));
-    const selectCols = allCols.join(', ');
+    const n = endRow - startRow + 1;
+    let source: string;
+    if (!whereStr && !orderClause && meta?.inOrder !== false) {
+      source = `(SELECT * FROM ${this.q(tableName)} ORDER BY ${this.positionExpr(meta)} LIMIT ${n} OFFSET ${startRow}) ranked`;
+    } else {
+      const { viewName } = await this.ensureView(tableName, headers, whereStr, orderClause);
+      // Same LIMIT/OFFSET over __pos as getDataPage (robust to gaps left by deletes)
+      source = `(SELECT * FROM ${this.q(viewName)} ORDER BY __pos LIMIT ${n} OFFSET ${startRow}) ranked`;
+    }
 
     // Build aggregate expressions
     const aggParts: string[] = [];
@@ -574,14 +581,7 @@ export class TableManager {
       aggParts.push(`COUNT(${colQ})`);
     }
 
-    // Query: get the rows in the positional range, then aggregate
-    const sql = `WITH ranked AS (
-      SELECT ${selectCols}, ROW_NUMBER() OVER(${orderClause || ''}) - 1 as __rn
-      FROM ${this.q(tableName)} ${whereStr}
-    )
-    SELECT ${aggParts.join(', ')}
-    FROM ranked
-    WHERE __rn >= ${startRow} AND __rn <= ${endRow}`;
+    const sql = `SELECT ${aggParts.join(', ')} FROM ${source}`;
 
     const result = await this.engine.query(sql);
     if (result.rows.length === 0) {
