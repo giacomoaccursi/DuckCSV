@@ -131,6 +131,23 @@ async function initialize(msg: InitRequest): Promise<string[]> {
   if (extensionRepository) {
     conn.query(`SET custom_extension_repository = '${extensionRepository.replace(/'/g, "''")}'`);
   }
+
+  // With the bundled extensions available, never auto-download any other one:
+  // DuckDB-WASM blocks forever when a download fails (offline). Load the
+  // bundled ones explicitly instead; anything else fails at once with a clear
+  // "exists in the X extension" error.
+  if (bundledExtensions.length > 0) {
+    conn.query('SET autoload_known_extensions = false');
+    return bundledExtensions.filter(name => {
+      try {
+        conn.query(`LOAD ${name}`);
+        return true;
+      } catch (err: unknown) {
+        console.warn(`DuckCSV: could not load bundled extension ${name}`, err);
+        return false;
+      }
+    });
+  }
   return bundledExtensions;
 }
 
