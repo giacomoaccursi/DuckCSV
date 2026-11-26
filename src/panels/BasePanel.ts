@@ -209,7 +209,7 @@ export abstract class BasePanel {
         searchTerm: this.viewState.searchTerm,
         offset: 0,
         limit: BLOCK_SIZE,
-      });
+      }, () => requestId === this.pageRequestId);
 
       // Discard stale response if a newer request was issued
       if (requestId !== this.pageRequestId) { return; }
@@ -321,6 +321,10 @@ export abstract class BasePanel {
     const tableName = this.getEffectiveTable();
     if (!tableName) { return; }
 
+    // The grid this page belongs to: a newer grid (sendCurrentPage) replaces
+    // the webview's page cache, so a page of an older one must not reach it
+    const grid = this.pageRequestId;
+    const current = () => grid === this.pageRequestId;
     try {
       const result = await this.tableManager.getDataPage(tableName, {
         filters: this.viewState.filters,
@@ -328,7 +332,8 @@ export abstract class BasePanel {
         searchTerm: this.viewState.searchTerm,
         offset,
         limit,
-      });
+      }, current);
+      if (!current()) { return; }
 
       this.postMessage({
         type: 'pageData',
@@ -359,11 +364,14 @@ export abstract class BasePanel {
     const tableName = this.getEffectiveTable();
     if (!tableName) { return; }
 
+    const grid = this.pageRequestId;
+    const current = () => grid === this.pageRequestId;
     try {
       const stats = await this.tableManager.getSelectionStats(
         tableName, columns, startRow, endRow,
-        this.viewState.filters, this.viewState.sort, this.viewState.searchTerm
+        this.viewState.filters, this.viewState.sort, this.viewState.searchTerm, current
       );
+      if (!current()) { return; } // rows of an older grid
       this.postMessage({ type: 'selectionStatsResult', data: stats });
     } catch {
       // Silently ignore — stats bar is non-critical

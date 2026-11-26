@@ -66,6 +66,13 @@ export interface RowSnapshot {
   values: (string | null)[];
 }
 
+/**
+ * Whether the caller still needs the result. Requests for an older sort /
+ * filter / search answer false: they must not rebuild the shared view (that
+ * would drop the view of the newer request), their result is discarded.
+ */
+export type StillWanted = () => boolean;
+
 export interface DataPage {
   rows: string[][];
   rowids: number[];
@@ -520,7 +527,8 @@ export class TableManager {
 
   async getDataPage(
     tableName: string,
-    params: { filters: ColumnFilters; sort: SortState; searchTerm: string; offset: number; limit: number }
+    params: { filters: ColumnFilters; sort: SortState; searchTerm: string; offset: number; limit: number },
+    stillWanted?: StillWanted
   ): Promise<DataPage> {
     const meta = this.tables.get(tableName);
     const headers = meta ? meta.headers : await this.getHeaders(tableName);
@@ -547,11 +555,12 @@ export class TableManager {
       };
     }
 
-    let view = await this.ensureView(tableName, whereStr, orderClause);
+    let view = await this.ensureView(tableName, whereStr, orderClause, stillWanted);
     // Guard: if the view was replaced by a concurrent buildView, retry once
-    if (this.viewTable !== view.viewName) {
-      view = await this.ensureView(tableName, whereStr, orderClause);
+    if (view && this.viewTable !== view.viewName) {
+      view = await this.ensureView(tableName, whereStr, orderClause, stillWanted);
     }
+    if (!view) { return { rows: [], rowids: [], filteredCount: 0 }; } // superseded
 
     const result = await this.engine.query(
       `SELECT v.__rid, ${SqlBuilder.selectAsText(headers, 't')} ` +
@@ -728,7 +737,8 @@ export class TableManager {
     endRow: number,
     filters: ColumnFilters,
     sort: SortState,
-    searchTerm: string
+    searchTerm: string,
+    stillWanted?: StillWanted
   ): Promise<SelectionStatsPayload> {
     const meta = this.tables.get(tableName);
     const headers = meta ? meta.headers : await this.getHeaders(tableName);
@@ -755,9 +765,10 @@ export class TableManager {
     if (!whereStr && !orderClause && meta?.inOrder !== false) {
       source = `(SELECT * FROM ${this.q(tableName)} ORDER BY ${this.positionExpr(meta)} LIMIT ${n} OFFSET ${startRow}) ranked`;
     } else {
-      const { viewName } = await this.ensureView(tableName, whereStr, orderClause);
+      const view = await this.ensureView(tableName, whereStr, orderClause, stillWanted);
+      if (!view) { return { count, hasNumeric: false }; } // superseded
       // Same position range as getDataPage
-      source = `(SELECT t.* FROM ${this.viewRange(viewName, startRow, endRow + 1)} JOIN ${this.q(tableName)} t ON t.rowid = v.__key) ranked`;
+      source = `(SELECT t.* FROM ${this.viewRange(view.viewName, startRow, endRow + 1)} JOIN ${this.q(tableName)} t ON t.rowid = v.__key) ranked`;
     }
 
     // Build aggregate expressions
@@ -1030,9 +1041,10 @@ export class TableManager {
     this.viewFingerprint = '';
   }
 
+  /** The view for this state, built if needed; null if no longer wanted when a build is needed. */
   private async ensureView(
-    tableName: string, whereStr: string, orderClause: string
-  ): Promise<{ viewName: string; totalRows: number }> {
+    tableName: string, whereStr: string, orderClause: string, stillWanted?: StillWanted
+  ): Promise<{ viewName: string; totalRows: number } | null> {
     const fingerprint = `${tableName}|${whereStr}|${orderClause}`;
 
     if (this.viewTable && this.viewFingerprint === fingerprint) {
@@ -1047,6 +1059,8 @@ export class TableManager {
       }
     }
 
+    // Checked right before building (no await in between)
+    if (stillWanted && !stillWanted()) { return null; }
     this.viewBuildPromise = this.buildView(tableName, whereStr, orderClause, fingerprint);
     try {
       return await this.viewBuildPromise;
