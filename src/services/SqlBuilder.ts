@@ -5,6 +5,27 @@
 
 import { SortState, ColumnFilters } from '../types';
 
+const INTEGER_TEXT = '0123456789-';
+/**
+ * Every (lower-case) character CAST(<type> AS VARCHAR) can produce, for the
+ * types whose text format is fixed, e.g. "-9223372036854775808",
+ * "1.5e+300" / "-inf" / "nan", "infinity" / "0044-03-15 (BC)", "true".
+ * Types not listed (text, TIMESTAMPTZ, INTERVAL, lists, ...) are always searched.
+ */
+const TEXT_CHARS: Record<string, string> = {
+  TINYINT: INTEGER_TEXT, SMALLINT: INTEGER_TEXT, INTEGER: INTEGER_TEXT, BIGINT: INTEGER_TEXT, HUGEINT: INTEGER_TEXT,
+  UTINYINT: INTEGER_TEXT, USMALLINT: INTEGER_TEXT, UINTEGER: INTEGER_TEXT, UBIGINT: INTEGER_TEXT, UHUGEINT: INTEGER_TEXT,
+  FLOAT: '0123456789-+.einfa', DOUBLE: '0123456789-+.einfa',
+  DATE: '0123456789- ()bcinfty',
+  TIMESTAMP: '0123456789-:. ()bcinfty',
+  TIME: '0123456789:.',
+  BOOLEAN: 'truefals',
+};
+
+function textCharsOf(type: string): string | undefined {
+  return /^DECIMAL\(\d+,\d+\)$/.test(type) ? '0123456789-.' : TEXT_CHARS[type];
+}
+
 export class SqlBuilder {
   /** Quote a SQL identifier (double-quote escaping). */
   static quote(name: string): string {
@@ -32,8 +53,27 @@ export class SqlBuilder {
     return `contains(lower(CAST(${column} AS VARCHAR)), lower('${term.replace(/'/g, "''")}'))`;
   }
 
-  /** Build a WHERE clause from column filters and a search term. */
-  static buildWhere(filters: ColumnFilters, searchTerm: string, headers: string[]): string {
+  /**
+   * Whether the text of a column of this type can contain `term` (see
+   * containsText). False only when the term has an ASCII character the type's
+   * text never has: lower() maps ASCII to ASCII, so it can't match. Other
+   * characters prove nothing (lower() may map them to ASCII, e.g. K → k).
+   */
+  static canContain(type: string | undefined, term: string): boolean {
+    const chars = type === undefined ? undefined : textCharsOf(type);
+    if (!chars) { return true; }
+    for (const ch of term) {
+      if (ch.charCodeAt(0) < 0x80 && !chars.includes(ch.toLowerCase())) { return false; }
+    }
+    return true;
+  }
+
+  /**
+   * Build a WHERE clause from column filters and a search term. With the
+   * columns' current types, the search skips columns that can't contain the
+   * term (converting every value to text is most of the search's cost).
+   */
+  static buildWhere(filters: ColumnFilters, searchTerm: string, headers: string[], types?: (string | undefined)[]): string {
     const clauses: string[] = [];
 
     for (const [colIdx, values] of Object.entries(filters)) {
@@ -44,8 +84,10 @@ export class SqlBuilder {
     }
 
     if (searchTerm) {
-      const searchClauses = headers.map(h => SqlBuilder.containsText(SqlBuilder.quote(h), searchTerm));
-      clauses.push(`(${searchClauses.join(' OR ')})`);
+      const searchClauses = headers
+        .filter((_, i) => SqlBuilder.canContain(types?.[i], searchTerm))
+        .map(h => SqlBuilder.containsText(SqlBuilder.quote(h), searchTerm));
+      clauses.push(searchClauses.length > 0 ? `(${searchClauses.join(' OR ')})` : 'false');
     }
 
     return clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';

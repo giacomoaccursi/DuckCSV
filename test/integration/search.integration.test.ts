@@ -86,6 +86,110 @@ describe('Search', () => {
     expect(await tm.searchUniqueValues('people', 1, '%')).toEqual(['Carol 100%']);
   });
 
+  describe('columns whose text can never contain the term are skipped', () => {
+    /** Every type that can be skipped, with its extreme / special values. */
+    const SCHEMA = 'CREATE TABLE typed (k BIGINT, i BIGINT, ti TINYINT, ui UTINYINT, h HUGEINT, u UBIGINT, dec DECIMAL(18,3), ' +
+      'd DOUBLE, f FLOAT, dt DATE, ts TIMESTAMP, tm TIME, b BOOLEAN, tz TIMESTAMPTZ, iv INTERVAL, s VARCHAR)';
+    const TYPED = `INSERT INTO typed SELECT * FROM (
+      SELECT k,
+        (k * 7919 - 400000)::BIGINT AS i, (k % 100 - 50)::TINYINT AS ti, (k % 200)::UTINYINT AS ui,
+        (k::HUGEINT * 123456789012345678901) AS h, (k * 99991)::UBIGINT AS u,
+        (k * 1.25 - 37)::DECIMAL(18,3) AS dec, (k * 0.37 - 20) ** 3 AS d, (k / 7.0)::FLOAT AS f,
+        DATE '1990-01-01' + (k * 37)::INT AS dt, TIMESTAMP '2001-02-03 04:05:06.789' + to_seconds(k * 3700) AS ts,
+        TIME '00:00:00' + to_seconds(k * 61) AS tm, k % 3 = 0 AS b,
+        (TIMESTAMP '2020-01-01 12:00:00' + to_seconds(k * 999))::TIMESTAMPTZ AS tz, to_days(k) + to_minutes(k) AS iv,
+        'Txt ' || k || CASE WHEN k % 4 = 0 THEN ' e-nan' ELSE '' END AS s
+      FROM range(1, 200) r(k)
+      UNION ALL SELECT 0,
+        -9223372036854775807 - 1, -128, 255, (-170141183460469231731687303715884105727)::HUGEINT - 1, 18446744073709551615,
+        -999999999999999.999, 'nan'::DOUBLE, 'inf'::FLOAT, 'infinity'::DATE, 'infinity'::TIMESTAMP,
+        TIME '23:59:59.999999', false, 'infinity'::TIMESTAMPTZ, INTERVAL '1 year 2 months', NULL
+      UNION ALL SELECT 1000,
+        9223372036854775807, 127, 0, 170141183460469231731687303715884105727, 0,
+        0.001, '-inf'::DOUBLE, 3.4e38::FLOAT, '-infinity'::DATE, TIMESTAMP '0001-01-01 00:00:00' - INTERVAL 10 YEAR,
+        TIME '24:00:00', true, TIMESTAMPTZ '1999-12-31 23:59:59+00', -INTERVAL '5 days', 'İstanbul'
+      UNION ALL SELECT 1001,
+        0, 0, 1, 0, 1, -0.5, 1e300, 1e-45::FLOAT, (DATE '0044-03-15' - INTERVAL 100 YEAR)::DATE, TIMESTAMP '2020-01-01',
+        TIME '12:00:00', NULL, NULL, NULL, 'KELVIN'
+      UNION ALL SELECT 1002,
+        1, 1, 2, 1, 2, 1, 1e-300, -0.0::FLOAT, DATE '2024-02-29', NULL, NULL, NULL, NULL, NULL, '1e+300'
+    )`;
+    const COLUMNS = ['k', 'i', 'ti', 'ui', 'h', 'u', 'dec', 'd', 'f', 'dt', 'ts', 'tm', 'b', 'tz', 'iv', 's'];
+
+    const keysOf = async (table: string, term: string) => (await tm.getDataPage(table, {
+      filters: {}, sort: { columnIndex: -1, direction: 'none' }, searchTerm: term, offset: 0, limit: 1000,
+    })).rows.map(r => r[0]);
+
+    it('gives exactly the rows of the unskipped search, for every skippable type (random terms)', async () => {
+      await engine.query(SCHEMA);
+      await engine.query(TYPED);
+      const texts = (await engine.query(`SELECT ${COLUMNS.map(c => `CAST(${c} AS VARCHAR)`).join(', ')} FROM typed`))
+        .rows.flat().filter((v): v is string => v !== null);
+      let seed = 11;
+      const rand = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+      const pick = <T>(xs: T[]) => xs[Math.floor(rand() * xs.length)];
+      const alphabet = [...'0123456789-+.:() eEiInNfFaAtTyYbBcCrRuUlLsSxXmhd', 'İ', 'K', 'ı', 'é'];
+      const randomCase = (s: string) => [...s].map(ch => (rand() < 0.5 ? ch.toUpperCase() : ch)).join('');
+
+      // Every special text form, so each character of each type is exercised
+      const fixed = ['1E-3', 'e+30', 'e-45', 'e+38', '-INF', 'nan', 'Inf', 'infinity', '-infinity', '(bc)', ' (', 'BC)',
+        '24:00', ':59.9', '.999', '-0.0', '-128', '255', '-9223', '1701', 'true', 'FALSE', 'als', '-5 days', '+00',
+        '0.001', '-0.50', '-999999999999999.9', '-.', '2-29', 'kelvin', 'İst', 'ı', 'K'];
+      for (let n = 0; n < fixed.length + 400; n++) {
+        let term: string;
+        if (n < fixed.length) {
+          term = fixed[n];
+        } else if (rand() < 0.6) { // a piece of a real cell, sometimes with another character around it
+          const text = pick(texts);
+          const from = Math.floor(rand() * text.length);
+          term = randomCase(text.slice(from, from + 1 + Math.floor(rand() * 6)));
+          if (rand() < 0.3) { term = rand() < 0.5 ? pick(alphabet) + term : term + pick(alphabet); }
+        } else {
+          term = Array.from({ length: 1 + Math.floor(rand() * 3) }, () => pick(alphabet)).join('');
+        }
+        const lit = term.replace(/'/g, "''");
+        const reference = await engine.query(
+          `SELECT CAST(k AS VARCHAR) FROM typed WHERE ${COLUMNS.map(c => `contains(lower(CAST(${c} AS VARCHAR)), lower('${lit}'))`).join(' OR ')} ORDER BY rowid`
+        );
+        expect(await keysOf('typed', term), `term ${JSON.stringify(term)}`).toEqual(reference.rows.map(r => r[0]));
+      }
+    });
+
+    it('a numeric column that became text after an edit is searched', async () => {
+      const path = join(tmp, 'widen.csv');
+      writeFileSync(path, 'id,amount\n1,10\n2,20\n');
+      const meta = await tm.loadTable(vscode.Uri.file(path) as any, 'widen');
+      const page = await tm.getDataPage('widen', { filters: {}, sort: { columnIndex: -1, direction: 'none' }, searchTerm: '', offset: 0, limit: 10 });
+      await tm.updateCell('widen', page.rowids[1], 1, 'n/a');
+      expect(await keysOf('widen', 'N/A')).toEqual(['2']);
+      // ...also if the recorded types were out of date: the real types are used
+      meta.columnTypes[1] = 'BIGINT';
+      expect(await keysOf('widen', 'n/a')).toEqual(['2']);
+      expect(await tm.searchUniqueValues('widen', 1, 'n/a')).toEqual(['n/a']);
+    });
+
+    it('filter dropdown value search on a column that cannot contain the term', async () => {
+      expect(await tm.searchUniqueValues('people', 3, 'x')).toEqual([]);
+      expect(await tm.searchUniqueValues('people', 3, '.2')).toEqual(['30.25']);
+      expect(await tm.searchUniqueValues('people', 4, '12-3')).toEqual(['1985-12-31']);
+    });
+
+    it('performance contract: skipped columns are not converted to text', async () => {
+      const spy = vi.spyOn(engine, 'query');
+      await ids('Alice x');
+      await ids('10.5');
+      const where = spy.mock.calls.map(c => String(c[0])).filter(q => /contains\(/.test(q));
+      const converts = (q: string, col: string) => q.includes(`contains(lower(CAST("${col}" AS VARCHAR))`);
+      const letters = where.find(q => q.includes("'Alice x'"))!;
+      const digits = where.find(q => q.includes("'10.5'"))!;
+      expect(['id', 'amount', 'born'].map(c => converts(letters, c))).toEqual([false, false, false]);
+      expect(['name', 'city'].map(c => converts(letters, c))).toEqual([true, true]);
+      // a date never has a '.', an integer neither
+      expect(['id', 'amount', 'born', 'name'].map(c => converts(digits, c))).toEqual([false, true, false, true]);
+      spy.mockRestore();
+    });
+  });
+
   it('returns exactly the rows of the reference definition (random data and terms)', async () => {
     let seed = 7;
     const rand = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
