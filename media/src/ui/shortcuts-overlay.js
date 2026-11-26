@@ -2,16 +2,21 @@
  * Keyboard shortcuts overlay — shows available shortcuts on button click.
  */
 
+// The webview accepts both ⌘ and Ctrl: show the keys of this platform
+const IS_MAC = /Mac|iPhone|iPad/i.test(navigator.userAgent);
+const MOD = IS_MAC ? '⌘' : 'Ctrl';
+const SHIFT = IS_MAC ? '⇧' : 'Shift';
+
 const SHORTCUTS = [
-  { keys: '⌘ S', desc: 'Save' },
-  { keys: '⌘ ⇧ S', desc: 'Save As (choose format)' },
-  { keys: '⌘ Z', desc: 'Undo' },
-  { keys: '⌘ ⇧ Z', desc: 'Redo' },
-  { keys: '⌘ C', desc: 'Copy selection' },
-  { keys: '⌘ Enter', desc: 'Run query inline' },
-  { keys: '⌘ ⇧ Enter', desc: 'Run query in side panel' },
+  { keys: `${MOD} S`, desc: 'Save' },
+  { keys: `${MOD} ${SHIFT} S`, desc: 'Save As (choose format)' },
+  { keys: `${MOD} Z`, desc: 'Undo' },
+  { keys: `${MOD} ${SHIFT} Z`, desc: 'Redo' },
+  { keys: `${MOD} C`, desc: 'Copy selection' },
+  { keys: `${MOD} Enter`, desc: 'Run query inline' },
+  { keys: `${MOD} ${SHIFT} Enter`, desc: 'Run query in side panel' },
   { keys: 'Enter', desc: 'New line in query bar' },
-  { keys: '↑ ↓ ← →', desc: 'Navigate cells' },
+  { keys: '↑ ↓ ← → Tab', desc: 'Navigate cells' },
   { keys: 'Double-click cell', desc: 'Edit cell' },
   { keys: 'Double-click header', desc: 'Insert column in query' },
 ];

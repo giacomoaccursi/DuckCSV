@@ -90,7 +90,7 @@
         "keybindings": [
             {
                 "command": "duckcsv.preview",
-                "key": "cmd+k v",
+                "key": "ctrl+k v",
                 "mac": "cmd+k v",
                 "when": "resourceExtname == .csv || resourceExtname == .tsv || resourceExtname == .parquet"
             }

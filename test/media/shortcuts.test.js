@@ -1,0 +1,64 @@
+/**
+ * Keyboard shortcuts on every platform: the overlay shows ⌘ / ⇧ on macOS and
+ * Ctrl / Shift elsewhere (the webview accepts both everywhere), and the
+ * "open preview" keybinding is Ctrl+K V outside macOS.
+ */
+
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { JSDOM } from 'jsdom';
+
+const HTML = `
+  <div id="app">
+    <div id="queryHint" class="query-hint" hidden></div>
+    <div class="query-bar"><textarea id="queryInput"></textarea></div>
+    <button id="shortcutsBtn"></button>
+    <div class="table-wrapper" style="height:400px;overflow:auto">
+      <table><thead id="tableHeader"></thead><tbody id="tableBody"></tbody></table>
+    </div>
+    <span id="stats"></span><input id="searchInput" />
+  </div>`;
+
+function setup(userAgent) {
+  vi.resetModules();
+  const dom = new JSDOM(HTML, { pretendToBeVisual: true });
+  Object.defineProperty(dom.window.navigator, 'userAgent', { value: userAgent, configurable: true });
+  global.window = dom.window;
+  global.document = dom.window.document;
+  // Node has its own read-only navigator
+  Object.defineProperty(globalThis, 'navigator', { value: dom.window.navigator, configurable: true });
+  global.HTMLElement = dom.window.HTMLElement;
+  global.Event = dom.window.Event;
+  global.requestAnimationFrame = (cb) => setTimeout(cb, 0);
+  global.acquireVsCodeApi = () => ({ postMessage: () => {}, getState: () => undefined, setState: () => {} });
+}
+
+describe('Shortcuts overlay', () => {
+  async function shownKeys(userAgent) {
+    setup(userAgent);
+    const { bindShortcutsButton } = await import('../../media/src/ui/shortcuts-overlay.js');
+    bindShortcutsButton();
+    document.getElementById('shortcutsBtn').click();
+    return [...document.querySelectorAll('.shortcuts-keys')].map(k => k.textContent);
+  }
+
+  it('uses ⌘ and ⇧ on macOS', async () => {
+    const keys = await shownKeys('Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)');
+    expect(keys.slice(0, 4)).toEqual(['⌘ S', '⌘ ⇧ S', '⌘ Z', '⌘ ⇧ Z']);
+    expect(keys.join(' ')).not.toContain('Ctrl');
+  });
+
+  it('uses Ctrl and Shift on Windows and Linux', async () => {
+    for (const ua of ['Mozilla/5.0 (Windows NT 10.0; Win64; x64)', 'Mozilla/5.0 (X11; Linux x86_64)']) {
+      const keys = await shownKeys(ua);
+      expect(keys.slice(0, 7)).toEqual(['Ctrl S', 'Ctrl Shift S', 'Ctrl Z', 'Ctrl Shift Z', 'Ctrl C', 'Ctrl Enter', 'Ctrl Shift Enter']);
+      expect(keys.join(' ')).not.toMatch(/[⌘⇧]/);
+    }
+  });
+
+  it('the "open preview" shortcut is Cmd+K V on macOS and Ctrl+K V elsewhere', async () => {
+    const fs = await import('fs');
+    const { contributes } = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+    const preview = contributes.keybindings.find(k => k.command === 'duckcsv.preview');
+    expect({ key: preview.key, mac: preview.mac }).toEqual({ key: 'ctrl+k v', mac: 'cmd+k v' });
+  });
+});

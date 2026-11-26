@@ -17,8 +17,8 @@ High-performance CSV/TSV/Parquet viewer powered by DuckDB. Edit, query, filter, 
 ### Edit
 - **Cell editing** — Double-click any cell to edit. Type changes are handled automatically.
 - **Row operations** — Insert rows above/below, delete single or multiple rows via right-click.
-- **Undo/Redo** — Full undo history with Cmd+Z / Cmd+Shift+Z.
-- **Save** — Cmd+S writes back to the original file. Save As for a new file.
+- **Undo/Redo** — Full undo history with Cmd+Z / Cmd+Shift+Z (Ctrl+Z / Ctrl+Shift+Z on Windows and Linux).
+- **Save** — Cmd+S (Ctrl+S) writes back to the original file. Save As for a new file.
 
 ### Sort, Filter & Search
 - **Column sort** — Click header arrows for ascending/descending sort.
@@ -48,7 +48,7 @@ High-performance CSV/TSV/Parquet viewer powered by DuckDB. Edit, query, filter, 
 
 ### Copy & Export
 - **Excel-like selection** — Click cells, drag rows/columns, Shift+click for ranges.
-- **Copy with headers** — Cmd+C copies selection with headers and file delimiter.
+- **Copy with headers** — Cmd+C (Ctrl+C) copies selection with headers and file delimiter.
 - **Export** — Export query results or filtered data to CSV/TSV/Parquet.
 
 ## Getting Started
@@ -62,15 +62,21 @@ High-performance CSV/TSV/Parquet viewer powered by DuckDB. Edit, query, filter, 
 - `DuckCSV: Open Workspace` — load multiple files and query across them
 
 **Keyboard shortcuts:**
-- `Cmd+K V` — Open preview for the current file
-- `Cmd+S` — Save changes
-- `Cmd+Shift+S` — Save As (choose format)
-- `Cmd+Z` / `Cmd+Shift+Z` — Undo / Redo
-- `Cmd+C` — Copy selection
-- `Cmd+Enter` — Run query inline
-- `Cmd+Shift+Enter` — Run query in side panel
-- Arrow keys / Tab — Navigate between cells
-- Double-click cell — Edit cell
+
+| Action | macOS | Windows / Linux |
+|---|---|---|
+| Open preview for the current file | `Cmd+K V` | `Ctrl+K V` |
+| Save changes | `Cmd+S` | `Ctrl+S` |
+| Save As (choose format) | `Cmd+Shift+S` | `Ctrl+Shift+S` |
+| Undo / Redo | `Cmd+Z` / `Cmd+Shift+Z` | `Ctrl+Z` / `Ctrl+Shift+Z` |
+| Copy selection (with headers) | `Cmd+C` | `Ctrl+C` |
+| Run query inline | `Cmd+Enter` | `Ctrl+Enter` |
+| Run query in side panel | `Cmd+Shift+Enter` | `Ctrl+Shift+Enter` |
+| New line in the query bar | `Enter` | `Enter` |
+| Navigate between cells | Arrow keys / `Tab` | Arrow keys / `Tab` |
+| Edit a cell | Double-click | Double-click |
+
+The keyboard shortcuts button in the toolbar shows the keys for your platform.
 
 ## Requirements
 
