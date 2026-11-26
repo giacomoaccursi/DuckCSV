@@ -137,11 +137,14 @@ export class DuckDbEngine implements vscode.Disposable, IQueryEngine {
   // ─── Internal ──────────────────────────────────────────────────────────────
 
   private async send<T>(map: Map<number, Pending>, build: (id: number) => object): Promise<T> {
-    await this.ensureReady();
+    const ready = this.ensureReady();
+    await ready;
 
     return new Promise<T>((resolve, reject) => {
-      // The worker may have been terminated while we were waiting for it
-      if (!this.worker) { reject(new Error(QUERY_CANCELLED_MESSAGE)); return; }
+      // The worker may have been terminated (and even replaced by a new one,
+      // still initializing) while we were waiting for it: the request belongs
+      // to the worker that was ready, so it is cancelled with it
+      if (!this.worker || this.initPromise !== ready) { reject(new Error(QUERY_CANCELLED_MESSAGE)); return; }
       const id = this.nextId++;
       map.set(id, { resolve, reject });
       this.worker.postMessage(build(id));

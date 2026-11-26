@@ -73,6 +73,15 @@ describe('DuckDbEngine recovery', () => {
     expect(r.rows).toEqual([['2']]);
   });
 
+  it('a query sent just before cancel() is cancelled, never sent to the new worker', async () => {
+    await engine.query('SELECT 1');
+    const before = engine.query('SELECT 2'); // still waiting for the (ready) worker
+    engine.cancel();
+    const after = engine.query('SELECT 3'); // starts a new worker
+    await expect(withTimeout(before)).rejects.toThrow(/cancelled/i);
+    expect((await withTimeout(after)).rows).toEqual([['3']]);
+  });
+
   it('cancel() rejects running queries and the engine works afterwards', async () => {
     await engine.query('SELECT 1');
     const slow = engine.query('SELECT sum(hash(range)) FROM range(400000000)');
