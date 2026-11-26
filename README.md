@@ -78,6 +78,10 @@ High-performance CSV/TSV/Parquet viewer powered by DuckDB. Edit, query, filter, 
 
 The keyboard shortcuts button in the toolbar shows the keys for your platform.
 
+**Querying:** in SQL the file is a table named after it (lower case, other
+characters replaced by `_`, e.g. `Sales 2024.csv` → `sales_2024`); the name is
+shown above the query bar.
+
 ## Requirements
 
 - VS Code 1.106.0+

@@ -20,6 +20,25 @@ let dataWindow = null;
 export function getDataWindow() { return dataWindow; }
 
 /**
+ * Above the query bar: the name to use for the file in SQL. Only when it
+ * differs from the file name (the preview: "people.csv" is the table
+ * "people", or "people_2" when another preview already uses "people").
+ */
+function showQueryHint(fileName, tableName) {
+  const hint = document.getElementById('queryHint');
+  if (!hint) { return; }
+  hint.textContent = '';
+  if (!fileName || !tableName || fileName === tableName) { hint.hidden = true; return; }
+  const code = (text) => {
+    const el = document.createElement('code');
+    el.textContent = text;
+    return el;
+  };
+  hint.append('In SQL queries, ', code(fileName), ' is the table ', code(tableName));
+  hint.hidden = false;
+}
+
+/**
  * Handle incoming pageData (lazy-loaded block from backend).
  */
 export function onPageDataReceived(data) {
@@ -67,6 +86,7 @@ export function applyDataPage(data, { setOriginalHeaders = false, trackDirty = t
   if (queryInput && data.tableName) {
     queryInput.setAttribute('placeholder', `SELECT * FROM ${data.tableName} WHERE ... ORDER BY ... LIMIT 100`);
   }
+  showQueryHint(data.fileName, data.tableName);
   state.sort = data.sort;
   state.filters = data.filters;
   state.searchTerm = data.searchTerm;

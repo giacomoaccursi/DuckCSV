@@ -300,6 +300,22 @@ body {
 }
 
 /* Query Bar */
+.query-hint {
+    padding: 4px 12px 0;
+    font-size: 11px;
+    color: var(--fg-secondary);
+    background-color: var(--bg-secondary);
+}
+
+.query-hint[hidden] {
+    display: none;
+}
+
+.query-hint code {
+    font-family: var(--vscode-editor-font-family, monospace);
+    color: var(--vscode-textPreformat-foreground, inherit);
+}
+
 .query-bar {
     display: flex;
     align-items: flex-start;

@@ -34,6 +34,7 @@ export function buildHtmlShell(options: HtmlShellOptions): string {
   const nonce = getNonce();
 
   const queryBarHtml = showQueryBar ? /* html */ `
+    <div id="queryHint" class="query-hint" hidden></div>
     <div class="query-bar">
       <button id="queryHistoryBtn" class="btn btn-small" data-tooltip="Query history">
         <svg width="10" height="10" viewBox="0 0 10 10"><path fill="currentColor" d="M1 3l4 4 4-4z"/></svg>
