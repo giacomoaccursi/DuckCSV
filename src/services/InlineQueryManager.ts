@@ -237,7 +237,9 @@ export class InlineQueryManager {
         stale.push(inlineMeta.headers[i]);
       }
     }
-    this.tableManager.invalidateView();
+    // The view needs no rebuild: it maps positions to rows (values are read
+    // from the result table) and UPDATE / ALTER TYPE keep rowids; the rows
+    // stay where they are, like edits of the table itself
 
     const toReport = stale.filter(name => !this.reportedStale.has(name));
     toReport.forEach(name => this.reportedStale.add(name));

@@ -180,6 +180,24 @@ describe('Materialized views', () => {
     expect(page.rowids[500]).toBe(before.rowids[2500]); // still at the same position
   });
 
+  it('edits that change a column type keep the view on the same rows (rowids are stable)', async () => {
+    // The view points at rows by DuckDB's rowid: UPDATE and ALTER ... TYPE must keep it
+    const before = await allPages(params(SORT_AMOUNT));
+    await tm.deleteRows('data', before.rowids.filter((_, i) => i % 50 === 0));
+    const kept = await allPages(params(SORT_AMOUNT));
+    await tm.updateCell('data', kept.rowids[10], 2, 'n/a'); // amount → text (ALTER)
+    await tm.updateCell('data', kept.rowids[20], 1, 'g9');
+    let after = await allPages(params(SORT_AMOUNT));
+    expect(after.rowids).toEqual(kept.rowids);
+    expect(after.rows[10]).toEqual([kept.rows[10][0], kept.rows[10][1], 'n/a']);
+    expect(after.rows[20]).toEqual([kept.rows[20][0], 'g9', kept.rows[20][2]]);
+    await tm.updateCell('data', kept.rowids[10], 2, kept.rows[10][2]); // back to a number (ALTER)
+    after = await allPages(params(SORT_AMOUNT));
+    expect(after.rowids).toEqual(kept.rowids);
+    expect(after.rows.map(r => r[0])).toEqual(kept.rows.map(r => r[0]));
+    expect(after.rows[10]).toEqual(kept.rows[10]);
+  });
+
   it('selection statistics use the same rows as the pages', async () => {
     const got = await allPages(params(SORT_AMOUNT));
     const stats = await tm.getSelectionStats('data', [2], 1990, 2010, {}, SORT_AMOUNT, '');

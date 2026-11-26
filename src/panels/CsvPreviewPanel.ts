@@ -475,9 +475,10 @@ export class CsvPreviewPanel extends BasePanel {
   private async handleUndo(): Promise<void> {
     if (!this.commandHistory.canUndo()) { return; }
     try {
+      // The view needs no rebuild: values are read from the table, and each
+      // command keeps the view's rows up to date (see TableManager)
       const cmd = await this.commandHistory.undo();
       this.reportStaleColumns(await this.inlineQuery.syncRowsFromBase(cmd?.rowids ?? []));
-      this.tableManager.invalidateView();
       this.markDirty();
       await this.sendCurrentPage();
     } catch (error: unknown) {
@@ -490,7 +491,6 @@ export class CsvPreviewPanel extends BasePanel {
     try {
       const cmd = await this.commandHistory.redo();
       this.reportStaleColumns(await this.inlineQuery.syncRowsFromBase(cmd?.rowids ?? []));
-      this.tableManager.invalidateView();
       this.markDirty();
       await this.sendCurrentPage();
     } catch (error: unknown) {

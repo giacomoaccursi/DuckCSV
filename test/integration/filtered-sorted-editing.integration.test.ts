@@ -186,4 +186,59 @@ describe('Editing with filters, search and sorting', () => {
       expect(await saveAndRead()).toEqual(PEOPLE);
     });
   });
+
+  describe('undo and redo under a sort', () => {
+    const ids = async () => (await view()).rows.map(r => r[COL.id]);
+    /** Run `action` and return the views it rebuilt. */
+    async function rebuilds(action: () => Promise<unknown>): Promise<number> {
+      const spy = vi.spyOn(engine, 'query');
+      await action();
+      const n = spy.mock.calls.filter(c => /^CREATE TEMP TABLE "__view_/.test(String(c[0]))).length;
+      spy.mockRestore();
+      return n;
+    }
+
+    it('undo and redo of an edit keep the rows where they are, without rebuilding the view', async () => {
+      await p.send({ type: 'sort', columnIndex: COL.age, direction: 'asc' });
+      const before = await ids();
+      await editShown('3', 'age', '1'); // would move to the top once re-sorted
+      expect(await ids()).toEqual(before);
+
+      expect(await rebuilds(() => p.send({ type: 'undo' }))).toBe(0);
+      expect(p.last('error')).toBeUndefined();
+      expect(await ids()).toEqual(before);
+      expect((await view()).rows.find(r => r[COL.id] === '3')![COL.age]).toBe('35');
+
+      expect(await rebuilds(() => p.send({ type: 'redo' }))).toBe(0);
+      expect((await view()).rows.find(r => r[COL.id] === '3')![COL.age]).toBe('1');
+      expect(await ids()).toEqual(before);
+      expectExactlyOneChange(await saveAndRead(), '3', 'age', '1');
+    });
+
+    it('undo of a delete puts the row back at its sorted place', async () => {
+      await p.send({ type: 'sort', columnIndex: COL.age, direction: 'desc' });
+      const before = await ids();
+      const { rowids } = await view();
+      await p.send({ type: 'deleteRow', rowid: rowids[2] });
+      expect(await ids()).toEqual(before.filter((_, i) => i !== 2));
+
+      await p.send({ type: 'undo' });
+      expect(await ids()).toEqual(before);
+      await p.send({ type: 'redo' });
+      expect(await ids()).toEqual(before.filter((_, i) => i !== 2));
+      await p.send({ type: 'undo' });
+      expect(await saveAndRead()).toEqual(PEOPLE);
+    });
+
+    it('undo of an added row removes it from the sorted view', async () => {
+      await p.send({ type: 'sort', columnIndex: COL.age, direction: 'desc' });
+      const before = await ids();
+      await p.send({ type: 'addRow' });
+      expect((await ids()).length).toBe(before.length + 1);
+      await p.send({ type: 'undo' });
+      expect(await ids()).toEqual(before);
+      await p.send({ type: 'redo' });
+      expect((await ids()).length).toBe(before.length + 1);
+    });
+  });
 });

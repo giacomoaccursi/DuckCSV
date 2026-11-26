@@ -329,6 +329,26 @@ describe('Inline query editability', () => {
       expect(diff(await saveAndRead())).toEqual([[4, 'city', 'Como']]);
     });
 
+    it('edits under a sort of the result keep the rows in place, without rebuilding the view', async () => {
+      await runInline('SELECT id, name, amount FROM people');
+      await p.send({ type: 'sort', columnIndex: 1, direction: 'asc' });
+      const before = (await p.fetchPage(0, 10))!;
+      const spy = vi.spyOn(engine, 'query');
+
+      await p.send({ type: 'editCell', rowid: before.rowids[0], columnIndex: 1, value: 'Zed' }); // Alice
+      await p.send({ type: 'editCell', rowid: before.rowids[1], columnIndex: 2, value: 'n/a' }); // widens amount
+      await p.send({ type: 'undo' });
+      expect(p.last('error')).toBeUndefined();
+
+      const after = (await p.fetchPage(0, 10))!;
+      expect(after.rowids).toEqual(before.rowids);
+      expect(after.rows[0]).toEqual([before.rows[0][0], 'Zed', before.rows[0][2]]);
+      expect(after.rows[1]).toEqual(before.rows[1]);
+      expect(spy.mock.calls.filter(c => /^CREATE TEMP TABLE "__view_/.test(String(c[0])))).toEqual([]);
+      spy.mockRestore();
+      expect(diff(await saveAndRead())).toEqual([[1, 'name', 'Zed']]);
+    });
+
     it('text typed into a numeric column widens it in the file and in the result', async () => {
       const result = await runInline('SELECT name, amount FROM people ORDER BY id');
       await p.send({ type: 'editCell', rowid: result.rowids[0], columnIndex: 1, value: 'n/a' });
