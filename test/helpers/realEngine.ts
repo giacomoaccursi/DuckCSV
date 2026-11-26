@@ -6,10 +6,10 @@
  */
 
 import { join } from 'path';
-import { mkdirSync, mkdtempSync, rmSync } from 'fs';
-import { tmpdir } from 'os';
+import { mkdirSync } from 'fs';
 import { buildSync } from 'esbuild';
 import { DuckDbEngine } from '../../src/services/DuckDbEngine';
+import { makeTempDir, removeTempDir } from './tempDirs';
 
 const ROOT = join(__dirname, '..', '..');
 
@@ -26,16 +26,9 @@ export const EXTENSIONS_DIR = join(ROOT, 'vendor', 'duckdb-extensions');
  */
 export const OFFLINE_REPOSITORY = 'https://unreachable.invalid';
 
-const tempCacheDirs: string[] = [];
-process.on('exit', () => {
-  for (const d of tempCacheDirs) { try { rmSync(d, { recursive: true, force: true }); } catch { /* ignore */ } }
-});
-
-/** A fresh private extension cache directory (removed when the test process exits). */
+/** A fresh private extension cache directory (removed after the test file, see tempDirs.ts). */
 export function tempCacheDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), 'duckcsv-ext-cache-'));
-  tempCacheDirs.push(dir);
-  return dir;
+  return makeTempDir('duckcsv-ext-cache-');
 }
 
 let bundled = false;
@@ -63,14 +56,21 @@ export function bundleWorker(): string {
  * extension (bundled extensions + private cache) but guaranteed offline.
  */
 export function createRealEngine(options: Partial<ConstructorParameters<typeof DuckDbEngine>[0]> = {}): DuckDbEngine {
-  return new DuckDbEngine({
+  // Its own cache directory unless the test passes one: removed with the engine
+  const ownCache = options.cacheDir === undefined ? tempCacheDir() : undefined;
+  const engine = new DuckDbEngine({
     workerPath: bundleWorker(),
     wasmDir: DUCKDB_DIST,
     extensionsDir: EXTENSIONS_DIR,
-    cacheDir: tempCacheDir(),
+    cacheDir: ownCache,
     extensionRepository: OFFLINE_REPOSITORY,
     ...options,
   });
+  if (ownCache) {
+    const dispose = engine.dispose.bind(engine);
+    engine.dispose = () => { dispose(); removeTempDir(ownCache); };
+  }
+  return engine;
 }
 
 /** Wait until every query queued so far on the worker has been processed. */
