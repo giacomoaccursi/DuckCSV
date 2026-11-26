@@ -507,6 +507,68 @@ describe('Inline query editability', () => {
       expect(inline.getEditableColumns()).toEqual([false]);
     });
 
+    /** Run `sql` with a faulty layer 1 producing `rewritten` (must select __orig_rid last). */
+    async function withRewrite(sql: string, rewritten: string, candidates: (number | null)[]) {
+      const { tm, meta } = await setup();
+      const inline = new InlineQueryManager(engine, tm, {
+        plan: async () => ({ sql: rewritten, candidates }),
+        verify: verifyEditablePlan,
+      });
+      await inline.executeInline(sql, meta);
+      expect(sorted(await page(tm, inline.getActiveTable()!))).toEqual(sorted(await direct(sql)));
+      return inline.getEditableColumns();
+    }
+    const RID = '"__duckcsv_row_id" AS __orig_rid';
+
+    it('layer 1c: same number of rows but different values', async () => {
+      expect(await withRewrite('SELECT name FROM iso', `SELECT upper(name), ${RID} FROM iso`, [1])).toEqual([false]);
+    });
+
+    it('layer 1c: the same values in other columns (columns compared by position)', async () => {
+      expect(await withRewrite('SELECT name, city FROM iso', `SELECT city, name, ${RID} FROM iso`, [1, 2])).toEqual([false, false]);
+    });
+
+    it('layer 1c: values moved between rows (same values per column)', async () => {
+      // Every column holds the same multiset of values, but the rows differ
+      expect(await withRewrite(
+        'SELECT id, name FROM iso',
+        `SELECT id, lead(name, 1, 'Alice') OVER (ORDER BY id) AS name, ${RID} FROM iso`, [0, 1],
+      )).toEqual([false, false]);
+    });
+
+    it('layer 1c: one row duplicated in place of another (same count)', async () => {
+      expect(await withRewrite(
+        'SELECT name FROM iso WHERE id IN (1, 2)',
+        `SELECT name, ${RID} FROM iso WHERE id = 1 UNION ALL SELECT name, ${RID} FROM iso WHERE id = 1`, [1],
+      )).toEqual([false]);
+    });
+
+    it('layer 1c: NULL is not an empty string', async () => {
+      const { tm, meta } = await setup();
+      const inline = new InlineQueryManager(engine, tm, {
+        plan: async () => ({ sql: `SELECT coalesce(city, '') AS city, ${RID} FROM iso`, candidates: [2] }),
+        verify: verifyEditablePlan,
+      });
+      await inline.executeInline('SELECT city FROM iso', meta);
+      // The grid shows NULL and '' alike: check the result itself (Carol's city is NULL)
+      const nulls = await engine.query(`SELECT count(*) FROM "${inline.getActiveTable()}" WHERE city IS NULL`);
+      expect(nulls.rows[0][0]).toBe('1');
+      expect(inline.getEditableColumns()).toEqual([false]);
+    });
+
+    it('layer 1c: a correct rewrite stays editable also with an empty result', async () => {
+      expect(await withRewrite('SELECT name FROM iso WHERE id > 99', `SELECT name, ${RID} FROM iso WHERE id > 99`, [1])).toEqual([true]);
+    });
+
+    it('layer 1c compares row fingerprints in one pass per side (no EXCEPT ALL)', async () => {
+      const { tm, meta } = await setup();
+      const spy = vi.spyOn(engine, 'query');
+      const inline = new InlineQueryManager(engine, tm);
+      await inline.executeInline('SELECT name, city FROM iso WHERE amount > 15', meta);
+      expect(inline.getEditableColumns()).toEqual([true, true]);
+      expect(spy.mock.calls.map(c => String(c[0])).filter(q => /EXCEPT ALL/.test(q))).toEqual([]);
+    });
+
     it('layer 2: a wrong column mapping is caught by the data check', async () => {
       const { tm, meta } = await setup();
       // Faulty layer 1: claims result "name" comes from file "city" and vice versa

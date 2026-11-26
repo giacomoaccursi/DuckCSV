@@ -8,8 +8,8 @@
  *     SELECT over the panel's table, and per column only direct references to
  *     one of its columns. The stable row id is appended to the SELECT list.
  *  1b. The rewritten query must run.
- *  1c. Its rows must equal the original query's rows (EXCEPT ALL both ways):
- *     a rewriting mistake can never change what the user sees.
+ *  1c. Its rows must equal the original query's rows (same count and row-hash
+ *     sums): a rewriting mistake can never change what the user sees.
  *  2. Data check: every candidate column must equal the file cell of the same
  *     row, for every row of the result.
  *  3. (at edit time, see CsvPreviewPanel) the file cell must still hold the
@@ -233,6 +233,22 @@ export async function planEditableQuery(engine: IQueryEngine, sql: string, base:
 }
 
 /**
+ * Multiset equality via a fingerprint per side, computed in one pass: the row
+ * count and two independent 64-bit hash sums of the rows (values by position,
+ * names don't matter). Differing results pass only on a ~2^-128 hash
+ * collision; EXCEPT ALL both ways was exact but ~10x slower on large results.
+ */
+async function sameRows(engine: IQueryEngine, a: string, b: string): Promise<boolean> {
+  const fingerprint = (rows: string) =>
+    `SELECT count(*) AS n, sum(hash(*COLUMNS(*))::HUGEINT) AS h1, sum(hash(*COLUMNS(*), 'duckcsv')::HUGEINT) AS h2 FROM (${rows})`;
+  const result = await engine.query(
+    `SELECT a.n = b.n AND a.h1 IS NOT DISTINCT FROM b.h1 AND a.h2 IS NOT DISTINCT FROM b.h2 ` +
+    `FROM (${fingerprint(a)}) a, (${fingerprint(b)}) b`
+  );
+  return String(result.rows[0][0]) === 'true';
+}
+
+/**
  * Layers 1c + 2: given the temp table holding the REWRITTEN result, return the
  * final per-column map (base column index or null), or null when the result
  * must be discarded (it differs from the original query, or can't be checked).
@@ -253,11 +269,7 @@ export async function verifyEditablePlan(
     // 1c. Same rows as the original query (multiset equality, column by position)
     const tempRows = `SELECT * EXCLUDE (${q(ORIG_RID_COLUMN)}) FROM ${temp}`;
     const origRows = `SELECT * FROM (${original})`;
-    const diff = await engine.query(
-      `SELECT (SELECT count(*) FROM (${origRows} EXCEPT ALL ${tempRows})), ` +
-      `(SELECT count(*) FROM (${tempRows} EXCEPT ALL ${origRows}))`
-    );
-    if (Number(diff.rows[0][0]) !== 0 || Number(diff.rows[0][1]) !== 0) { return null; }
+    if (!await sameRows(engine, origRows, tempRows)) { return null; }
 
     // 2. Every candidate value equals the file cell of the same row
     const mapped = candidates.map((c, i) => ({ c, i })).filter(x => x.c !== null) as { c: number; i: number }[];
