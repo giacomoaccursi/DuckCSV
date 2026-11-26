@@ -284,6 +284,39 @@ describe('Save safety', () => {
       expect(warn.mock.calls.length).toBe(asked);
     });
 
+    it('showing the tab again while a Save is writing does not take the save for a change on disk', async () => {
+      const path = file('people.csv');
+      const p = await open(path);
+      await editFirstName(p, 'Zara');
+      // Hold the save right after the file is written (a big file takes seconds)
+      let release!: () => void;
+      const held = new Promise<void>(r => { release = r; });
+      let written!: () => void;
+      const fileWritten = new Promise<void>(r => { written = r; });
+      const { TableExporter } = await import('../../src/services/TableExporter');
+      const exportAuto = TableExporter.prototype.exportAuto;
+      vi.spyOn(TableExporter.prototype, 'exportAuto').mockImplementation(async function (this: any, ...args: any[]) {
+        await exportAuto.apply(this, args as any);
+        written();
+        await held;
+      });
+
+      const saving = p.send({ type: 'save' });
+      await fileWritten;
+      const showing = p.setVisible(true); // the user comes back to the tab meanwhile
+      await new Promise(r => setTimeout(r, 50));
+      release();
+      await Promise.all([saving, showing]);
+
+      expect(warnings().filter(w => /changed on disk/i.test(w))).toEqual([]);
+      expect(p.title.startsWith('●')).toBe(false);
+      expect(readFileSync(path, 'utf8')).toBe('id,name\n1,Zara\n2,Bob\n');
+      // ...and a real change after the save is still noticed
+      changeOnDisk(path, 'id,name\n1,Ann\n');
+      await p.setVisible(true);
+      expect((await p.fetchPage(0, 10))!.rows).toEqual([['1', 'Ann']]);
+    });
+
     it('Save over a file changed on disk asks before overwriting; Cancel keeps the disk version', async () => {
       const path = file('people.csv');
       const p = await open(path);

@@ -498,7 +498,16 @@ export class CsvPreviewPanel extends BasePanel {
     }
   }
 
-  private async reloadIfChanged(): Promise<void> {
+  /**
+   * Reload when the file changed on disk. Queued with the mutations: a Save in
+   * progress has already changed the file's mtime but not yet recorded it, and
+   * a reload must not replace the table under a running edit.
+   */
+  private reloadIfChanged(): Promise<void> {
+    return this.serialize(() => this.reloadIfChangedNow());
+  }
+
+  private async reloadIfChangedNow(): Promise<void> {
     // Skip if the document hasn't been loaded yet (initial load in progress)
     if (!this.tableName) { return; }
     // Prevent concurrent reloads (reveal + onDidChangeViewState can both trigger this)
