@@ -17,6 +17,7 @@ import * as vscode from 'vscode';
 import { createRealEngine } from '../helpers/realEngine';
 import { DuckDbEngine } from '../../src/services/DuckDbEngine';
 import { TableManager } from '../../src/services/TableManager';
+import { SqlBuilder } from '../../src/services/SqlBuilder';
 
 // Large generated data: slower than 5 s when the machine is busy
 vi.setConfig({ testTimeout: 30_000 });
@@ -88,7 +89,7 @@ describe('Search', () => {
 
   describe('columns whose text can never contain the term are skipped', () => {
     /** Every type that can be skipped, with its extreme / special values. */
-    const SCHEMA = 'CREATE TABLE typed (k BIGINT, i BIGINT, ti TINYINT, ui UTINYINT, h HUGEINT, u UBIGINT, dec DECIMAL(18,3), ' +
+    const SCHEMA = 'CREATE OR REPLACE TABLE typed (k BIGINT, i BIGINT, ti TINYINT, ui UTINYINT, h HUGEINT, u UBIGINT, dec DECIMAL(18,3), ' +
       'd DOUBLE, f FLOAT, dt DATE, ts TIMESTAMP, tm TIME, b BOOLEAN, tz TIMESTAMPTZ, iv INTERVAL, s VARCHAR)';
     const TYPED = `INSERT INTO typed SELECT * FROM (
       SELECT k,
@@ -120,7 +121,25 @@ describe('Search', () => {
       filters: {}, sort: { columnIndex: -1, direction: 'none' }, searchTerm: term, offset: 0, limit: 1000,
     })).rows.map(r => r[0]);
 
-    it('gives exactly the rows of the unskipped search, for every skippable type (random terms)', async () => {
+    // Every special text form, so each character of each type is exercised
+    const FIXED = ['1E-3', 'e+30', 'e-45', 'e+38', '-INF', 'nan', 'Inf', 'infinity', '-infinity', '(bc)', ' (', 'BC)',
+      '24:00', ':59.9', '.999', '-0.0', '-128', '255', '-9223', '1701', 'true', 'FALSE', 'als', '-5 days', '+00',
+      '0.001', '-0.50', '-999999999999999.9', '-.', '2-29', 'kelvin', 'İst', 'ı', 'K'];
+    const lit = (term: string) => `'${term.replace(/'/g, "''")}'`;
+    /** Keys of the rows the search must find: any column's text contains the term (nothing skipped). */
+    const unskipped = (term: string) => `SELECT CAST(k AS VARCHAR) AS k FROM typed WHERE ` +
+      COLUMNS.map(c => `contains(lower(CAST(${c} AS VARCHAR)), lower(${lit(term)}))`).join(' OR ');
+
+    it('the grid shows exactly the rows of the unskipped search, for every special text form', async () => {
+      await engine.query(SCHEMA);
+      await engine.query(TYPED);
+      for (const term of FIXED) {
+        const reference = await engine.query(`${unskipped(term)} ORDER BY rowid`);
+        expect(await keysOf('typed', term), `term ${JSON.stringify(term)}`).toEqual(reference.rows.map(r => r[0]));
+      }
+    });
+
+    it('the search condition matches exactly the rows of the unskipped search (random terms)', async () => {
       await engine.query(SCHEMA);
       await engine.query(TYPED);
       const texts = (await engine.query(`SELECT ${COLUMNS.map(c => `CAST(${c} AS VARCHAR)`).join(', ')} FROM typed`))
@@ -130,29 +149,36 @@ describe('Search', () => {
       const pick = <T>(xs: T[]) => xs[Math.floor(rand() * xs.length)];
       const alphabet = [...'0123456789-+.:() eEiInNfFaAtTyYbBcCrRuUlLsSxXmhd', 'İ', 'K', 'ı', 'é'];
       const randomCase = (s: string) => [...s].map(ch => (rand() < 0.5 ? ch.toUpperCase() : ch)).join('');
-
-      // Every special text form, so each character of each type is exercised
-      const fixed = ['1E-3', 'e+30', 'e-45', 'e+38', '-INF', 'nan', 'Inf', 'infinity', '-infinity', '(bc)', ' (', 'BC)',
-        '24:00', ':59.9', '.999', '-0.0', '-128', '255', '-9223', '1701', 'true', 'FALSE', 'als', '-5 days', '+00',
-        '0.001', '-0.50', '-999999999999999.9', '-.', '2-29', 'kelvin', 'İst', 'ı', 'K'];
-      for (let n = 0; n < fixed.length + 400; n++) {
-        let term: string;
-        if (n < fixed.length) {
-          term = fixed[n];
-        } else if (rand() < 0.6) { // a piece of a real cell, sometimes with another character around it
+      const terms = [...FIXED];
+      while (terms.length < FIXED.length + 400) {
+        if (rand() < 0.6) { // a piece of a real cell, sometimes with another character around it
           const text = pick(texts);
           const from = Math.floor(rand() * text.length);
-          term = randomCase(text.slice(from, from + 1 + Math.floor(rand() * 6)));
+          let term = randomCase(text.slice(from, from + 1 + Math.floor(rand() * 6)));
           if (rand() < 0.3) { term = rand() < 0.5 ? pick(alphabet) + term : term + pick(alphabet); }
+          terms.push(term);
         } else {
-          term = Array.from({ length: 1 + Math.floor(rand() * 3) }, () => pick(alphabet)).join('');
+          terms.push(Array.from({ length: 1 + Math.floor(rand() * 3) }, () => pick(alphabet)).join(''));
         }
-        const lit = term.replace(/'/g, "''");
-        const reference = await engine.query(
-          `SELECT CAST(k AS VARCHAR) FROM typed WHERE ${COLUMNS.map(c => `contains(lower(CAST(${c} AS VARCHAR)), lower('${lit}'))`).join(' OR ')} ORDER BY rowid`
-        );
-        expect(await keysOf('typed', term), `term ${JSON.stringify(term)}`).toEqual(reference.rows.map(r => r[0]));
       }
+
+      // The condition the grid uses (columns skipped by their current type), all terms in one query
+      const types = (await engine.query(
+        `SELECT data_type FROM information_schema.columns WHERE table_name = 'typed' ORDER BY ordinal_position`
+      )).rows.map(r => r[0]);
+      const skipped = terms.filter(t => COLUMNS.some((_, i) => !SqlBuilder.canContain(types[i], t))).length;
+      expect(skipped, 'most terms skip some column').toBeGreaterThan(terms.length / 2);
+      const actual = await engine.query(terms.map((term, n) =>
+        `SELECT ${n} AS n, CAST(k AS VARCHAR) AS k FROM typed ${SqlBuilder.buildWhere({}, term, COLUMNS, types)}`
+      ).join(' UNION ALL '));
+      const reference = await engine.query(terms.map((term, n) =>
+        `SELECT ${n} AS n, k FROM (${unskipped(term)})`
+      ).join(' UNION ALL '));
+
+      const byTerm = (rows: string[][]) => terms.map((_, n) => rows.filter(r => r[0] === String(n)).map(r => r[1]).sort());
+      const got = byTerm(actual.rows);
+      const want = byTerm(reference.rows);
+      terms.forEach((term, n) => expect(got[n], `term ${JSON.stringify(term)}`).toEqual(want[n]));
     });
 
     it('a numeric column that became text after an edit is searched', async () => {
