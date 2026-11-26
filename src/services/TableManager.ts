@@ -81,8 +81,8 @@ export function uniqueTempName(prefix: string): string {
   return `${prefix}${Date.now()}_${++tempNameCounter}`;
 }
 
-/** Up to this many deleted rows, view positions are shifted in place; beyond, rebuilt. */
-const MAX_POSITION_SHIFTS = 20;
+/** Beyond this many rows deleted from a view, its positions are rebuilt. */
+const MAX_VIEW_GAPS = 10_000;
 
 export class TableManager {
   private tables = new Map<string, TableMeta>();
@@ -92,6 +92,12 @@ export class TableManager {
   private viewTable: string | null = null;
   private viewFingerprint: string = '';
   private viewTotalRows: number = 0;
+  /**
+   * Stored positions (__pos) of the rows deleted from the view, ascending: a
+   * delete leaves a gap instead of renumbering millions of positions, and
+   * page ranges are mapped past the gaps (see viewRange).
+   */
+  private viewGaps: number[] = [];
   private viewBuildPromise: Promise<{ viewName: string; totalRows: number }> | null = null;
 
   /**
@@ -402,6 +408,7 @@ export class TableManager {
     this.viewTable = null;
     this.viewFingerprint = '';
     this.viewTotalRows = 0;
+    this.viewGaps = [];
     this.viewBuildPromise = null;
   }
 
@@ -560,12 +567,27 @@ export class TableManager {
   }
 
   /**
-   * Rows of the view at positions [from, to): positions are contiguous
-   * (0..n-1, kept so on deletes), so a range filter replaces ORDER BY + OFFSET,
-   * which had to sort the whole view for every page (~100x slower deep down).
+   * Rows of the view at displayed positions [from, to). Stored positions are
+   * 0..n-1 except for the gaps left by deletes, so a range filter on them
+   * replaces ORDER BY + OFFSET, which had to sort the whole view for every
+   * page (~100x slower deep down).
    */
   private viewRange(viewName: string, from: number, to: number): string {
-    return `(SELECT __pos, __rid, __key FROM ${this.q(viewName)} WHERE __pos >= ${from} AND __pos < ${to}) v`;
+    const gaps = viewName === this.viewTable ? this.viewGaps : [];
+    const range = to > from
+      ? `__pos >= ${this.storedPosition(gaps, from)} AND __pos < ${this.storedPosition(gaps, to - 1) + 1}`
+      : 'false';
+    return `(SELECT __pos, __rid, __key FROM ${this.q(viewName)} WHERE ${range}) v`;
+  }
+
+  /** Stored position of the row displayed at `position` (skipping the gaps). */
+  private storedPosition(gaps: number[], position: number): number {
+    let stored = position;
+    for (const gap of gaps) {
+      if (gap > stored) { break; }
+      stored++;
+    }
+    return stored;
   }
 
   async getUniqueValues(tableName: string, columnIndex: number, filters: ColumnFilters = {}, searchTerm: string = '', afterValue?: string): Promise<string[]> {
@@ -930,31 +952,26 @@ export class TableManager {
         `DELETE FROM ${this.q(this.viewTable)} WHERE __rid IN (${idList}) RETURNING __pos`
       );
       this.viewTotalRows -= fromView.rows.length;
-      await this.closeViewGaps(fromView.rows.map(r => Number(r[0])));
+      await this.addViewGaps(fromView.rows.map(r => Number(r[0])));
     }
   }
 
   /**
-   * Keep view positions contiguous after rows were removed from it (pages are
-   * read by position range): shift the following positions down, or rebuild
-   * the positions in one pass when many rows were removed.
+   * Record the positions of rows removed from the view (no query), or
+   * renumber the positions in one pass once there are many gaps.
    */
-  private async closeViewGaps(removed: number[]): Promise<void> {
+  private async addViewGaps(removed: number[]): Promise<void> {
     if (removed.length === 0 || !this.viewTable) { return; }
+    this.viewGaps = [...this.viewGaps, ...removed].sort((a, b) => a - b);
+    if (this.viewGaps.length <= MAX_VIEW_GAPS) { return; }
     const view = this.q(this.viewTable);
-    if (removed.length <= MAX_POSITION_SHIFTS) {
-      // Highest first, so each shift sees the positions as they were
-      for (const pos of [...removed].sort((a, b) => b - a)) {
-        await this.engine.query(`UPDATE ${view} SET __pos = __pos - 1 WHERE __pos > ${pos}`);
-      }
-      return;
-    }
     const compacted = uniqueTempName('__view_');
     await this.engine.query(
       `CREATE TEMP TABLE ${this.q(compacted)} AS SELECT (ROW_NUMBER() OVER (ORDER BY __pos) - 1) AS __pos, __rid, __key FROM ${view}`
     );
     await this.engine.query(`DROP TABLE IF EXISTS ${view}`);
     this.viewTable = compacted;
+    this.viewGaps = [];
   }
 
   private requireEditable(tableName: string): TableMeta {
@@ -1048,6 +1065,7 @@ export class TableManager {
     const viewName = uniqueTempName('__view_');
     this.viewTable = viewName;
     this.viewFingerprint = fingerprint;
+    this.viewGaps = [];
 
     const meta = this.tables.get(tableName);
 
@@ -1080,7 +1098,8 @@ export class TableManager {
     const meta = this.tables.get(tableName);
     const viewQ = this.q(this.viewTable);
     await this.engine.query(
-      `INSERT INTO ${viewQ} SELECT ${this.viewTotalRows} as __pos, ${newRowid} as __rid, rowid as __key FROM ${this.q(tableName)} WHERE ${this.idColumn(meta)} = ${newRowid}`
+      // After the last stored position (gaps included)
+      `INSERT INTO ${viewQ} SELECT ${this.viewTotalRows + this.viewGaps.length} as __pos, ${newRowid} as __rid, rowid as __key FROM ${this.q(tableName)} WHERE ${this.idColumn(meta)} = ${newRowid}`
     );
     this.viewTotalRows++;
   }
@@ -1167,6 +1186,7 @@ export class TableManager {
     this.viewTable = null;
     this.viewFingerprint = '';
     this.viewTotalRows = 0;
+    this.viewGaps = [];
     this.engine.query(`DROP TABLE IF EXISTS ${this.q(view)}`).catch(() => { /* best effort */ });
   }
 
