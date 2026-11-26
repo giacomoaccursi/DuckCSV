@@ -1,0 +1,111 @@
+/**
+ * Integration tests: editing cells of typed (non-text) columns.
+ *
+ *  - text typed into a numeric / date column widens it to text; when every
+ *    value fits the original type again, it goes back to it
+ *  - an empty cell is NULL in any column: clearing a cell (also by undo)
+ *    never changes the column's type, nor rewrites the column
+ */
+
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { join } from 'path';
+import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import * as vscode from 'vscode';
+import { createRealEngine } from '../helpers/realEngine';
+import { DuckDbEngine } from '../../src/services/DuckDbEngine';
+import { TableManager, TableMeta } from '../../src/services/TableManager';
+import { CommandHistory, EditCellCommand } from '../../src/services/CommandHistory';
+
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
+
+describe('Editing cells of typed columns', () => {
+  let engine: DuckDbEngine;
+  let tm: TableManager;
+  let tmp: string;
+  let meta: TableMeta;
+  let rowids: number[];
+
+  beforeEach(async () => {
+    engine = createRealEngine();
+    tm = new TableManager(engine);
+    tmp = mkdtempSync(join(tmpdir(), 'duckcsv-types-'));
+    const path = join(tmp, 'typed.csv');
+    writeFileSync(path, 'id,amount,day,name\n1,10.5,2024-01-02,Ann\n2,,2024-02-03,Bob\n3,30,,Cy\n');
+    meta = await tm.loadTable(vscode.Uri.file(path) as any, 'typed');
+    rowids = (await tm.getDataPage('typed', { filters: {}, sort: { columnIndex: -1, direction: 'none' }, searchTerm: '', offset: 0, limit: 10 })).rowids;
+  }, 30_000);
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    engine.dispose();
+    rmSync(tmp, { recursive: true, force: true });
+  });
+
+  const types = async () => (await engine.query(
+    `SELECT data_type FROM information_schema.columns WHERE table_name = 'typed' AND column_name IN ('amount', 'day') ORDER BY ordinal_position`
+  )).rows.map(r => r[0]);
+  /** Cell text, or null for SQL NULL. */
+  const cell = async (row: number, column: string) => {
+    const [text, isNull] = (await engine.query(
+      `SELECT CAST("${column}" AS VARCHAR), "${column}" IS NULL FROM typed WHERE "__duckcsv_row_id" = ${rowids[row]}`
+    )).rows[0];
+    return isNull === 'true' ? null : text;
+  };
+
+  /** Run `edit` and return the ALTER statements it issued. */
+  async function alters(edit: () => Promise<unknown>): Promise<string[]> {
+    const spy = vi.spyOn(engine, 'query');
+    await edit();
+    const sql = spy.mock.calls.map(c => String(c[0])).filter(q => /^ALTER TABLE/.test(q));
+    spy.mockRestore();
+    return sql;
+  }
+
+  it('clearing a numeric or date cell makes it NULL without touching the column type', async () => {
+    expect(await alters(() => tm.updateCell('typed', rowids[0], 1, ''))).toEqual([]);
+    expect(await alters(() => tm.updateCell('typed', rowids[1], 2, ''))).toEqual([]);
+    expect(await cell(0, 'amount')).toBeNull();
+    expect(await cell(1, 'day')).toBeNull();
+    expect(await types()).toEqual(['DOUBLE', 'DATE']);
+    expect(meta.columnTypes.slice(1, 3)).toEqual(['DOUBLE', 'DATE']);
+  });
+
+  it('undo of filling an empty numeric cell empties it again without rewriting the column', async () => {
+    const history = new CommandHistory();
+    const cmd = new EditCellCommand(tm, 'typed', rowids[1], 1, '42');
+    cmd.setPreviousValue(await tm.getCellText('typed', rowids[1], 1)); // '' (NULL)
+    await history.execute(cmd);
+    expect(await cell(1, 'amount')).toBe('42.0');
+
+    expect(await alters(() => history.undo())).toEqual([]);
+    expect(await cell(1, 'amount')).toBeNull();
+    expect(await alters(() => history.redo())).toEqual([]);
+    expect(await cell(1, 'amount')).toBe('42.0');
+    expect(await types()).toEqual(['DOUBLE', 'DATE']);
+  });
+
+  it('clearing the only text value of a widened column brings the type back', async () => {
+    await tm.updateCell('typed', rowids[0], 1, 'n/a');
+    expect(await types()).toEqual(['VARCHAR', 'DATE']);
+    expect(meta.columnTypes[1]).toBe('VARCHAR');
+
+    await tm.updateCell('typed', rowids[0], 1, '');
+    expect(await types()).toEqual(['DOUBLE', 'DATE']);
+    expect(meta.columnTypes[1]).toBe('DOUBLE');
+    expect(await cell(0, 'amount')).toBeNull();
+    expect(await cell(2, 'amount')).toBe('30.0');
+  });
+
+  it('clearing a cell of a widened column that still holds text keeps it text', async () => {
+    await tm.updateCell('typed', rowids[0], 1, 'n/a');
+    await tm.updateCell('typed', rowids[2], 1, '');
+    expect(await types()).toEqual(['VARCHAR', 'DATE']);
+    expect(await cell(0, 'amount')).toBe('n/a');
+  });
+
+  it('a text column keeps an empty string as typed', async () => {
+    await tm.updateCell('typed', rowids[0], 3, '');
+    expect(await cell(0, 'name')).toBe('');
+  });
+});

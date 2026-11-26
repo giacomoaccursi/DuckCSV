@@ -840,8 +840,12 @@ export class TableManager {
       await this.engine.query(`ALTER TABLE ${quoted} ALTER COLUMN ${colName} TYPE VARCHAR`);
       typeWidened = true;
     }
+    // An empty cell of a typed column is NULL ('' is no number or date: storing
+    // it would widen the column to text and back, rewriting it twice)
+    const typed = !typeWidened && types[columnIndex] !== undefined && types[columnIndex] !== 'VARCHAR';
+    const sqlValue = value === '' && typed ? 'NULL' : `'${escapedValue}'`;
     try {
-      await this.engine.query(`UPDATE ${quoted} SET ${colName} = '${escapedValue}' WHERE ${idCol} = ${rowid}`);
+      await this.engine.query(`UPDATE ${quoted} SET ${colName} = ${sqlValue} WHERE ${idCol} = ${rowid}`);
     } catch {
       await this.engine.query(`ALTER TABLE ${quoted} ALTER COLUMN ${colName} TYPE VARCHAR`);
       await this.engine.query(`UPDATE ${quoted} SET ${colName} = '${escapedValue}' WHERE ${idCol} = ${rowid}`);
