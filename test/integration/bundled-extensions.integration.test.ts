@@ -150,6 +150,8 @@ describe('Bundled DuckDB extensions', () => {
     // No automatic downloads: DuckDB-WASM would block forever when offline
     it('fail at once with a clear error and DuckDB keeps working', async () => {
       const e = engine();
+      // Start the worker first: "at once" is about the query, not the startup
+      await withTimeout(e.query('SELECT 1'));
       for (const sql of [`SELECT * FROM read_xlsx('x.xlsx')`, `SELECT ST_Point(1, 2)`]) {
         await expect(withTimeout(e.query(sql), 10_000)).rejects.toThrow(/extension/i);
       }
@@ -158,6 +160,8 @@ describe('Bundled DuckDB extensions', () => {
 
     it('do not prevent the bundled ones from working', async () => {
       const e = engine();
+      // Start the worker first: "at once" is about the query, not the startup
+      await withTimeout(e.query('SELECT 1'));
       await expect(withTimeout(e.query(`SELECT * FROM read_xlsx('x.xlsx')`), 10_000)).rejects.toThrow(/excel/i);
       expect((await withTimeout(e.query(`SELECT json_serialize_sql('SELECT 1') IS NOT NULL`))).rows).toEqual([['true']]);
       expect((await withTimeout(e.query(`SELECT CAST(timezone('UTC', TIMESTAMPTZ '2024-01-01 10:00:00+02') AS VARCHAR)`))).rows)

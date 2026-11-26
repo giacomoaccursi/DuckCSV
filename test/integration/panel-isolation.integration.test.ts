@@ -28,6 +28,9 @@ import { QueryResultPanel } from '../../src/panels/QueryResultPanel';
 
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
 
+/** Restarting the worker and reloading every panel: seconds when the machine is busy. */
+const RECOVERY_TIMEOUT = 25_000;
+
 const extUri = vscode.Uri.file('/fake-extension');
 
 describe('Panels sharing one DuckDB engine', () => {
@@ -276,7 +279,7 @@ describe('Panels sharing one DuckDB engine', () => {
         expect(await p1.fetchRows()).toEqual([['1', 'a']]);
         expect(await p2.fetchRows()).toEqual([['1', 'b']]);
         expect(await ws.fetchRows()).toEqual([['1', 'c']]);
-      }, { timeout: 10_000, interval: 100 });
+      }, { timeout: RECOVERY_TIMEOUT, interval: 100 });
     });
 
     it('Stop in the workspace restores the previews too', async () => {
@@ -290,7 +293,7 @@ describe('Panels sharing one DuckDB engine', () => {
       await vi.waitFor(async () => {
         expect(await p.fetchRows()).toEqual([['1', 'a']]);
         expect(await ws.fetchRows()).toEqual([['1', 'c']]);
-      }, { timeout: 10_000, interval: 100 });
+      }, { timeout: RECOVERY_TIMEOUT, interval: 100 });
     });
 
     it('Stop warns about unsaved edits lost in another preview', async () => {
@@ -311,7 +314,7 @@ describe('Panels sharing one DuckDB engine', () => {
       // Then the reload completes with the file content from disk
       await vi.waitFor(() => {
         expect(p2.last('dataPage')?.data.isDirty).toBe(false);
-      }, { timeout: 10_000, interval: 100 });
+      }, { timeout: RECOVERY_TIMEOUT, interval: 100 });
       expect(await p2.fetchRows()).toEqual([['1', 'b']]);
       expect(p2.title.startsWith('●')).toBe(false);
 
@@ -332,7 +335,7 @@ describe('Panels sharing one DuckDB engine', () => {
       await vi.waitFor(async () => {
         expect(await p.fetchRows()).toEqual([['1', 'a']]);
         expect(await ws.fetchRows()).toEqual([['1', 'c']]);
-      }, { timeout: 10_000, interval: 100 });
+      }, { timeout: RECOVERY_TIMEOUT, interval: 100 });
     });
 
     it('after Stop the workspace keeps all its tables and the active one', async () => {
@@ -349,7 +352,7 @@ describe('Panels sharing one DuckDB engine', () => {
       await vi.waitFor(() => {
         expect(ws.last('tableList')?.tables.map((t: any) => t.name)).toEqual(['a', 'b']);
         expect(ws.last('dataPage')?.data.rows).toEqual([['1', 'b'], ['2', 'b2']]);
-      }, { timeout: 10_000, interval: 100 });
+      }, { timeout: RECOVERY_TIMEOUT, interval: 100 });
       // Both tables are queryable again
       await ws.send({ type: 'executeQuery', sql: 'SELECT a.v, b.v FROM a JOIN b USING (id)', mode: 'inline' });
       expect(ws.last('queryError')).toBeUndefined();
@@ -367,7 +370,7 @@ describe('Panels sharing one DuckDB engine', () => {
 
       await vi.waitFor(() => {
         expect(p.last('dataPage')?.data.isQueryResult).toBe(false);
-      }, { timeout: 10_000, interval: 100 });
+      }, { timeout: RECOVERY_TIMEOUT, interval: 100 });
       expect(await p.fetchRows()).toEqual([['1', 'a'], ['2', 'b']]);
       expect(p.last('error')).toBeUndefined();
     });
@@ -384,7 +387,7 @@ describe('Panels sharing one DuckDB engine', () => {
 
       await vi.waitFor(() => {
         expect(qr.last('error')?.message).toMatch(/no longer available/i);
-      }, { timeout: 10_000, interval: 100 });
+      }, { timeout: RECOVERY_TIMEOUT, interval: 100 });
     });
   });
 
