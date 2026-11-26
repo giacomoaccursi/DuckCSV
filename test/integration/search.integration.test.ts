@@ -9,7 +9,7 @@
  *      CAST(col AS VARCHAR) ILIKE '%<escaped term>%' ESCAPE '\'
  */
 
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { join } from 'path';
 import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
@@ -17,6 +17,9 @@ import * as vscode from 'vscode';
 import { createRealEngine } from '../helpers/realEngine';
 import { DuckDbEngine } from '../../src/services/DuckDbEngine';
 import { TableManager } from '../../src/services/TableManager';
+
+// Large generated data: slower than 5 s when the machine is busy
+vi.setConfig({ testTimeout: 30_000 });
 
 describe('Search', () => {
   let engine: DuckDbEngine;

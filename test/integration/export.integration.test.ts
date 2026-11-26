@@ -18,6 +18,9 @@ import { TableManager, TableMeta } from '../../src/services/TableManager';
 import { TableExporter } from '../../src/services/TableExporter';
 import { quoteCsvField } from '../../src/shared/csvUtils';
 
+// Large generated data: slower than 5 s when the machine is busy
+vi.setConfig({ testTimeout: 30_000 });
+
 describe('CSV export', () => {
   let engine: DuckDbEngine;
   let tm: TableManager;

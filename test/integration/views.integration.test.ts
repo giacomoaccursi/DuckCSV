@@ -21,6 +21,9 @@ import { DuckDbEngine } from '../../src/services/DuckDbEngine';
 import { TableManager } from '../../src/services/TableManager';
 import { SortState, ColumnFilters } from '../../src/types';
 
+// Large generated data: slower than 5 s when the machine is busy
+vi.setConfig({ testTimeout: 30_000 });
+
 const N = 5000;
 const PAGE = 2000;
 

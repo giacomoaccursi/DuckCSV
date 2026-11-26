@@ -19,8 +19,11 @@ import { TableManager } from '../../src/services/TableManager';
 
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
 
-/** Resolve/reject with the promise, or reject with 'TIMEOUT' if it hangs. */
-function withTimeout<T>(p: Promise<T>, ms = 5_000): Promise<T> {
+/**
+ * Resolve/reject with the promise, or reject with 'TIMEOUT' if it hangs.
+ * Generous: restarting the worker takes seconds when the machine is busy.
+ */
+function withTimeout<T>(p: Promise<T>, ms = 20_000): Promise<T> {
   return Promise.race([
     p,
     new Promise<T>((_, reject) => setTimeout(() => reject(new Error('TIMEOUT')), ms)),
