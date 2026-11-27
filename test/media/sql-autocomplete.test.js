@@ -262,12 +262,13 @@ describe('SQL Autocomplete - matching and ranking', () => {
 describe('SQL Autocomplete - quoting column names', () => {
   const schemaOf = (headers) => buildSchema({ originalHeaders: ['t', ...headers], tableName: 't' });
 
-  it('names with capitals are not quoted (unquoted names ignore case in DuckDB)', () => {
-    expect(schemaOf(['customerCode', 'CUSTOMER_ID', 'name']).allColumns).toEqual(['customerCode', 'CUSTOMER_ID', 'name']);
+  it('names with capitals or accents are not quoted (DuckDB reads them as they are)', () => {
+    expect(schemaOf(['customerCode', 'CUSTOMER_ID', 'name', 'città', 'quantità', 'Größe']).allColumns)
+      .toEqual(['customerCode', 'CUSTOMER_ID', 'name', 'città', 'quantità', 'Größe']);
   });
 
   it('names that need quotes get them', () => {
-    expect(schemaOf(['first name', 'città', '2024', 'a-b', 'order', 'Group', 'say "hi"']).allColumns)
-      .toEqual(['"first name"', '"città"', '"2024"', '"a-b"', '"order"', '"Group"', '"say ""hi"""']);
+    expect(schemaOf(['first name', '2024', 'a-b', 'order', 'Group', 'say "hi"', 'duck🦆']).allColumns)
+      .toEqual(['"first name"', '"2024"', '"a-b"', '"order"', '"Group"', '"say ""hi"""', '"duck🦆"']);
   });
 });

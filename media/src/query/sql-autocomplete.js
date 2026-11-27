@@ -259,7 +259,7 @@ const RESERVED = new Set([
 ]);
 
 function needsQuotes(name) {
-  return /[^a-zA-Z0-9_]/.test(name) || /^\d/.test(name) || RESERVED.has(name.toLowerCase());
+  return /[^\p{L}\p{N}_]/u.test(name) || /^\p{N}/u.test(name) || RESERVED.has(name.toLowerCase());
 }
 
 /**
@@ -304,8 +304,8 @@ export function buildSchema(state) {
   }
 
   // Quote only the names that need it: unquoted names ignore case in DuckDB
-  // (customerCode works as is), but spaces, accents, symbols, a leading digit
-  // or a reserved word (order, group…) need quotes
+  // and may contain any letter (customerCode, città work as they are), but
+  // spaces, symbols, a leading digit or a reserved word (order, group…) need quotes
   const quotedColumns = allColumns.map(c => (needsQuotes(c) ? `"${c.replace(/"/g, '""')}"` : c));
 
   return { tables, tableColumns, allColumns: [...new Set(quotedColumns)] };
