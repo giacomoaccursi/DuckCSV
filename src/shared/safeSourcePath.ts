@@ -10,9 +10,13 @@
  *   2. else a hard link (Windows without symlink rights, same volume),
  *   3. else a copy of the file.
  * The temporary folder is always removed once DuckDB has read the file.
+ *
+ * With `copy: true` the file is always read through a private copy that can
+ * be written: DuckDB-WASM opens what it reads for reading and writing, which
+ * fails for read-only files (and, on Windows, files open in Excel).
  */
 
-import { copyFile, link, mkdtemp, rm, symlink } from 'fs/promises';
+import { chmod, copyFile, link, mkdtemp, rm, symlink } from 'fs/promises';
 import { tmpdir } from 'os';
 import { extname, join } from 'path';
 
@@ -29,10 +33,11 @@ export interface AliasFs {
   link(existing: string, path: string): Promise<void>;
   copyFile(src: string, dest: string): Promise<void>;
   rm(path: string, options: { recursive: boolean; force: boolean }): Promise<void>;
+  chmod(path: string, mode: number): Promise<void>;
   tmpdir(): string;
 }
 
-const nodeFs: AliasFs = { mkdtemp, symlink, link, copyFile, rm, tmpdir };
+const nodeFs: AliasFs = { mkdtemp, symlink, link, copyFile, rm, chmod, tmpdir };
 
 export type AliasKind = 'direct' | 'symlink' | 'hardlink' | 'copy';
 
@@ -44,22 +49,29 @@ export async function withSafeSourcePath<T>(
   realPath: string,
   read: (path: string, kind: AliasKind) => Promise<T>,
   fs: AliasFs = nodeFs,
+  options: { copy?: boolean } = {},
 ): Promise<T> {
-  if (!needsSafeAlias(realPath)) { return read(realPath, 'direct'); }
+  if (!options.copy && !needsSafeAlias(realPath)) { return read(realPath, 'direct'); }
 
   const dir = await fs.mkdtemp(join(fs.tmpdir(), 'duckcsv-src-'));
   const alias = join(dir, `source${extname(realPath).toLowerCase().replace(GLOB_CHARS, '')}`);
   try {
     let kind: AliasKind = 'symlink';
-    try {
-      await fs.symlink(realPath, alias);
-    } catch {
+    if (options.copy) {
+      await fs.copyFile(realPath, alias);
+      await fs.chmod(alias, 0o600); // a copy of a read-only file is read-only too
+      kind = 'copy';
+    } else {
       try {
-        await fs.link(realPath, alias);
-        kind = 'hardlink';
+        await fs.symlink(realPath, alias);
       } catch {
-        await fs.copyFile(realPath, alias);
-        kind = 'copy';
+        try {
+          await fs.link(realPath, alias);
+          kind = 'hardlink';
+        } catch {
+          await fs.copyFile(realPath, alias);
+          kind = 'copy';
+        }
       }
     }
     return await read(alias, kind);

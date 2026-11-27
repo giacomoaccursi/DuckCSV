@@ -110,6 +110,11 @@ export function uniqueTempName(prefix: string): string {
   return `${prefix}${Date.now()}_${++tempNameCounter}`;
 }
 
+/** The file can't be opened as asked (permissions, or another program holds it). */
+function isAccessError(err: unknown): boolean {
+  return err instanceof Error && /EACCES|EPERM|EBUSY|permission denied|operation not permitted|resource busy/i.test(err.message);
+}
+
 /** Beyond this many rows deleted from a view, its positions are rebuilt. */
 const MAX_VIEW_GAPS = 10_000;
 
@@ -180,21 +185,34 @@ export class TableManager {
 
     // Reserve the name before the first await so concurrent loads can't take it
     this.usedNames.add(tableName);
+    // Paths DuckDB could read as glob patterns ({a,b}, *, [1], (1)…) are read
+    // through a plain-named temporary alias (see shared/safeSourcePath.ts)
+    const load = (copy: boolean) => withSafeSourcePath(uri.fsPath, async (readPath, kind) => {
+      const rawPath = readPath.replace(/\\/g, '/');
+      const literal = rawPath.replace(/'/g, "''");
+      // Only if even the alias isn't plain (unusual temp folder): escape as before
+      const sqlPath = needsSafeAlias(rawPath) ? this.escapeGlobChars(literal) : literal;
+      try {
+        return await this.createTableFromFile(uri, tableName, rawPath, sqlPath, isParquet, knownMtime);
+      } finally {
+        // Release DuckDB's handle on the alias before it is removed
+        if (kind !== 'direct') { await this.engine.dropFile?.(rawPath).catch(() => { /* best effort */ }); }
+      }
+    }, undefined, { copy });
     try {
-      // Paths DuckDB could read as glob patterns ({a,b}, *, [1], (1)…) are read
-      // through a plain-named temporary alias (see shared/safeSourcePath.ts)
-      return await withSafeSourcePath(uri.fsPath, async (readPath, kind) => {
-        const rawPath = readPath.replace(/\\/g, '/');
-        const literal = rawPath.replace(/'/g, "''");
-        // Only if even the alias isn't plain (unusual temp folder): escape as before
-        const sqlPath = needsSafeAlias(rawPath) ? this.escapeGlobChars(literal) : literal;
+      try {
+        return await load(false);
+      } catch (err) {
+        if (!isAccessError(err)) { throw err; }
+        // DuckDB-WASM opens files for writing too: a read-only file (or, on
+        // Windows, one open in Excel) is read through a private copy
         try {
-          return await this.createTableFromFile(uri, tableName, rawPath, sqlPath, isParquet, knownMtime);
-        } finally {
-          // Release DuckDB's handle on the alias before it is removed
-          if (kind !== 'direct') { await this.engine.dropFile?.(rawPath).catch(() => { /* best effort */ }); }
+          return await load(true);
+        } catch (copyErr) {
+          if (!isAccessError(copyErr)) { throw copyErr; }
+          throw new Error(`Cannot read "${basename(uri.fsPath)}": permission denied.`);
         }
-      });
+      }
     } catch (err) {
       // The table is gone or was never created: free the name
       this.tables.delete(tableName);
@@ -218,20 +236,16 @@ export class TableManager {
     // DuckDB caches file contents: forget them so we read the file as it is now
     await this.engine.dropFile?.(rawPath);
 
-    try {
-      if (isParquet) {
-        await this.engine.query(
-          `CREATE TABLE ${this.q(tableName)} AS SELECT *, ${this.internalColumnsSelect()} FROM read_parquet('${safeFilePath}')`
-        );
-      } else {
-        // Same parsing as before (unreadable rows are skipped), but DuckDB also
-        // records which rows it skipped, so the user can be told about them.
-        rejected = await this.loadCsvRecordingRejects(tableName, safeFilePath);
-      }
-    } catch (err: unknown) {
-      // A column of the file already uses one of our internal names
-      if (err instanceof Error && err.message.includes(INTERNAL_PREFIX)) { throw this.reservedColumnError(INTERNAL_PREFIX + '…'); }
-      throw err;
+    // A file column named like one of ours is renamed by DuckDB and caught
+    // by the schema check below (an error message can't tell: it repeats the SQL)
+    if (isParquet) {
+      await this.engine.query(
+        `CREATE TABLE ${this.q(tableName)} AS SELECT *, ${this.internalColumnsSelect()} FROM read_parquet('${safeFilePath}')`
+      );
+    } else {
+      // Same parsing as before (unreadable rows are skipped), but DuckDB also
+      // records which rows it skipped, so the user can be told about them.
+      rejected = await this.loadCsvRecordingRejects(tableName, safeFilePath);
     }
 
     // Get schema + row count in minimal queries
