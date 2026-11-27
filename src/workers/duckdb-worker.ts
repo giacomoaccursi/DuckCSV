@@ -70,7 +70,13 @@ interface DropFileRequest {
   path: string;
 }
 
-type WorkerMessage = QueryRequest | InitRequest | RegisterFileRequest | ExportParquetRequest | DropFileRequest;
+interface CountStatementsRequest {
+  id: number;
+  type: 'countStatements';
+  sql: string;
+}
+
+type WorkerMessage = QueryRequest | InitRequest | RegisterFileRequest | ExportParquetRequest | DropFileRequest | CountStatementsRequest;
 
 // ─── State ───────────────────────────────────────────────────────────────────
 
@@ -105,6 +111,10 @@ parentPort?.on('message', async (msg: WorkerMessage) => {
 
     case 'dropFile':
       dropFile(msg);
+      break;
+
+    case 'countStatements':
+      countStatements(msg);
       break;
   }
 });
@@ -262,6 +272,36 @@ function dropFile(msg: DropFileRequest): void {
     db.dropFile(path);
   } catch { /* not registered — nothing cached */ }
   parentPort?.postMessage({ id, type: 'result', columns: [], columnTypes: [], rows: [], numRows: 0 });
+}
+
+// ─── Statements ──────────────────────────────────────────────────────────────
+
+/** Comments are tokens too; ";" is an operator token (possibly with a trailing comment). */
+const COMMENT_TOKEN = 5;
+const OPERATOR_TOKEN = 3;
+
+/**
+ * Number of statements written in `sql`, with DuckDB's own tokenizer (so a
+ * ";" inside a string, a quoted name or a comment doesn't count, and neither
+ * does a trailing ";"). Not the statements DuckDB runs: PIVOT is one.
+ */
+function countStatements(msg: CountStatementsRequest): void {
+  const { id, sql } = msg;
+  try {
+    const tokens = db.tokenize(sql) as { offsets: number[]; types: number[] };
+    let count = 0;
+    let inStatement = false;
+    tokens.types.forEach((type, i) => {
+      if (type === COMMENT_TOKEN) { return; }
+      const text = sql.slice(tokens.offsets[i], tokens.offsets[i + 1] ?? sql.length).trim();
+      if (type === OPERATOR_TOKEN && text.startsWith(';')) { inStatement = false; return; }
+      if (!inStatement) { count++; inStatement = true; }
+    });
+    parentPort?.postMessage({ id, type: 'result', columns: ['count'], columnTypes: ['INTEGER'], rows: [[String(count)]], numRows: 1 });
+  } catch (err: unknown) {
+    const error = err instanceof Error ? err.message : 'Could not read the query';
+    parentPort?.postMessage({ id, type: 'result', columns: [], columnTypes: [], rows: [], numRows: 0, error });
+  }
 }
 
 // ─── Parquet Export ──────────────────────────────────────────────────────────

@@ -99,6 +99,15 @@ export class DuckDbEngine implements vscode.Disposable, IQueryEngine {
   }
 
   /**
+   * Number of statements written in `sql` (";" in strings, quoted names and
+   * comments, or at the end, doesn't count).
+   */
+  async countStatements(sql: string): Promise<number> {
+    const result = await this.send<QueryResponse>(this.pending, id => ({ type: 'countStatements', id, sql }));
+    return Number(result.rows[0][0]);
+  }
+
+  /**
    * Whether `name` (e.g. "json") is served from the bundled extensions, i.e.
    * using it can never trigger a download (which hangs when offline).
    */

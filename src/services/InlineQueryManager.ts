@@ -13,6 +13,7 @@ import { TableManager, TableMeta, uniqueTempName } from './TableManager';
 import { SqlBuilder } from './SqlBuilder';
 import { isInternalColumn, ORIG_RID_COLUMN } from '../shared/internalColumns';
 import { ColumnRefresh, planEditableQuery, verifyEditablePlan } from './QueryEditability';
+import { multipleStatementsError } from '../shared/singleStatement';
 
 export interface InlineQueryResult {
   tempTableName: string;
@@ -95,6 +96,15 @@ export class InlineQueryManager {
     const tempQ = SqlBuilder.quote(tempName);
     const original = sql.trim();
     let map: (number | null)[] | null = null;
+
+    // Several statements would all run (e.g. "SELECT 1; DROP TABLE t"): refuse
+    try {
+      const refused = await multipleStatementsError(this.engine, original);
+      if (refused) { return { tempTableName: '', error: refused }; }
+    } catch (err: unknown) {
+      if (isCancel(err)) { return { tempTableName: '', cancelled: true }; }
+      return { tempTableName: '', error: err instanceof Error ? err.message : 'Query failed' };
+    }
 
     // Layers 1/1b: analyze and run the rewritten query (row id appended)
     const plan = editBase ? await this.layers.plan(this.engine, original, editBase) : null;

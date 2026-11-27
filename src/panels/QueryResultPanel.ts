@@ -5,6 +5,7 @@
  */
 
 import * as vscode from 'vscode';
+import { multipleStatementsError } from '../shared/singleStatement';
 import { DuckDbEngine } from '../services/DuckDbEngine';
 import { TableManager } from '../services/TableManager';
 import { TableExporter } from '../services/TableExporter';
@@ -49,6 +50,9 @@ export class QueryResultPanel extends BasePanel {
     // Execute query into a temp table
     try {
       const finalSql = sql.trim();
+      // Several statements would all run (e.g. "SELECT 1; DROP TABLE t"): refuse
+      const refused = await multipleStatementsError(engine, finalSql);
+      if (refused) { throw new Error(refused); }
 
       await engine.query(`CREATE TABLE "${tableName}" AS ${finalSql}`);
     } catch (err: unknown) {
