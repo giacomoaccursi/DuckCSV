@@ -5,14 +5,22 @@
  * JavaScript writer is kept for the one case where they differ.
  */
 
+import { createReadStream, createWriteStream } from 'fs';
+import { rm, writeFile } from 'fs/promises';
+import { pipeline } from 'stream/promises';
 import { DuckDbEngine } from './DuckDbEngine';
-import { TableManager, TableMeta, uniqueTempName } from './TableManager';
+import { CsvLayout, TableManager, TableMeta, uniqueTempName } from './TableManager';
 import { replaceFileAtomic, writeFileAtomic, WriteChunk } from '../shared/atomicWrite';
 import { quoteCsvField } from '../shared/csvUtils';
 import { SqlBuilder } from './SqlBuilder';
 
 /** Rows per batch of the JavaScript writer (fallback, see copyWritesSameBytes). */
 const JS_WRITER_BATCH_SIZE = 50_000;
+
+/** Files not loaded from a CSV (query results, Parquet) are written the usual way. */
+const DEFAULT_LAYOUT: CsvLayout = { newline: '\n', bom: false, header: true };
+
+const BOM = '\ufeff';
 
 export class TableExporter {
   constructor(
@@ -24,14 +32,25 @@ export class TableExporter {
     const meta = this.tableManager.getTableMeta(tableName);
     if (!meta) { throw new Error(`Table "${tableName}" not found`); }
     const delimiter = options.delimiter ?? meta.delimiterChar;
+    // Written back like the file was: line endings, BOM, header line
+    const layout = meta.layout ?? DEFAULT_LAYOUT;
 
     // Atomic: a temporary file next to the target replaces it in one rename;
     // on any error the original stays untouched (see shared/atomicWrite.ts).
-    if (await this.copyWritesSameBytes(meta)) {
-      await replaceFileAtomic(outputPath, tmp => this.writeWithCopy(meta, tmp, delimiter));
+    if (layout.empty && meta.rowCount === 0 && meta.headers.length === 1) {
+      // An empty file: DuckDB's "column0" isn't part of it
+      await writeFileAtomic(outputPath, async () => { /* nothing to write */ });
+    } else if (await this.copyWritesSameBytes(meta)) {
+      await replaceFileAtomic(outputPath, tmp => this.writeWithCopy(meta, tmp, delimiter, layout));
     } else {
-      await writeFileAtomic(outputPath, write => this.writeWithJs(meta, write, delimiter));
+      await writeFileAtomic(outputPath, write => this.writeWithJs(meta, write, delimiter, layout));
     }
+  }
+
+  /** The header line we write ourselves (names as in the file), or '' when COPY writes it. */
+  private ownHeaderLine(delimiter: string, layout: CsvLayout): string {
+    if (!layout.header || !layout.headerNames) { return ''; }
+    return layout.headerNames.map(h => quoteCsvField(h, delimiter)).join(delimiter) + layout.newline;
   }
 
   /**
@@ -48,8 +67,12 @@ export class TableExporter {
     return Number(r.rows[0][0]) === 0;
   }
 
-  /** Fast path: DuckDB writes the file (values formatted like CAST AS VARCHAR). */
-  private async writeWithCopy(meta: TableMeta, tmp: string, delimiter: string): Promise<void> {
+  /**
+   * Fast path: DuckDB writes the file (values formatted like CAST AS VARCHAR).
+   * A BOM or a header line of our own goes first: then COPY writes the rows
+   * to a second temporary file, appended after them.
+   */
+  private async writeWithCopy(meta: TableMeta, tmp: string, delimiter: string, layout: CsvLayout): Promise<void> {
     const q = SqlBuilder.quote;
     const literal = (v: string) => `'${v.replace(/'/g, "''")}'`;
     // COPY writes an empty string as "" (to tell it from NULL): NULLIF keeps it an empty field
@@ -57,15 +80,34 @@ export class TableExporter {
       .map((h, i) => (meta.columnTypes[i] === 'VARCHAR' ? `NULLIF(${q(h)}, '') AS ${q(h)}` : q(h)))
       .join(', ');
     const order = meta.rowPosColumn ? ` ORDER BY ${q(meta.rowPosColumn)}` : '';
-    await this.engine.query(
-      `COPY (SELECT ${columns} FROM ${q(meta.name)}${order}) TO ${literal(tmp.replace(/\\/g, '/'))} ` +
-      `(FORMAT CSV, HEADER, DELIMITER ${literal(delimiter)}, QUOTE '"', ESCAPE '"')`
+    const headerLine = this.ownHeaderLine(delimiter, layout);
+    const prefix = (layout.bom ? BOM : '') + headerLine;
+    const copyHeader = layout.header && !headerLine;
+    const newline = { '\n': '\\n', '\r\n': '\\r\\n', '\r': '\\r' }[layout.newline];
+    const copyTo = async (path: string) => this.engine.query(
+      `COPY (SELECT ${columns} FROM ${q(meta.name)}${order}) TO ${literal(path.replace(/\\/g, '/'))} ` +
+      `(FORMAT CSV, HEADER ${copyHeader}, DELIMITER ${literal(delimiter)}, QUOTE '"', ESCAPE '"', NEW_LINE ${literal(newline)})`
     );
+    if (!prefix) { await copyTo(tmp); return; }
+
+    const rows = `${tmp}-rows.part`;
+    try {
+      await copyTo(rows);
+      await writeFile(tmp, prefix, { flag: 'wx' });
+      await pipeline(createReadStream(rows), createWriteStream(tmp, { flags: 'a' }));
+    } finally {
+      await rm(rows, { force: true }).catch(() => { /* best effort */ });
+      // DuckDB writes through its own "tmp_" sibling first
+      await rm(rows.replace(/([^/\\]+)$/, 'tmp_$1'), { force: true }).catch(() => { /* best effort */ });
+    }
   }
 
   /** Reference writer: rows read as text in batches and quoted in JavaScript. */
-  private async writeWithJs(meta: TableMeta, write: WriteChunk, delimiter: string): Promise<void> {
-    await write(meta.headers.map(h => quoteCsvField(h, delimiter)).join(delimiter) + '\n');
+  private async writeWithJs(meta: TableMeta, write: WriteChunk, delimiter: string, layout: CsvLayout): Promise<void> {
+    const nl = layout.newline;
+    const header = !layout.header ? '' : this.ownHeaderLine(delimiter, layout)
+      || meta.headers.map(h => quoteCsvField(h, delimiter)).join(delimiter) + nl;
+    await write((layout.bom ? BOM : '') + header);
     const columns = SqlBuilder.selectAsText(meta.headers);
     // Batches must be read in the displayed (position) order
     const { source, cleanup } = await this.orderedSource(meta);
@@ -73,7 +115,7 @@ export class TableExporter {
       for (let offset = 0; ; offset += JS_WRITER_BATCH_SIZE) {
         const result = await this.engine.query(`SELECT ${columns} FROM ${source} LIMIT ${JS_WRITER_BATCH_SIZE} OFFSET ${offset}`);
         if (result.rows.length === 0) { break; }
-        await write(result.rows.map(row => row.map(cell => quoteCsvField(cell, delimiter)).join(delimiter)).join('\n') + '\n');
+        await write(result.rows.map(row => row.map(cell => quoteCsvField(cell, delimiter)).join(delimiter)).join(nl) + nl);
         if (result.rows.length < JS_WRITER_BATCH_SIZE) { break; }
       }
     } finally {

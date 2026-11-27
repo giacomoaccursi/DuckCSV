@@ -57,6 +57,28 @@ export interface TableMeta {
   quoteSuspectCells?: number;
   /** Line of the first quoting problem, when it could be located. */
   quoteIssueLine?: number;
+  /** CSV only: how the file is laid out, kept when saving. */
+  layout?: CsvLayout;
+}
+
+/**
+ * How a CSV file is laid out, so that saving writes it back the same way
+ * (see TableExporter): only the edited values change.
+ */
+export interface CsvLayout {
+  /** Line ending between records (a line break inside a quoted value is kept as it is). */
+  newline: '\n' | '\r\n' | '\r';
+  /** The file starts with a UTF-8 byte order mark (Excel needs it to read accents). */
+  bom: boolean;
+  /** The first line holds the column names. */
+  header: boolean;
+  /**
+   * Column names exactly as in the file, when they differ from the table's
+   * (DuckDB makes them unique and non-empty: "a,a," is read as a, a_1, column2).
+   */
+  headerNames?: string[];
+  /** The file was empty (DuckDB still makes one column, "column0"). */
+  empty?: boolean;
 }
 
 /** A row captured for undo: its id, position and cell values (null = SQL NULL). */
@@ -268,6 +290,8 @@ export class TableManager {
       }
     }
 
+    const layout = isParquet ? undefined : await this.readLayout(uri.fsPath, safeFilePath, headers, dialect);
+
     const meta: TableMeta = {
       name: tableName, filePath: uri.fsPath,
       delimiter: delimiterName, delimiterChar,
@@ -281,6 +305,7 @@ export class TableManager {
       rejectedSamples: rejected.samples,
       quoteSuspectCells,
       quoteIssueLine,
+      layout,
     };
     this.ownTable(meta);
     return meta;
@@ -299,15 +324,68 @@ export class TableManager {
   }
 
   /** Delimiter and quote character DuckDB detects for the file ('' = no quoting). */
-  private async sniffDialect(safeFilePath: string): Promise<{ delimiter: string; quote: string } | undefined> {
+  private async sniffDialect(safeFilePath: string): Promise<
+    { delimiter: string; quote: string; newline?: CsvLayout['newline']; header?: boolean } | undefined
+  > {
     try {
-      const r = await this.engine.query(`SELECT Delimiter, Quote FROM sniff_csv('${safeFilePath}', ignore_errors=true)`);
-      const [delimiter, quote] = r.rows[0] ?? [];
+      const r = await this.engine.query(
+        `SELECT Delimiter, Quote, NewLineDelimiter, CAST(HasHeader AS VARCHAR) FROM sniff_csv('${safeFilePath}', ignore_errors=true)`
+      );
+      const [delimiter, quote, newline, header] = r.rows[0] ?? [];
       if (!delimiter || delimiter.length !== 1) { return undefined; }
-      return { delimiter, quote: quote && quote !== '(empty)' ? quote : '' };
+      // NewLineDelimiter is written with backslashes: "\r\n"
+      const newlines: Record<string, CsvLayout['newline']> = { '\\n': '\n', '\\r\\n': '\r\n', '\\r': '\r' };
+      return {
+        delimiter,
+        quote: quote && quote !== '(empty)' ? quote : '',
+        newline: newlines[newline],
+        header: header === undefined || header === null || header === '' ? undefined : header === 'true',
+      };
     } catch {
       return undefined;
     }
+  }
+
+  /**
+   * How the file is laid out (line endings, BOM, header line), to save it the
+   * same way. Best effort: anything unknown falls back to the usual layout.
+   */
+  private async readLayout(
+    filePath: string, safeFilePath: string, headers: string[],
+    dialect: { delimiter: string; quote: string; newline?: CsvLayout['newline']; header?: boolean } | undefined
+  ): Promise<CsvLayout> {
+    let start = Buffer.alloc(0);
+    let size = 0;
+    try {
+      const fh = await open(filePath, 'r');
+      try {
+        size = (await fh.stat()).size;
+        const buf = Buffer.alloc(Math.min(size, 65536));
+        const { bytesRead } = await fh.read(buf, 0, buf.length, 0);
+        start = buf.subarray(0, bytesRead);
+      } finally { await fh.close(); }
+    } catch { /* unreadable here: DuckDB read it, keep the defaults */ }
+
+    const bom = start.length >= 3 && start[0] === 0xef && start[1] === 0xbb && start[2] === 0xbf;
+    const text = start.toString('utf8');
+    const lf = text.indexOf('\n');
+    const newline: CsvLayout['newline'] = dialect?.newline
+      ?? (lf > 0 && text[lf - 1] === '\r' ? '\r\n' : lf < 0 && text.includes('\r') ? '\r' : '\n');
+    const layout: CsvLayout = { newline, bom, header: dialect?.header ?? true, empty: size === 0 || undefined };
+    if (!layout.header || layout.empty || !dialect) { return layout; }
+
+    // The first record as written (quotes resolved): DuckDB renames duplicate and empty names
+    const str = (v: string) => `'${v.replace(/'/g, "''")}'`;
+    try {
+      const quoting = dialect.quote ? `quote=${str(dialect.quote)}, escape=${str(dialect.quote)}` : `quote=''`;
+      const r = await this.engine.query(
+        `SELECT * FROM read_csv('${safeFilePath}', header=false, all_varchar=true, delim=${str(dialect.delimiter)}, ${quoting}, ` +
+        `null_padding=true, ignore_errors=true) LIMIT 1`
+      );
+      const names = (r.rows[0] ?? []).map((v, i) => (i === 0 ? (v ?? '').replace(/^\ufeff/, '') : v ?? ''));
+      if (names.length === headers.length && names.some((n, i) => n !== headers[i])) { layout.headerNames = names; }
+    } catch { /* keep the table's names */ }
+    return layout;
   }
 
   private async countQuoteStartingCells(tableName: string, headers: string[], types: string[]): Promise<number> {

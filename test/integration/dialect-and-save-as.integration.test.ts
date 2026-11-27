@@ -12,7 +12,7 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { join } from 'path';
-import { mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import * as vscode from 'vscode';
 import { createRealEngine, flush } from '../helpers/realEngine';
@@ -208,6 +208,98 @@ describe('Save As and CSV dialect', () => {
   });
 
   // ─── CSV dialect ─────────────────────────────────────────────────────────
+
+  describe('Save writes the file as it was laid out', () => {
+    /** Open, write a cell back with the value it has (a real edit + Save), return the saved bytes. */
+    async function saveUnchanged(name: string, content: string | Buffer): Promise<Buffer> {
+      const path = join(tmp, name);
+      writeFileSync(path, content);
+      const p = await open(path);
+      expect(p.last('error')).toBeUndefined();
+      const page = (await p.fetchPage(0, 50))!;
+      if (page.rowids.length > 0) { await edit(p, 0, 0, page.rows[0][0]); } else { p.title = '● x'; }
+      await p.send({ type: 'save' });
+      expect(p.last('error')).toBeUndefined();
+      return readFileSync(path);
+    }
+    const same = async (name: string, content: string | Buffer) =>
+      expect((await saveUnchanged(name, content)).toString('binary')).toBe(Buffer.from(content as any).toString('binary'));
+
+    it('Windows line endings (CRLF) are kept', async () => {
+      await same('crlf.csv', 'id,name\r\n1,Ann\r\n2,"Bob, jr"\r\n');
+    });
+
+    it('CRLF is kept also when the JavaScript writer is used (a value starts with #)', async () => {
+      await same('crlf-hash.csv', 'id,name\r\n1,#Ann\r\n2,Bob\r\n');
+    });
+
+    it('a line break inside a quoted value stays as it was', async () => {
+      await same('crlf-inside.csv', 'id,note\r\n1,"two\nlines"\r\n2,x\r\n');
+    });
+
+    it('the UTF-8 BOM is kept (Excel uses it to read accents)', async () => {
+      await same('bom.csv', '﻿id,città\n1,Roma\n');
+      await same('bom-hash.csv', '﻿id,città\n1,#Roma\n');
+    });
+
+    it('an Excel-style file (BOM, CRLF, semicolons) is written back byte for byte', async () => {
+      await same('excel.csv', '﻿id;città;importo\r\n1;Roma;10,5\r\n2;"Milano; centro";3\r\n');
+    });
+
+    it('duplicate and empty column names are written as in the file', async () => {
+      const path = join(tmp, 'names.csv');
+      writeFileSync(path, 'a,a,,b\n1,2,3,4\n');
+      const p = await open(path);
+      expect(p.last('dataPage').data.headers).toEqual(['a', 'a_1', 'column2', 'b']); // unique names for SQL
+      await edit(p, 0, 3, '40');
+      await p.send({ type: 'save' });
+      expect(readFileSync(path, 'utf8')).toBe('a,a,,b\n1,2,3,40\n');
+    });
+
+    it('column names that need quotes are quoted like in a CSV', async () => {
+      await same('quoted-names.csv', 'x,"x,y",x\n1,2,3\n');
+    });
+
+    it('a file without a header row does not get one', async () => {
+      const path = join(tmp, 'noheader.csv');
+      writeFileSync(path, '1,2\n3,4\n');
+      const p = await open(path);
+      await edit(p, 0, 1, '20');
+      await p.send({ type: 'save' });
+      expect(readFileSync(path, 'utf8')).toBe('1,20\n3,4\n');
+    });
+
+    it('an empty file stays empty', async () => {
+      expect((await saveUnchanged('empty.csv', '')).length).toBe(0);
+    });
+
+    it('a failing save of a BOM file leaves it intact and no temporary files', async () => {
+      const content = '\ufeffid,name\r\n1,Ann\r\n';
+      const path = join(tmp, 'bom-fail.csv');
+      writeFileSync(path, content);
+      const p = await open(path);
+      await edit(p, 0, 1, 'Zoe');
+      const query = engine.query.bind(engine);
+      vi.spyOn(engine, 'query').mockImplementation(async (sql: string) => {
+        if (/^COPY \(/.test(sql)) { await query(sql); throw new Error('disk full'); } // after writing the rows
+        return query(sql);
+      });
+      await p.send({ type: 'save' });
+      expect(readFileSync(path, 'utf8')).toBe(content);
+      expect(readdirSync(tmp).filter(f => f !== 'bom-fail.csv')).toEqual([]);
+      expect(p.title.startsWith('●')).toBe(true);
+    });
+
+    it('Save As keeps the layout too', async () => {
+      const path = join(tmp, 'win.csv');
+      writeFileSync(path, '﻿a,a\r\n1,2\r\n');
+      const p = await open(path);
+      const target = join(tmp, 'copy.tsv');
+      chooseSaveAs(target);
+      await p.send({ type: 'saveAs' });
+      expect(readFileSync(target, 'utf8')).toBe('﻿a\ta\r\n1\t2\r\n');
+    });
+  });
 
   describe('CSV dialect', () => {
     it('quoted fields (delimiter, quotes, newline inside) round-trip unchanged', async () => {
