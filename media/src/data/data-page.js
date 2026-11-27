@@ -131,9 +131,12 @@ export function applyDataPage(data, { setOriginalHeaders = false, trackDirty = t
   const qInput = document.getElementById('queryInput');
   const restoreQueryFocus = data.isQueryResult && qInput;
 
+  // Show the table before drawing: the virtual scroller measures it (hidden by
+  // the loading overlay it reads as 0 high and scrolled to the top, so the
+  // rows were drawn for the wrong place and the grid looked empty)
+  showTable();
   emit('data:pageApplied');
   updateStats();
-  showTable();
 
   if (restoreQueryFocus) { qInput.focus(); }
 }
