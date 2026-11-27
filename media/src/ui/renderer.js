@@ -9,6 +9,7 @@ import { escapeHtml, escapeRegex } from '../core/utils.js';
 import { createVirtualScroller } from './virtual-scroll.js';
 import { isInSelection } from './selection.js';
 import { getDataWindow } from '../data/data-page.js';
+import { formatCompact, isNestedType, parseNested, shortType } from './nested-format.js';
 
 let scroller = null;
 
@@ -101,7 +102,9 @@ function createHeaderRow() {
     if (state.columnTypes[i]) {
       const typeSpan = document.createElement('span');
       typeSpan.className = 'header-type';
-      typeSpan.textContent = state.columnTypes[i];
+      // Nested types are long (STRUCT(name VARCHAR, address STRUCT(…))): the short form, all of it on hover
+      typeSpan.textContent = shortType(state.columnTypes[i]);
+      if (typeSpan.textContent !== state.columnTypes[i]) { typeSpan.title = state.columnTypes[i]; }
       content.appendChild(typeSpan);
     }
 
@@ -248,13 +251,8 @@ function createRow(index) {
     const colColor = getColumnColor(colIndex);
     if (colColor) { td.style.backgroundColor = colColor; }
 
-    if (searchLower && text.toLowerCase().includes(searchLower)) {
-      td.innerHTML = highlightMatch(text, state.searchTerm);
-    } else {
-      td.textContent = text;
-    }
-
-    applyEditability(td, colIndex);
+    const nested = fillCell(td, dw, index, colIndex, text, searchLower);
+    applyEditability(td, colIndex, nested);
     td.dataset.columnIndex = colIndex;
     td.dataset.rowid = rowid;
     td.dataset.fullText = text;
@@ -324,24 +322,36 @@ function recycleRow(tr, index) {
     const colColor = getColumnColor(colIndex);
     td.style.backgroundColor = colColor || '';
 
-    if (searchLower && text.toLowerCase().includes(searchLower)) {
-      td.innerHTML = highlightMatch(text, state.searchTerm);
-    } else {
-      td.textContent = text;
-    }
-
-    applyEditability(td, colIndex);
+    const nested = fillCell(td, dw, index, colIndex, text, searchLower);
+    applyEditability(td, colIndex, nested);
     td.dataset.columnIndex = colIndex;
     td.dataset.rowid = rowid;
     td.dataset.fullText = text;
   }
 }
 
+/**
+ * Put the cell's content: its text, or for a nested value (list, struct,
+ * map) a compact form of its JSON. Returns whether the cell is nested.
+ */
+function fillCell(td, dw, index, colIndex, text, searchLower) {
+  const parsed = isNestedType(state.columnTypes[colIndex]) && dw?.getNested ? parseNested(dw.getNested(index, colIndex)) : undefined;
+  const shown = parsed ? formatCompact(parsed.value) : text;
+  td.classList.toggle('nested-cell', !!parsed);
+  if (parsed) { td.dataset.preview = shown; } else { delete td.dataset.preview; }
+  if (searchLower && shown.toLowerCase().includes(searchLower)) {
+    td.innerHTML = highlightMatch(shown, state.searchTerm);
+  } else {
+    td.textContent = shown;
+  }
+  return !!parsed;
+}
+
 /** Mark cells of non-editable columns (inline query results) and explain why. */
-function applyEditability(td, colIndex) {
+function applyEditability(td, colIndex, nested = false) {
   const editable = isColumnEditable(colIndex);
   td.classList.toggle('readonly-cell', !editable);
-  td.title = editable ? 'Double-click to edit' : READONLY_CELL_TITLE;
+  td.title = nested ? 'Double-click to see the whole value' : editable ? 'Double-click to edit' : READONLY_CELL_TITLE;
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────

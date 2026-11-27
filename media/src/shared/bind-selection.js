@@ -29,7 +29,7 @@ export function bindSelectionAndTooltip(
     if (isEditing()) { return; }
     const cell = e.target.closest('td, th');
     if (cell && cell.scrollWidth > cell.clientWidth && !cell.classList.contains('editing')) {
-      showTooltip(cell.dataset.fullText || cell.textContent, e.pageX, e.pageY);
+      showTooltip(cell.dataset.preview || cell.dataset.fullText || cell.textContent, e.pageX, e.pageY);
     }
   });
 

@@ -29,6 +29,7 @@ import { bindAutoPairs } from './query/auto-pairs.js';
 import { bindShortcutsButton } from './ui/shortcuts-overlay.js';
 import { on } from './core/event-bus.js';
 import { initSelectionStats, updateSelectionStats, onSelectionStatsResult } from './ui/selection-stats.js';
+import { inspectCell, isNestedCell } from './ui/nested-cells.js';
 
 // ─── Message Handler ─────────────────────────────────────────────────────────
 
@@ -100,6 +101,8 @@ function bindEvents() {
     const row = sel.endRow;
     const col = sel.endCol;
     const td = document.querySelector(`tr[data-row-index="${row}"] td[data-column-index="${col}"]`);
+    // A list / struct / map opens in the inspector
+    if (isNestedCell(td) && inspectCell(td, { canEdit: true })) { return; }
     // Read-only columns of a query result: keep the selection, don't edit
     if (td && isColumnEditable(col)) { clearSelection(); startCellEdit(td); }
   }});
@@ -177,6 +180,7 @@ function bindEvents() {
   document.addEventListener('dblclick', (e) => {
     if (document.body.dataset.readonly) { return; }
     const td = e.target.closest('td.editable-cell');
+    if (isNestedCell(td) && inspectCell(td, { canEdit: true })) { return; }
     if (td && isColumnEditable(parseInt(td.dataset.columnIndex, 10))) { clearSelection(); startCellEdit(td); }
   });
 

@@ -9,7 +9,7 @@ import { realpath } from 'fs/promises';
 import { rejectedRowsSavePrompt } from '../shared/rejectedRows';
 import { showReadIssues } from './readIssues';
 import { TableExporter } from '../services/TableExporter';
-import { TableManager, TableMeta } from '../services/TableManager';
+import { TableManager, TableMeta, isNestedType } from '../services/TableManager';
 import { InlineEditError } from '../services/InlineQueryManager';
 import { EngineRestartReason } from '../services/IQueryEngine';
 import { Services } from '../services/Services';
@@ -349,7 +349,11 @@ export class CsvPreviewPanel extends BasePanel {
 
       this.markDirty();
       const updatedMeta = this.tableManager.getTableMeta(this.tableName);
-      this.postMessage({ type: 'cellEditConfirm', data: { rowid, columnIndex, value, columnTypes: updatedMeta?.columnTypes } });
+      // A nested value may have been typed as JSON: send it back as stored, with its JSON for display
+      const nested = isNestedType(updatedMeta?.columnTypes[columnIndex]);
+      const stored = nested ? await this.tableManager.getCellText(this.tableName, rowid, columnIndex) : value;
+      const json = nested ? await this.tableManager.getCellJson(this.tableName, rowid, columnIndex) : undefined;
+      this.postMessage({ type: 'cellEditConfirm', data: { rowid, columnIndex, value: stored, columnTypes: updatedMeta?.columnTypes, nested: json } });
     } catch (error: unknown) {
       this.rejectEdit(rowid, columnIndex, previousValue, error);
     }
@@ -375,6 +379,7 @@ export class CsvPreviewPanel extends BasePanel {
       cmd.setPreviousValue(current ?? '');
       await this.commandHistory.execute(cmd);
       this.reportStaleColumns(await this.inlineQuery.syncRowsFromBase([rowid]));
+      if (await this.rerunIfResultRowsMoved()) { return; }
 
       this.markDirty();
       const inlineMeta = this.tableManager.getTableMeta(this.inlineQuery.getActiveTable() ?? '');
@@ -519,7 +524,7 @@ export class CsvPreviewPanel extends BasePanel {
     const rowsChanged = cmd instanceof InsertRowCommand || cmd instanceof DeleteRowsCommand;
     if (!rowsChanged) {
       this.reportStaleColumns(await this.inlineQuery.syncRowsFromBase(cmd.rowids));
-      return;
+      if (!this.inlineQuery.lastSyncMovedRows) { return; }
     }
     const sql = this.inlineQuery.getQuery()!;
     const result = await this.inlineQuery.executeInline(sql, this.getInlineEditBase());
@@ -528,6 +533,25 @@ export class CsvPreviewPanel extends BasePanel {
       await this.inlineQuery.clear();
       this.postMessage({ type: 'queryError', message: result.error });
     }
+  }
+
+  /**
+   * After an edit of a list / map column of a query result: DuckDB moved the
+   * edited rows in the result table, so the query runs again (same rows,
+   * in the query's order) and the grid is refreshed. Returns whether it did.
+   */
+  private async rerunIfResultRowsMoved(): Promise<boolean> {
+    if (!this.inlineQuery.lastSyncMovedRows) { return false; }
+    const sql = this.inlineQuery.getQuery();
+    if (!sql) { return false; }
+    const result = await this.inlineQuery.executeInline(sql, this.getInlineEditBase());
+    if (result.error) {
+      await this.inlineQuery.clear();
+      this.postMessage({ type: 'queryError', message: result.error });
+    }
+    this.markDirty();
+    await this.sendCurrentPage();
+    return true;
   }
 
   private async reloadIfChangedNow(): Promise<void> {

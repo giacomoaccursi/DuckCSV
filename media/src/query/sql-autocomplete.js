@@ -7,6 +7,8 @@
  * (first_name for "name"), then names containing it.
  */
 
+import { structFields } from './nested-queries.js';
+
 // ─── SQL Knowledge ───────────────────────────────────────────────────────────
 
 const KEYWORDS_TOP = ['SELECT', 'FROM', 'WITH', 'PIVOT', 'UNPIVOT', 'DESCRIBE', 'SUMMARIZE'];
@@ -216,6 +218,23 @@ function getDotCompletions(word, lower, schema) {
   const parts = word.split('.');
   const prefix = parts[0].toLowerCase();
 
+  // A struct column (or a struct field of one): its fields
+  const fields = structPathFields(parts.slice(0, -1), schema);
+  if (fields) {
+    const typed = parts[parts.length - 1].toLowerCase();
+    const base = parts.slice(0, -1).join('.');
+    const scored = fields
+      .map(f => ({ f, score: typed ? matchScore(f.name, typed) : 0 }))
+      .filter(x => x.score >= 0)
+      .sort((a, b) => a.score - b.score);
+    const items = scored.map(({ f }) => `${base}.${needsQuotes(f.name) ? `"${f.name.replace(/"/g, '""')}"` : f.name}`)
+      .filter(item => item.toLowerCase() !== lower)
+      .slice(0, MAX_ITEMS);
+    const kinds = {};
+    items.forEach(item => { kinds[item] = 'field'; });
+    return { word, items, kinds };
+  }
+
   // Find matching table
   const matchedTable = schema.tables.find(t => t.toLowerCase() === prefix)
     || schema.tables.find(t => t.toLowerCase().startsWith(prefix));
@@ -236,6 +255,24 @@ function getDotCompletions(word, lower, schema) {
   const kinds = {};
   items.forEach(item => { kinds[item] = 'column'; });
   return { word, items, kinds };
+}
+
+/**
+ * Fields of the struct reached by `path` (["customer"], ["customer", "address"]),
+ * or null when it isn't a struct column of the schema.
+ */
+function structPathFields(path, schema) {
+  if (path.length === 0 || !schema.columnTypes) { return null; }
+  const unquote = (p) => p.replace(/^"|"$/g, '').toLowerCase();
+  const column = Object.keys(schema.columnTypes).find(c => c.toLowerCase() === unquote(path[0]));
+  if (!column) { return null; }
+  let fields = structFields(schema.columnTypes[column]);
+  for (const part of path.slice(1)) {
+    const field = fields.find(f => f.name.toLowerCase() === unquote(part));
+    if (!field) { return null; }
+    fields = structFields(field.type);
+  }
+  return fields.length > 0 ? fields : null;
 }
 
 function getQualifiedColumns(schema) {
@@ -308,5 +345,5 @@ export function buildSchema(state) {
   // spaces, symbols, a leading digit or a reserved word (order, group…) need quotes
   const quotedColumns = allColumns.map(c => (needsQuotes(c) ? `"${c.replace(/"/g, '""')}"` : c));
 
-  return { tables, tableColumns, allColumns: [...new Set(quotedColumns)] };
+  return { tables, tableColumns, allColumns: [...new Set(quotedColumns)], columnTypes: state.originalColumnTypes || {} };
 }

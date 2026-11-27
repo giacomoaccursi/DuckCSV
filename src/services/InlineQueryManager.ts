@@ -9,7 +9,7 @@
  */
 
 import { IQueryEngine } from './IQueryEngine';
-import { TableManager, TableMeta, uniqueTempName } from './TableManager';
+import { TableManager, TableMeta, uniqueTempName, movesRowsOnUpdate } from './TableManager';
 import { SqlBuilder } from './SqlBuilder';
 import { isInternalColumn, ORIG_RID_COLUMN } from '../shared/internalColumns';
 import { ColumnRefresh, planEditableQuery, verifyEditablePlan } from './QueryEditability';
@@ -42,6 +42,11 @@ const DEFAULT_LAYERS: EditabilityLayers = { plan: planEditableQuery, verify: ver
 
 export class InlineQueryManager {
   private inlineTable: string | null = null;
+  /**
+   * The last syncRowsFromBase updated a list or map column of the result:
+   * its rows may have moved (run the query again to show them in order).
+   */
+  lastSyncMovedRows = false;
   /** The query shown (as written by the user), to run it again. */
   private query: string | null = null;
   /** Per result column: index of the base column it edits, or null (read-only). */
@@ -222,6 +227,7 @@ export class InlineQueryManager {
    * (each reported once per result).
    */
   async syncRowsFromBase(rowids: number[]): Promise<string[]> {
+    this.lastSyncMovedRows = false;
     if (!this.inlineTable || !this.editMap || !this.editBase || rowids.length === 0) { return []; }
     const inlineMeta = this.tableManager.getTableMeta(this.inlineTable);
     const baseMeta = this.tableManager.getTableMeta(this.editBase);
@@ -249,6 +255,8 @@ export class InlineQueryManager {
         stale.push(inlineMeta.headers[i]);
         continue;
       }
+      // A list / map value moves its row in the result table (see movesRowsOnUpdate)
+      if (movesRowsOnUpdate(inlineMeta.columnTypes[i])) { this.lastSyncMovedRows = true; }
       if (!(await this.runUpdate(update, temp, resultCol, inlineMeta, i))) {
         // e.g. the expression no longer applies (text typed into a number)
         this.refresh[i] = { kind: 'stale' };

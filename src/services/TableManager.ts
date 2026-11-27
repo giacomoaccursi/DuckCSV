@@ -22,7 +22,7 @@
 
 import { IQueryEngine } from './IQueryEngine';
 import { SqlBuilder } from './SqlBuilder';
-import { SortState, ColumnFilters, ColumnProfile, SelectionStatsPayload } from '../types';
+import { SortState, ColumnFilters, ColumnProfile, SelectionStatsPayload, NestedValues } from '../types';
 import * as vscode from 'vscode';
 import { basename, extname } from 'path';
 import { open } from 'fs/promises';
@@ -102,6 +102,22 @@ export interface DataPage {
   rows: string[][];
   rowids: number[];
   filteredCount: number;
+  /** JSON of the nested columns' values (lists, structs, maps), for display. */
+  nested?: NestedValues;
+}
+
+/**
+ * DuckDB updates a value holding a list (or a map, which is a list) by
+ * deleting and re-inserting the row: it gets a new rowid and moves to the
+ * end of the table. Struct of plain values and every other type update in place.
+ */
+export function movesRowsOnUpdate(type: string | undefined): boolean {
+  return !!type && /\[|MAP\(/.test(type);
+}
+
+/** Lists, arrays, structs, maps and unions: shown from their JSON. */
+export function isNestedType(type: string | undefined): boolean {
+  return !!type && (/\[\d*\]$/.test(type) || /^(STRUCT|MAP|UNION)\(/.test(type));
 }
 
 /**
@@ -515,6 +531,7 @@ export class TableManager {
     this.viewTotalRows = 0;
     this.viewGaps = [];
     this.viewBuildPromise = null;
+    this.jsonUsableResult = undefined; // a new worker: check the extensions again
   }
 
   async dropTable(name: string): Promise<void> {
@@ -635,25 +652,23 @@ export class TableManager {
     const headers = meta ? meta.headers : await this.getHeaders(tableName);
     const whereStr = SqlBuilder.buildWhere(params.filters, params.searchTerm, headers, await this.whereTypes(tableName, params.filters, params.searchTerm, headers));
     const orderClause = SqlBuilder.buildOrderBy(params.sort, headers);
+    const types = meta ? meta.columnTypes : await this.getColumnTypes(tableName);
+    const nested = headers.map((_, i) => i).filter(i => isNestedType(types[i]));
+    const nestedColumns = nested.length > 0 && await this.jsonUsable() ? nested : [];
     // Fast path: no sort/filter/search and rows physically in position order
     // → read directly from table (skip view creation)
     if (!whereStr && !orderClause && meta?.inOrder !== false) {
       // Cell values are always read as DuckDB-formatted text (see SqlBuilder.selectAsText)
-      const columns = SqlBuilder.selectAsText(headers);
       const ridSource = this.ridExpr(meta);
-      const result = await this.engine.query(
-        `SELECT ${ridSource} as __rid, ${columns} FROM ${this.q(tableName)} LIMIT ${params.limit} OFFSET ${params.offset}`
+      const result = await this.queryPage(nestedColumns, json =>
+        `SELECT ${ridSource} as __rid, ${SqlBuilder.selectAsText(headers)}${json(headers, '')} FROM ${this.q(tableName)} LIMIT ${params.limit} OFFSET ${params.offset}`
       );
       const totalRows = meta ? meta.rowCount : await this.getRowCount(tableName);
 
       if (result.rows.length === 0) {
         return { rows: [], rowids: [], filteredCount: totalRows };
       }
-      return {
-        rows: result.rows.map(row => row.slice(1)),
-        rowids: result.rows.map(row => parseInt(row[0], 10)),
-        filteredCount: totalRows,
-      };
+      return { ...this.splitPage(result.rows, headers.length, result.nestedColumns), filteredCount: totalRows };
     }
 
     let view = await this.ensureView(tableName, whereStr, orderClause, stillWanted);
@@ -663,17 +678,62 @@ export class TableManager {
     }
     if (!view) { return { rows: [], rowids: [], filteredCount: 0 }; } // superseded
 
-    const result = await this.engine.query(
-      `SELECT v.__rid, ${SqlBuilder.selectAsText(headers, 't')} ` +
-      `FROM ${this.viewRange(view.viewName, params.offset, params.offset + params.limit)} ` +
+    const viewName = view.viewName;
+    const result = await this.queryPage(nestedColumns, json =>
+      `SELECT v.__rid, ${SqlBuilder.selectAsText(headers, 't')}${json(headers, 't')} ` +
+      `FROM ${this.viewRange(viewName, params.offset, params.offset + params.limit)} ` +
       `JOIN ${this.q(tableName)} t ON t.rowid = v.__key ORDER BY v.__pos`
     );
 
-    return {
-      rows: result.rows.map(row => row.slice(1)),
-      rowids: result.rows.map(row => parseInt(row[0], 10)),
-      filteredCount: view.totalRows,
+    return { ...this.splitPage(result.rows, headers.length, result.nestedColumns), filteredCount: view.totalRows };
+  }
+
+  /** Whether to_json can be used (json extension bundled); pages are text only otherwise. */
+  private jsonUsableResult: boolean | undefined;
+
+  /**
+   * Without the json extension, to_json makes DuckDB try to download it, which
+   * never returns offline: only use it when the extension is bundled.
+   */
+  private async jsonUsable(): Promise<boolean> {
+    if (this.jsonUsableResult === undefined) {
+      this.jsonUsableResult = await this.engine.hasBundledExtension?.('json').catch(() => false) ?? false;
+    }
+    return this.jsonUsableResult;
+  }
+
+  /**
+   * Run a page query, with the JSON of the nested columns appended when there
+   * are any; without them if the json extension can't be used.
+   */
+  private async queryPage(
+    nestedColumns: number[], build: (json: (headers: string[], qualifier: string) => string) => string
+  ): Promise<{ rows: string[][]; nestedColumns: number[] }> {
+    const json = (columns: number[]) => (headers: string[], qualifier: string) =>
+      columns.map(i => `, CAST(to_json(${qualifier ? qualifier + '.' : ''}${this.q(headers[i])}) AS VARCHAR)`).join('');
+    if (nestedColumns.length === 0) { return { rows: (await this.engine.query(build(json([])))).rows, nestedColumns }; }
+    try {
+      return { rows: (await this.engine.query(build(json(nestedColumns)))).rows, nestedColumns };
+    } catch (err: unknown) {
+      // Only "to_json doesn't exist" (no json extension); the message repeats the SQL, so only its first line counts
+      const first = err instanceof Error ? err.message.split('\n')[0] : '';
+      if (!/function[^\n]*to_json|to_json[^\n]*(function|extension)/i.test(first)) { throw err; }
+      this.jsonUsableResult = false;
+      return { rows: (await this.engine.query(build(json([])))).rows, nestedColumns: [] };
+    }
+  }
+
+  /** Rows of a page query: [rid, ...cells, ...json of the nested columns]. */
+  private splitPage(rows: string[][], columnCount: number, nestedColumns: number[]): Omit<DataPage, 'filteredCount'> {
+    const page: Omit<DataPage, 'filteredCount'> = {
+      rows: rows.map(row => row.slice(1, 1 + columnCount)),
+      rowids: rows.map(row => parseInt(row[0], 10)),
     };
+    if (nestedColumns.length > 0) {
+      page.nested = {};
+      nestedColumns.forEach((column, k) => { page.nested![column] = rows.map(row => row[1 + columnCount + k]); });
+    }
+    return page;
   }
 
   /**
@@ -934,6 +994,18 @@ export class TableManager {
     const types = meta ? meta.columnTypes : await this.getColumnTypes(tableName);
     const idCol = this.idColumn(meta);
 
+    // Lists, structs and maps keep their type (a Parquet file would lose its
+    // structure): the value is read as DuckDB writes it or as JSON, or refused
+    if (isNestedType(types[columnIndex])) {
+      await this.updateNestedCell(quoted, colName, idCol, rowid, value, types[columnIndex], headers[columnIndex]);
+      if (movesRowsOnUpdate(types[columnIndex])) {
+        // The row moved and changed rowid: read pages by position, rebuild the view
+        if (meta) { meta.inOrder = false; }
+        this.invalidateView();
+      }
+      return;
+    }
+
     // Update the table, widening type if needed
     let typeWidened = false;
     const needsTypeChange = await this.isTypeIncompatible(escapedValue, types[columnIndex], value);
@@ -965,6 +1037,48 @@ export class TableManager {
       }
     }
 
+  }
+
+  /**
+   * Set a nested cell: `value` as DuckDB writes such values ([1, 2],
+   * {'name': 'Ann'}, {a=1} for a map) or as JSON ({"name": "Ann"}). A value that
+   * is neither is refused: the column never turns into text.
+   */
+  private async updateNestedCell(
+    table: string, col: string, idCol: string, rowid: number, value: string, type: string, name: string
+  ): Promise<void> {
+    if (value === '') {
+      await this.engine.query(`UPDATE ${table} SET ${col} = NULL WHERE ${idCol} = ${rowid}`);
+      return;
+    }
+    const literal = `'${value.replace(/'/g, "''")}'`;
+    const json = await this.jsonUsable();
+    const readings = [`TRY_CAST(${literal} AS ${type})`];
+    if (json) { readings.push(`TRY_CAST(TRY_CAST(${literal} AS JSON) AS ${type})`); }
+    for (const reading of readings) {
+      const fits = await this.engine.query(`SELECT ${reading} IS NOT NULL`).then(r => r.rows[0][0] === 'true', () => false);
+      if (fits) {
+        await this.engine.query(`UPDATE ${table} SET ${col} = ${reading} WHERE ${idCol} = ${rowid}`);
+        return;
+      }
+    }
+    const kind = /\[\d*\]$/.test(type) ? 'list' : type.startsWith('MAP(') ? 'map' : type.startsWith('UNION(') ? 'union' : 'struct';
+    const example = { list: '[1, 2, 3]', map: '{key=1}', union: 'a value of one of its types', struct: "{'name': 'Ann'}" }[kind];
+    throw new Error(
+      `"${value.length > 60 ? value.slice(0, 60) + '…' : value}" is not a ${kind} that fits column "${name}" (${type}). ` +
+      `Write it like ${example}${json ? ', or as JSON' : ''}.`
+    );
+  }
+
+  /** JSON of one nested cell, for display ('' for NULL); undefined if it can't be made. */
+  async getCellJson(tableName: string, rowid: number, columnIndex: number): Promise<string | undefined> {
+    const meta = this.tables.get(tableName);
+    const headers = meta ? meta.headers : await this.getHeaders(tableName);
+    if (columnIndex < 0 || columnIndex >= headers.length || !(await this.jsonUsable())) { return undefined; }
+    const r = await this.engine.query(
+      `SELECT CAST(to_json(${this.q(headers[columnIndex])}) AS VARCHAR) FROM ${this.q(tableName)} WHERE ${this.idColumn(meta)} = ${rowid}`
+    );
+    return r.rows[0]?.[0] ?? undefined;
   }
 
   /** Current value of one cell, or undefined when the row doesn't exist (null = SQL NULL). */

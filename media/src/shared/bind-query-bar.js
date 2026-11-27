@@ -2,6 +2,8 @@
  * Query bar button and input binding (run, side, clear, export, autocomplete).
  */
 
+import { rememberInlineQuery } from '../query/nested-queries.js';
+
 export function bindQueryBar(ctx) {
   const { queryInput, queryRunBtn, querySideBtn, queryClearBtn, queryExportBtn,
     sendMessage, isQueryRunning, setQueryRunning, isQueryActive, clearQuery,
@@ -18,6 +20,7 @@ export function bindQueryBar(ctx) {
       if (sql) {
         setQueryRunning(true);
         if (addToHistory) { addToHistory(sql); }
+        rememberInlineQuery(sql);
         sendMessage({ type: 'executeQuery', sql, mode: 'inline' });
       }
     });
@@ -61,7 +64,8 @@ export function bindQueryBar(ctx) {
         if (sql) {
           if (addToHistory) { addToHistory(sql); }
           setQueryRunning(true);
-          sendMessage({ type: 'executeQuery', sql, mode: 'inline' });
+          rememberInlineQuery(sql);
+        sendMessage({ type: 'executeQuery', sql, mode: 'inline' });
         }
       } else if (e.key === 'Escape') {
         clearQuery();

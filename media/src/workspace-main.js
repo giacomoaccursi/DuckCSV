@@ -28,6 +28,7 @@ import { bindAutoPairs } from './query/auto-pairs.js';
 import { on } from './core/event-bus.js';
 import { renderHeader, renderRows, getScroller } from './ui/renderer.js';
 import { initSelectionStats, updateSelectionStats, onSelectionStatsResult } from './ui/selection-stats.js';
+import { inspectCell, isNestedCell, nestedCellMenuItems } from './ui/nested-cells.js';
 
 let activeTableName = '';
 
@@ -99,6 +100,12 @@ function bindEvents() {
     state, sendMessage, initResize, handleSelectAll, handleHeaderClickForSelection, openFilterDropdown,
   });
 
+  // Double-click on a list / struct / map: the inspector (read-only here)
+  document.addEventListener('dblclick', (e) => {
+    const td = e.target.closest('td.editable-cell');
+    if (isNestedCell(td)) { inspectCell(td, { canEdit: false }); }
+  });
+
   // Header dblclick to insert column name into query
   if (dom.tableHeader) {
     dom.tableHeader.addEventListener('dblclick', (e) => {
@@ -149,6 +156,7 @@ function bindEvents() {
     const text = cell.dataset.fullText || cell.textContent;
     showContextMenu(e.pageX, e.pageY, [
       { label: 'Copy cell', action: () => sendMessage({ type: 'copyToClipboard', text }) },
+      ...nestedCellMenuItems(cell, { canEdit: false }),
     ]);
   });
 

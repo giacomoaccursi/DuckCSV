@@ -13,6 +13,7 @@ import { createDataWindow } from './data-window.js';
 import { isRowDataSource } from './row-data-source.js';
 import { sendMessage } from '../core/messaging.js';
 import { BLOCK_SIZE, MAX_BLOCKS, PREFETCH_THRESHOLD } from '../core/constants.js';
+import { setResultShown } from '../query/nested-queries.js';
 
 /** @type {import('./row-data-source.js').IRowDataSource|null} */
 let dataWindow = null;
@@ -43,7 +44,7 @@ function showQueryHint(fileName, tableName) {
  */
 export function onPageDataReceived(data) {
   if (!dataWindow) { return; }
-  dataWindow.receiveBlock(data.offset, data.rows, data.rowids);
+  dataWindow.receiveBlock(data.offset, data.rows, data.rowids, data.nested);
 }
 
 /**
@@ -54,6 +55,7 @@ export function onPageDataReceived(data) {
  */
 export function applyDataPage(data, { setOriginalHeaders = false, trackDirty = true } = {}) {
   resetQueryState();
+  setResultShown(data.isQueryResult);
   if (data.isQueryResult) {
     setQueryActive(true);
     document.body.dataset.queryActive = 'true';
@@ -69,6 +71,8 @@ export function applyDataPage(data, { setOriginalHeaders = false, trackDirty = t
       ? [data.tableName, ...data.headers]
       : data.headers;
     state.tableName = data.tableName || '';
+    // The file's column types, for suggestions (struct fields after "customer.")
+    state.originalColumnTypes = Object.fromEntries(data.headers.map((h, i) => [h, (data.columnTypes || [])[i]]));
   }
   state.columnTypes = data.columnTypes || [];
   state.editableColumns = Array.isArray(data.editableColumns) ? data.editableColumns : null;
@@ -121,7 +125,7 @@ export function applyDataPage(data, { setOriginalHeaders = false, trackDirty = t
 
   // Seed with the initial rows from the dataPage
   if (data.rows && data.rows.length > 0) {
-    dataWindow.seedInitialData(data.rows, data.rowids || [], 0);
+    dataWindow.seedInitialData(data.rows, data.rowids || [], 0, data.nested);
   }
 
   if (dom.searchInput && document.activeElement !== dom.searchInput) {

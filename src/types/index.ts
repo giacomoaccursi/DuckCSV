@@ -44,11 +44,18 @@ export interface ColumnProfile {
 
 // ─── Webview Payloads ────────────────────────────────────────────────────────
 
+/**
+ * Values of nested columns (lists, structs, maps) as JSON, per column index,
+ * aligned with the rows: for display only (the rows keep DuckDB's text).
+ */
+export type NestedValues = Record<number, string[]>;
+
 export interface DataPagePayload {
   headers: string[];
   columnTypes: string[];
   rows: string[][];
   rowids: number[];
+  nested?: NestedValues;
   totalRows: number;
   filteredRows: number;
   delimiter: string;
@@ -84,8 +91,11 @@ export interface QueryResultPayload {
 export interface CellEditConfirmPayload {
   rowid: number;
   columnIndex: number;
+  /** The cell's text as stored (a nested value typed as JSON comes back in DuckDB's text). */
   value: string;
   columnTypes?: string[];
+  /** Nested cells: the new value's JSON, for display. */
+  nested?: string;
 }
 
 export interface RowMutationPayload {
@@ -106,7 +116,7 @@ export interface SelectionStatsPayload {
 
 export type ExtensionMessage =
   | { type: 'dataPage'; data: DataPagePayload }
-  | { type: 'pageData'; requestId: number; offset: number; rows: string[][]; rowids: number[] }
+  | { type: 'pageData'; requestId: number; offset: number; rows: string[][]; rowids: number[]; nested?: NestedValues }
   | { type: 'columnValues'; data: ColumnValuesPayload }
   | { type: 'cellEditConfirm'; data: CellEditConfirmPayload }
   | { type: 'cellEditRejected'; data: { rowid: number; columnIndex: number; value: string } }

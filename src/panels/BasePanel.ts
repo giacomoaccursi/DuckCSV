@@ -219,6 +219,7 @@ export abstract class BasePanel {
       if (!meta) { return; }
 
       const payload = this.buildPayload(result, meta);
+      payload.nested = result.nested;
       // A query result panel is always a query result; other panels when an inline query is shown
       payload.isQueryResult = payload.isQueryResult || this.inlineQuery.isActive();
       payload.editableColumns = this.inlineQuery.getEditableColumns();
@@ -342,6 +343,7 @@ export abstract class BasePanel {
         offset,
         rows: result.rows,
         rowids: result.rowids,
+        nested: result.nested,
       });
     } catch (error: unknown) {
       if (this.isTransientEngineError(error)) { return; }

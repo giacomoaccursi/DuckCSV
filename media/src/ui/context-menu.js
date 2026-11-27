@@ -7,6 +7,7 @@ import { sendMessage } from '../core/messaging.js';
 import { getSelection, getSelectionMode } from './selection.js';
 import { getDataWindow } from '../data/data-page.js';
 import { state } from '../core/state.js';
+import { nestedCellMenuItems } from './nested-cells.js';
 
 /** The grid shows rows in the file order (no sort, filter or search). */
 export function isFileOrder() {
@@ -74,9 +75,12 @@ export function buildContextMenuItems(e) {
 
   const text = cell.dataset.fullText || cell.textContent;
 
+  // A list / struct / map: inspect it, open it up into columns or rows
+  const nested = nestedCellMenuItems(cell, { canEdit: !isReadonly });
+
   if (isReadonly || isQueryActive) {
     return {
-      items: [{ label: 'Copy cell', action: () => sendMessage({ type: 'copyToClipboard', text }) }],
+      items: [{ label: 'Copy cell', action: () => sendMessage({ type: 'copyToClipboard', text }) }, ...nested],
     };
   }
 
@@ -84,6 +88,7 @@ export function buildContextMenuItems(e) {
   return {
     items: [
       { label: 'Copy cell', action: () => sendMessage({ type: 'copyToClipboard', text }) },
+      ...nested,
       { label: 'Delete row', action: () => sendMessage({ type: 'deleteRow', rowid }) },
     ],
   };

@@ -1242,3 +1242,91 @@ body.selecting {
     font-weight: 600;
     font-family: var(--vscode-editor-font-family, monospace);
 }
+
+/* Nested values (lists, structs, maps) */
+.editable-cell.nested-cell {
+    font-family: var(--vscode-editor-font-family, monospace);
+    color: var(--fg-secondary);
+    cursor: zoom-in;
+}
+
+.nested-inspector {
+    position: fixed;
+    top: 12px;
+    right: 12px;
+    bottom: 12px;
+    width: min(520px, calc(100vw - 24px));
+    z-index: 1003;
+    display: flex;
+    flex-direction: column;
+    background-color: var(--bg-secondary);
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+
+.nested-inspector-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border-color);
+}
+
+.nested-inspector-title { font-weight: 600; }
+
+.nested-inspector-type {
+    margin-top: 2px;
+    font-size: 11px;
+    color: var(--fg-secondary);
+    font-family: var(--vscode-editor-font-family, monospace);
+    word-break: break-word;
+}
+
+.nested-inspector-actions { display: flex; gap: 6px; flex-shrink: 0; }
+
+.nested-inspector-close {
+    background: none;
+    border: none;
+    color: var(--fg-secondary);
+    font-size: 18px;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.nested-inspector-body {
+    flex: 1;
+    overflow: auto;
+    padding: 10px 12px;
+    font-family: var(--vscode-editor-font-family, monospace);
+    font-size: 12px;
+    line-height: 1.6;
+}
+
+.nested-node > summary { cursor: pointer; white-space: nowrap; }
+.nested-children { padding-left: 16px; border-left: 1px solid var(--border-color); margin-left: 4px; }
+.nested-key { color: var(--vscode-symbolIcon-fieldForeground, var(--fg-primary)); }
+.nested-count { color: var(--fg-secondary); }
+.nested-preview { color: var(--fg-secondary); opacity: 0.7; }
+.nested-node[open] > summary .nested-preview { display: none; }
+.nested-string { color: var(--vscode-debugTokenExpression-string, #ce9178); }
+.nested-number { color: var(--vscode-debugTokenExpression-number, #b5cea8); }
+.nested-boolean { color: var(--vscode-debugTokenExpression-boolean, #569cd6); }
+.nested-null, .nested-empty { color: var(--fg-secondary); font-style: italic; }
+
+.nested-editor {
+    width: 100%;
+    min-height: 240px;
+    box-sizing: border-box;
+    font-family: var(--vscode-editor-font-family, monospace);
+    font-size: 12px;
+    background-color: var(--vscode-input-background, var(--bg-primary));
+    color: var(--fg-primary);
+    border: 1px solid var(--border-color);
+    padding: 8px;
+    resize: vertical;
+}
+
+.nested-editor-error { color: var(--vscode-errorForeground, #f48771); margin: 6px 0; min-height: 1em; }
+.nested-editor-buttons { display: flex; gap: 6px; }

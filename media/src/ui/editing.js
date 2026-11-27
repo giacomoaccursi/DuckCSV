@@ -70,7 +70,10 @@ export function onCellEditConfirm(data) {
   if (!data) { return; }
   // Update the DataWindow cache so scrolling away and back shows the new value
   const dw = getDataWindow();
-  if (dw) { dw.updateCell(data.rowid, data.columnIndex, data.value); }
+  if (dw) { dw.updateCell(data.rowid, data.columnIndex, data.value, data.nested); }
+  // Show the value as stored (a nested value typed as JSON comes back in DuckDB's text)
+  const scroller = getScroller();
+  if (scroller && !editingCell) { scroller.softRefresh(); }
 
   // Update column types in header if they changed
   if (data.columnTypes && JSON.stringify(data.columnTypes) !== JSON.stringify(state.columnTypes)) {

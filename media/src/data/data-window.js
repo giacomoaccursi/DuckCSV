@@ -54,6 +54,18 @@ export function createDataWindow(options) {
     return block.rows[localIdx] || null;
   }
 
+  /**
+   * JSON of a nested cell (list, struct, map), or undefined when the column
+   * isn't nested or the value isn't known (e.g. right after an edit).
+   */
+  function getNested(index, columnIndex) {
+    if (index < 0 || index >= totalRows) { return undefined; }
+    const blockIdx = Math.floor(index / blockSize);
+    const block = cache.get(blockIdx);
+    const column = block?.nested?.[columnIndex];
+    return column ? column[index - blockIdx * blockSize] : undefined;
+  }
+
   function getRowid(index) {
     if (index < 0 || index >= totalRows) { return -1; }
     const blockIdx = Math.floor(index / blockSize);
@@ -102,13 +114,14 @@ export function createDataWindow(options) {
    * Receive data from backend for a specific offset.
    * Called by the message handler when pageData arrives.
    */
-  function receiveBlock(offset, rows, rowids) {
+  function receiveBlock(offset, rows, rowids, nested) {
     const blockIdx = Math.floor(offset / blockSize);
     pending.delete(blockIdx);
 
     cache.set(blockIdx, {
       rows,
       rowids,
+      nested,
       lastAccess: ++accessCounter,
     });
 
@@ -120,15 +133,19 @@ export function createDataWindow(options) {
   /**
    * Seed the cache with initial data (from the first dataPage).
    */
-  function seedInitialData(rows, rowids, offset = 0) {
+  function seedInitialData(rows, rowids, offset = 0, nested) {
     // Split into blocks
     for (let i = 0; i < rows.length; i += blockSize) {
       const blockIdx = Math.floor((offset + i) / blockSize);
       const blockRows = rows.slice(i, i + blockSize);
       const blockRowids = rowids.slice(i, i + blockSize);
+      const blockNested = nested
+        ? Object.fromEntries(Object.entries(nested).map(([column, values]) => [column, values.slice(i, i + blockSize)]))
+        : undefined;
       cache.set(blockIdx, {
         rows: blockRows,
         rowids: blockRowids,
+        nested: blockNested,
         lastAccess: ++accessCounter,
       });
     }
@@ -143,13 +160,15 @@ export function createDataWindow(options) {
    * Update a cell value in the cache by rowid.
    * Scans cached blocks to find the row with the given rowid.
    */
-  function updateCell(rowid, columnIndex, value) {
+  function updateCell(rowid, columnIndex, value, nestedJson) {
     for (const block of cache.values()) {
       const idx = block.rowids.indexOf(rowid);
       if (idx !== -1) {
         if (block.rows[idx]) {
           block.rows[idx][columnIndex] = value;
         }
+        // A nested cell: its new JSON, or (unknown) the text until the next fetch
+        if (block.nested?.[columnIndex]) { block.nested[columnIndex][idx] = nestedJson; }
         return true;
       }
     }
@@ -188,6 +207,7 @@ export function createDataWindow(options) {
 
   return {
     getRow,
+    getNested,
     getRowid,
     isLoaded,
     getTotalRows,
