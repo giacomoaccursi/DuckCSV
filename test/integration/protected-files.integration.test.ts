@@ -99,10 +99,16 @@ describe.skipIf(skip)('Files that can be read but not written', () => {
   });
 
   it('no private copies are left behind', async () => {
-    const before = readdirSync(tmpdir()).filter(f => f.startsWith('duckcsv-src-')).length;
-    const { p } = await open('readonly.csv', 'id\n1\n', 0o444);
+    // Other test files make copies of their own files at the same time: look
+    // only for copies of this one, recognized by its unique content
+    const token = `copy-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const ours = () => readdirSync(tmpdir()).filter(f => f.startsWith('duckcsv-src-')).filter(dir => {
+      try { return readFileSync(join(tmpdir(), dir, 'source.csv'), 'utf8').includes(token); } catch { return false; }
+    });
+    const { p } = await open('readonly.csv', `id\n${token}\n`, 0o444);
+    expect((await p.fetchPage(0, 10))!.rows).toEqual([[token]]);
     p.dispose();
     await flush(engine);
-    expect(readdirSync(tmpdir()).filter(f => f.startsWith('duckcsv-src-')).length).toBeLessThanOrEqual(before);
+    expect(ours()).toEqual([]);
   });
 });
