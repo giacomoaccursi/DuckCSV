@@ -131,8 +131,11 @@ export class DuckDbEngine implements vscode.Disposable, IQueryEngine {
   /**
    * Export the result of a SELECT query to Parquet. Returns the raw file bytes.
    */
-  async exportParquet(query: string, compression: 'ZSTD' | 'SNAPPY' = 'ZSTD'): Promise<Uint8Array> {
-    return this.send(this.parquetPending, id => ({ type: 'exportParquet', id, query, compression }));
+  async exportParquet(
+    query: string,
+    options: { compression?: string; rowGroupSize?: number; keyValue?: [string, string][] } = {}
+  ): Promise<Uint8Array> {
+    return this.send(this.parquetPending, id => ({ type: 'exportParquet', id, query, compression: options.compression ?? 'ZSTD', rowGroupSize: options.rowGroupSize, keyValue: options.keyValue }));
   }
 
   // ─── Internal ──────────────────────────────────────────────────────────────

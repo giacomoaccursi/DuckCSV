@@ -53,8 +53,13 @@ interface ExportParquetRequest {
   type: 'exportParquet';
   /** SELECT producing the rows/columns to export (the caller chooses columns and order) */
   query: string;
-  compression: 'ZSTD' | 'SNAPPY' | 'UNCOMPRESSED';
+  /** How to write the file (kept from the Parquet file being saved, see TableManager.ParquetWriteOptions) */
+  compression: string;
+  rowGroupSize?: number;
+  keyValue?: [string, string][];
 }
+
+const PARQUET_CODECS = new Set(['UNCOMPRESSED', 'SNAPPY', 'GZIP', 'ZSTD', 'LZ4', 'LZ4_RAW', 'BROTLI']);
 
 interface DropFileRequest {
   id: number;
@@ -292,7 +297,12 @@ function countStatements(msg: CountStatementsRequest): void {
 // ─── Parquet Export ──────────────────────────────────────────────────────────
 
 function exportParquet(msg: ExportParquetRequest): void {
-  const { id, query, compression } = msg;
+  const { id, query, rowGroupSize, keyValue } = msg;
+  const str = (v: string) => `'${v.replace(/'/g, "''")}'`;
+  const compression = PARQUET_CODECS.has(String(msg.compression).toUpperCase()) ? String(msg.compression).toUpperCase() : 'ZSTD';
+  const options = [`FORMAT PARQUET`, `COMPRESSION ${compression}`];
+  if (rowGroupSize && Number.isInteger(rowGroupSize) && rowGroupSize > 0) { options.push(`ROW_GROUP_SIZE ${rowGroupSize}`); }
+  if (keyValue && keyValue.length > 0) { options.push(`KV_METADATA {${keyValue.map(([k, v]) => `${str(k)}: ${str(v)}`).join(', ')}}`); }
   // DuckDB-WASM under Node writes COPY targets to the real file system: use a
   // private, unique directory (concurrent exports, several VS Code windows)
   // and always remove it.
@@ -303,7 +313,7 @@ function exportParquet(msg: ExportParquetRequest): void {
   let error: string | undefined;
   try {
     // Forward slashes: DuckDB reads "\" in a path as an escape on Windows
-    conn.query(`COPY (${query}) TO '${file.replace(/\\/g, '/').replace(/'/g, "''")}' (FORMAT PARQUET, COMPRESSION ${compression})`);
+    conn.query(`COPY (${query}) TO '${file.replace(/\\/g, '/').replace(/'/g, "''")}' (${options.join(', ')})`);
     buffer = db.copyFileToBuffer(file);
   } catch (err: unknown) {
     error = err instanceof Error ? err.message : 'Parquet export failed';

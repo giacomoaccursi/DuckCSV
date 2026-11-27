@@ -62,6 +62,10 @@ export interface TableMeta {
   quoteIssueLine?: number;
   /** CSV only: how the file is laid out, kept when saving. */
   layout?: CsvLayout;
+  /** The file's format (files only). */
+  format?: 'csv' | 'parquet';
+  /** Parquet only: how it was written, kept when saving. */
+  parquet?: ParquetWriteOptions;
 }
 
 /**
@@ -82,6 +86,16 @@ export interface CsvLayout {
   headerNames?: string[];
   /** The file was empty (DuckDB still makes one column, "column0"). */
   empty?: boolean;
+}
+
+/** How a Parquet file was written: saving writes it the same way. */
+export interface ParquetWriteOptions {
+  /** The codec most of its column chunks use (SNAPPY, ZSTD, GZIP…). */
+  compression: string;
+  /** Rows per row group (the largest one). */
+  rowGroupSize?: number;
+  /** Key-value metadata (pandas / Arrow schema, user tags…). */
+  keyValue: [string, string][];
 }
 
 /** A row captured for undo: its id, position and cell values (null = SQL NULL). */
@@ -327,6 +341,7 @@ export class TableManager {
     }
 
     const layout = isParquet ? undefined : await this.readLayout(uri.fsPath, safeFilePath, headers, dialect);
+    const parquet = isParquet ? await this.readParquetWriteOptions(safeFilePath) : undefined;
 
     const meta: TableMeta = {
       name: tableName, filePath: uri.fsPath,
@@ -342,6 +357,8 @@ export class TableManager {
       quoteSuspectCells,
       quoteIssueLine,
       layout,
+      format: isParquet ? 'parquet' : 'csv',
+      parquet,
     };
     this.ownTable(meta);
     return meta;
@@ -380,6 +397,25 @@ export class TableManager {
     } catch {
       return undefined;
     }
+  }
+
+  /** How a Parquet file was written (compression, row groups, key-value metadata). Best effort. */
+  private async readParquetWriteOptions(safeFilePath: string): Promise<ParquetWriteOptions> {
+    const options: ParquetWriteOptions = { compression: 'ZSTD', keyValue: [] };
+    try {
+      const codec = await this.engine.query(
+        `SELECT compression FROM parquet_metadata('${safeFilePath}') GROUP BY compression ORDER BY count(*) DESC LIMIT 1`
+      );
+      if (codec.rows[0]?.[0]) { options.compression = codec.rows[0][0]; }
+      const groups = await this.engine.query(`SELECT max(row_group_num_rows) FROM parquet_metadata('${safeFilePath}')`);
+      const size = Number(groups.rows[0]?.[0]);
+      if (Number.isInteger(size) && size > 0) { options.rowGroupSize = size; }
+    } catch { /* keep the defaults */ }
+    try {
+      const kv = await this.engine.query(`SELECT decode(key), decode(value) FROM parquet_kv_metadata('${safeFilePath}')`);
+      options.keyValue = kv.rows.map(r => [r[0], r[1]] as [string, string]);
+    } catch { /* not text (binary metadata): not kept */ }
+    return options;
   }
 
   /**
@@ -1009,6 +1045,14 @@ export class TableManager {
     // Update the table, widening type if needed
     let typeWidened = false;
     const needsTypeChange = await this.isTypeIncompatible(escapedValue, types[columnIndex], value);
+    // A Parquet file has a schema (other tools rely on it): its column types are kept
+    if (needsTypeChange && meta?.format === 'parquet') {
+      throw new Error(
+        `"${value.length > 60 ? value.slice(0, 60) + '…' : value}" doesn't fit column "${headers[columnIndex]}" ` +
+        `(${types[columnIndex]}) of this Parquet file, whose column types are kept. ` +
+        'To change types, Save As CSV.'
+      );
+    }
     if (needsTypeChange) {
       await this.engine.query(`ALTER TABLE ${quoted} ALTER COLUMN ${colName} TYPE VARCHAR`);
       typeWidened = true;
@@ -1019,7 +1063,8 @@ export class TableManager {
     const sqlValue = value === '' && typed ? 'NULL' : `'${escapedValue}'`;
     try {
       await this.engine.query(`UPDATE ${quoted} SET ${colName} = ${sqlValue} WHERE ${idCol} = ${rowid}`);
-    } catch {
+    } catch (err) {
+      if (meta?.format === 'parquet') { throw err; } // never change a Parquet column's type
       await this.engine.query(`ALTER TABLE ${quoted} ALTER COLUMN ${colName} TYPE VARCHAR`);
       await this.engine.query(`UPDATE ${quoted} SET ${colName} = '${escapedValue}' WHERE ${idCol} = ${rowid}`);
       typeWidened = true;

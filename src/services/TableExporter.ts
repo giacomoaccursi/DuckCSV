@@ -145,7 +145,8 @@ export class TableExporter {
     const { headers } = meta;
     const columns = headers.map(h => SqlBuilder.quote(h)).join(', ');
     const order = meta.rowPosColumn ? ` ORDER BY ${SqlBuilder.quote(meta.rowPosColumn)}` : '';
-    const buffer = await this.engine.exportParquet(`SELECT ${columns} FROM ${SqlBuilder.quote(tableName)}${order}`, 'ZSTD');
+    // The same compression, row groups and key-value metadata as the file loaded (if it was a Parquet file)
+    const buffer = await this.engine.exportParquet(`SELECT ${columns} FROM ${SqlBuilder.quote(tableName)}${order}`, meta.parquet ?? {});
     await writeFileAtomic(outputPath, write => write(buffer));
   }
 
