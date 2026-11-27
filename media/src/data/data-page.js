@@ -63,7 +63,8 @@ export function applyDataPage(data, { setOriginalHeaders = false, trackDirty = t
   clearSortingLock();
 
   state.headers = data.headers;
-  if (setOriginalHeaders) {
+  // A query result has its own columns: suggestions keep the file's (the next query runs on the file)
+  if (setOriginalHeaders && !data.isQueryResult) {
     state.originalHeaders = data.tableName
       ? [data.tableName, ...data.headers]
       : data.headers;

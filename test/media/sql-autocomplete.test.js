@@ -159,7 +159,10 @@ describe('SQL Autocomplete - buildSchema', () => {
     };
     const s = buildSchema(state);
     expect(s.tables).toContain('myfile');
-    expect(s.tableColumns.myfile).toEqual(['myfile', 'col1', 'col2']);
+    // The table name comes first in originalHeaders: it isn't a column
+    expect(s.tableColumns.myfile).toEqual(['col1', 'col2']);
+    // ...unless a column really has that name too
+    expect(buildSchema({ ...state, originalHeaders: ['myfile', 'myfile', 'col1'] }).tableColumns.myfile).toEqual(['myfile', 'col1']);
   });
 
   it('quotes columns with special characters', () => {
@@ -172,5 +175,99 @@ describe('SQL Autocomplete - buildSchema', () => {
     expect(s.allColumns).toContain('normal');
     expect(s.allColumns).toContain('"has space"');
     expect(s.allColumns).toContain('"has-dash"');
+  });
+});
+
+// ─── Richer matching ─────────────────────────────────────────────────────────
+
+describe('SQL Autocomplete - matching and ranking', () => {
+  const people = {
+    tables: ['people'],
+    tableColumns: { people: ['id', 'first_name', 'last_name', 'nameDay', 'amount', '"città"'] },
+    allColumns: ['id', 'first_name', 'last_name', 'nameDay', 'amount', '"città"'],
+  };
+  const at = (sql, s = people) => getCompletions(sql, sql.length, s);
+
+  it('a name containing what is typed is suggested (not only the start)', () => {
+    expect(at('SELECT * FROM people WHERE mount').items).toContain('amount');
+  });
+
+  it('names starting with it come first, then names with a part starting with it, then the rest', () => {
+    const { items } = at('SELECT na');
+    expect(items.indexOf('nameDay')).toBeLessThan(items.indexOf('first_name'));
+    expect(items.indexOf('first_name')).toBeGreaterThanOrEqual(0);
+    expect(items.indexOf('last_name')).toBeGreaterThanOrEqual(0);
+  });
+
+  it('a column with accents (quoted) is found without typing the quote', () => {
+    expect(at('SELECT * FROM people WHERE cit').items).toContain('"città"');
+  });
+
+  it('inside a function call: columns first, no tables, no clause keywords', () => {
+    const { items } = at('SELECT * FROM people WHERE lower(fi');
+    expect(items[0]).toBe('first_name');
+    expect(items).not.toContain('people');
+    expect(items).not.toContain('FROM');
+  });
+
+  it('after a comma in WHERE … IN ( … , : columns and values, not tables', () => {
+    const { items } = at('SELECT * FROM people WHERE id IN (1, am');
+    expect(items).toContain('amount');
+    expect(items).not.toContain('people');
+  });
+
+  it('nothing is suggested inside a string', () => {
+    expect(at("SELECT * FROM people WHERE first_name = 'am").items).toEqual([]);
+  });
+
+  it('a comma inside a string does not look like the select list', () => {
+    const { items } = at("SELECT * FROM people WHERE first_name = 'a,b' AND am");
+    expect(items).toContain('amount');
+  });
+
+  it('DuckDB functions people use are there', () => {
+    expect(at('SELECT regexp_r').items).toContain('regexp_replace');
+    expect(at('SELECT * FROM people WHERE contai').items).toContain('contains');
+    expect(at('SELECT strp').items).toContain('strptime');
+    expect(at('SELECT date_d').items).toContain('date_diff');
+  });
+
+  it('newer clauses and keywords are suggested', () => {
+    expect(at('SELECT * FROM people QUAL').items).toContain('QUALIFY');
+    expect(at('SELECT * FROM people ORDER BY amount NULLS').items).toContain('NULLS LAST');
+    expect(at('SELECT * EXCL').items).toContain('EXCLUDE');
+  });
+
+  it('each suggestion says what it is', () => {
+    const { items, kinds } = at('SELECT * FROM people WHERE am');
+    expect(kinds.amount).toBe('column');
+    expect(at('SELECT * FROM pe').kinds.people).toBe('table');
+    expect(at('SELECT up').kinds.upper).toBe('function');
+    expect(at('SELECT * FROM people WH').kinds.WHERE).toBe('keyword');
+    expect(items.length).toBeLessThanOrEqual(20);
+  });
+
+  it('functions follow the case typed', () => {
+    expect(at('SELECT UPP').items).toContain('UPPER');
+    expect(at('SELECT upp').items).toContain('upper');
+  });
+
+  it('qualified names match parts too (people.name → first_name, last_name)', () => {
+    const { items } = at('SELECT people.name');
+    expect(items).toEqual(expect.arrayContaining(['people.nameDay', 'people.first_name', 'people.last_name']));
+    expect(items[0]).toBe('people.nameDay');
+  });
+});
+
+describe('SQL Autocomplete - quoting column names', () => {
+  const schemaOf = (headers) => buildSchema({ originalHeaders: ['t', ...headers], tableName: 't' });
+
+  it('names with capitals are not quoted (unquoted names ignore case in DuckDB)', () => {
+    expect(schemaOf(['customerCode', 'CUSTOMER_ID', 'name']).allColumns).toEqual(['customerCode', 'CUSTOMER_ID', 'name']);
+  });
+
+  it('names that need quotes get them', () => {
+    expect(schemaOf(['first name', 'città', '2024', 'a-b', 'order', 'Group', 'say "hi"']).allColumns)
+      .toEqual(['"first name"', '"città"', '"2024"', '"a-b"', '"order"', '"Group"', '"say ""hi"""']);
   });
 });

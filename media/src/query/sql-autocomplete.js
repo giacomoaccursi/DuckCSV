@@ -1,40 +1,55 @@
 /**
  * SQL Autocomplete Engine — context-aware completions for the query bar.
  *
- * Analyzes the SQL text before the cursor to determine context,
- * then returns appropriate suggestions (tables, columns, keywords, functions).
+ * Analyzes the SQL text before the cursor to determine context, then returns
+ * suggestions (tables, columns, keywords, functions) that match what is typed:
+ * names starting with it first, then names with a part starting with it
+ * (first_name for "name"), then names containing it.
  */
 
 // ─── SQL Knowledge ───────────────────────────────────────────────────────────
 
-const KEYWORDS_TOP = ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'CREATE', 'DROP', 'WITH', 'COPY'];
+const KEYWORDS_TOP = ['SELECT', 'FROM', 'WITH', 'PIVOT', 'UNPIVOT', 'DESCRIBE', 'SUMMARIZE'];
 
 const KEYWORDS_CLAUSES = [
-  'FROM', 'WHERE', 'ORDER BY', 'GROUP BY', 'HAVING', 'LIMIT', 'OFFSET',
-  'JOIN', 'LEFT JOIN', 'RIGHT JOIN', 'INNER JOIN', 'CROSS JOIN', 'ON',
-  'AND', 'OR', 'NOT', 'IN', 'BETWEEN', 'LIKE', 'ILIKE',
-  'IS NULL', 'IS NOT NULL', 'AS', 'DISTINCT', 'ALL',
-  'ASC', 'DESC', 'UNION', 'EXCEPT', 'INTERSECT',
-  'CASE', 'WHEN', 'THEN', 'ELSE', 'END',
-  'SET', 'VALUES', 'INTO', 'TABLE', 'IF', 'EXISTS',
+  'FROM', 'WHERE', 'ORDER BY', 'GROUP BY', 'GROUP BY ALL', 'ORDER BY ALL', 'HAVING', 'QUALIFY', 'LIMIT', 'OFFSET',
+  'JOIN', 'LEFT JOIN', 'RIGHT JOIN', 'INNER JOIN', 'FULL JOIN', 'CROSS JOIN', 'ASOF JOIN', 'ON', 'USING',
+  'AND', 'OR', 'NOT', 'IN', 'BETWEEN', 'LIKE', 'ILIKE', 'SIMILAR TO', 'GLOB',
+  'IS NULL', 'IS NOT NULL', 'IS DISTINCT FROM', 'IS NOT DISTINCT FROM', 'AS', 'DISTINCT', 'DISTINCT ON', 'ALL',
+  'ASC', 'DESC', 'NULLS FIRST', 'NULLS LAST', 'UNION', 'UNION ALL', 'UNION BY NAME', 'EXCEPT', 'INTERSECT',
+  'CASE', 'WHEN', 'THEN', 'ELSE', 'END', 'EXCLUDE', 'REPLACE', 'RENAME', 'OVER', 'PARTITION BY', 'WINDOW',
+  'NULL', 'TRUE', 'FALSE', 'INTERVAL', 'FILTER',
 ];
 
+/** Functions most used on tabular data (DuckDB names). */
 const FUNCTIONS = [
-  'COUNT', 'SUM', 'AVG', 'MIN', 'MAX',
-  'CAST', 'TRY_CAST', 'COALESCE', 'NULLIF',
-  'LENGTH', 'LOWER', 'UPPER', 'TRIM', 'SUBSTRING', 'REPLACE', 'CONCAT',
-  'ROUND', 'ABS', 'FLOOR', 'CEIL',
-  'NOW', 'CURRENT_DATE', 'CURRENT_TIMESTAMP',
-  'ROW_NUMBER', 'RANK', 'DENSE_RANK', 'LAG', 'LEAD',
-  'STRFTIME', 'DATE_PART', 'DATE_TRUNC',
+  // aggregates
+  'count', 'count_star', 'sum', 'avg', 'min', 'max', 'median', 'mode', 'quantile_cont', 'quantile_disc',
+  'stddev', 'variance', 'string_agg', 'list', 'array_agg', 'first', 'last', 'any_value', 'arg_max', 'arg_min',
+  'bool_and', 'bool_or', 'count_if', 'approx_count_distinct', 'histogram',
+  // text
+  'lower', 'upper', 'length', 'trim', 'ltrim', 'rtrim', 'substring', 'left', 'right', 'replace', 'concat',
+  'concat_ws', 'contains', 'starts_with', 'ends_with', 'position', 'split_part', 'string_split', 'lpad', 'rpad',
+  'reverse', 'repeat', 'regexp_matches', 'regexp_replace', 'regexp_extract', 'strip_accents', 'levenshtein',
+  'jaro_winkler_similarity', 'format', 'printf',
+  // numbers
+  'round', 'abs', 'floor', 'ceil', 'trunc', 'sqrt', 'power', 'ln', 'log10', 'greatest', 'least', 'random',
+  // dates
+  'now', 'current_date', 'current_timestamp', 'today', 'date_part', 'date_trunc', 'date_diff', 'date_add',
+  'datediff', 'extract', 'strftime', 'strptime', 'try_strptime', 'make_date', 'epoch', 'to_timestamp',
+  'year', 'month', 'day', 'hour', 'minute', 'week', 'dayofweek', 'quarter', 'last_day', 'age',
+  // conversion and logic
+  'cast', 'try_cast', 'coalesce', 'nullif', 'ifnull', 'if', 'typeof',
+  // window
+  'row_number', 'rank', 'dense_rank', 'percent_rank', 'ntile', 'lag', 'lead', 'first_value', 'last_value',
+  // lists and structs
+  'unnest', 'list_contains', 'list_distinct', 'len', 'struct_extract',
 ];
-
-const ALL_KEYWORDS = [...KEYWORDS_TOP, ...KEYWORDS_CLAUSES, ...FUNCTIONS];
 
 // ─── Context Detection ───────────────────────────────────────────────────────
 
 /**
- * @typedef {'tables'|'columns'|'columns_qualified'|'keywords_top'|'functions'|'all'|'none'} CompletionContext
+ * @typedef {'tables'|'columns_qualified'|'select'|'star'|'expression'|'keywords_top'|'all'|'none'} CompletionContext
  */
 
 /**
@@ -43,35 +58,47 @@ const ALL_KEYWORDS = [...KEYWORDS_TOP, ...KEYWORDS_CLAUSES, ...FUNCTIONS];
  * @returns {CompletionContext}
  */
 function detectContext(textBefore) {
-  const trimmed = textBefore.trimEnd().toUpperCase();
+  // Strings and comments don't count ("WHERE name = 'a, b' AND …")
+  const code = textBefore
+    .replace(/'(?:[^']|'')*'/g, "''")
+    .replace(/--[^\n]*$/gm, '')
+    .replace(/\/\*[\s\S]*?\*\//g, ' ');
+  const trimmed = code.trimEnd();
 
   // After AS → user is defining an alias, don't suggest
   if (/\bAS$/i.test(trimmed)) { return 'none'; }
 
-  // After FROM, JOIN variants → suggest tables
-  if (/\b(FROM|JOIN|INNER\s+JOIN|LEFT\s+JOIN|RIGHT\s+JOIN|CROSS\s+JOIN|LEFT\s+OUTER\s+JOIN|RIGHT\s+OUTER\s+JOIN)$/i.test(trimmed)) {
-    return 'tables';
-  }
+  // Empty or start of statement
+  if (!trimmed || /;$/.test(trimmed)) { return 'keywords_top'; }
 
-  // After ON → suggest qualified columns (table.col)
+  // After FROM, JOIN variants → tables
+  if (/\b(FROM|JOIN|INTO|UPDATE|TABLE|DESCRIBE|SUMMARIZE|PIVOT|UNPIVOT)$/i.test(trimmed)) { return 'tables'; }
+
+  // After ON → qualified columns (table.col)
   if (/\bON$/i.test(trimmed)) { return 'columns_qualified'; }
 
-  // After WHERE, AND, OR, HAVING → suggest columns
-  if (/\b(WHERE|AND|OR|HAVING|SET)$/i.test(trimmed)) { return 'columns'; }
+  // Right after SELECT (or DISTINCT), or after a comma of the select list
+  if (/\b(SELECT|DISTINCT)$/i.test(trimmed)) { return 'select'; }
+  if (/,$/.test(trimmed) && clauseOf(trimmed) === 'SELECT') { return 'select'; }
+  // "SELECT *" (or "t.*"): what can follow a star
+  if (/(^|[\s,.])\*$/.test(trimmed) && clauseOf(trimmed) === 'SELECT') { return 'star'; }
 
-  // After ORDER BY, GROUP BY → suggest columns
-  if (/\b(ORDER\s+BY|GROUP\s+BY)$/i.test(trimmed)) { return 'columns'; }
-
-  // After SELECT → suggest columns, *, functions, DISTINCT
-  if (/\bSELECT$/i.test(trimmed) || /,$/i.test(trimmed)) { return 'functions'; }
-
-  // After comparison operators → suggest values/columns
-  if (/[=<>!]+$/i.test(trimmed)) { return 'columns'; }
-
-  // Empty or start of statement
-  if (!trimmed || /;$/i.test(trimmed)) { return 'keywords_top'; }
+  // Where a value is expected: conditions, operators, inside parentheses,
+  // ORDER/GROUP/PARTITION BY, CASE branches, lists after a comma
+  if (/\b(WHERE|AND|OR|NOT|HAVING|QUALIFY|SET|BY|WHEN|THEN|ELSE|CASE|IN|BETWEEN|LIKE|ILIKE|USING)$/i.test(trimmed)) { return 'expression'; }
+  if (/(\(|,|[=<>!+\-*/%|]+)$/.test(trimmed)) { return 'expression'; }
 
   return 'all';
+}
+
+/** The last clause keyword (SELECT, FROM, WHERE…) at the top level of `code`. */
+function clauseOf(code) {
+  // Drop parenthesized parts so "SELECT f(a, b" doesn't look like a new clause
+  let flat = code;
+  let prev;
+  do { prev = flat; flat = flat.replace(/\([^()]*\)/g, ' '); } while (flat !== prev);
+  const matches = flat.toUpperCase().match(/\b(SELECT|FROM|WHERE|GROUP BY|ORDER BY|HAVING|QUALIFY|LIMIT|SET|VALUES|ON)\b/g);
+  return matches ? matches[matches.length - 1] : '';
 }
 
 // ─── Completion Engine ───────────────────────────────────────────────────────
@@ -80,7 +107,7 @@ function detectContext(textBefore) {
  * @typedef {object} CompletionSchema
  * @property {string[]} tables - available table names
  * @property {Object<string, string[]>} tableColumns - map of tableName → column names
- * @property {string[]} allColumns - all column names (unqualified)
+ * @property {string[]} allColumns - all column names (unqualified, quoted if needed)
  */
 
 /**
@@ -88,56 +115,102 @@ function detectContext(textBefore) {
  * @param {string} fullText - entire query text
  * @param {number} cursorPos - cursor position in the text
  * @param {CompletionSchema} schema - available tables and columns
- * @returns {{ word: string, items: string[] }}
+ * @returns {{ word: string, items: string[], kinds: Object<string, string> }}
  */
 export function getCompletions(fullText, cursorPos, schema) {
   const textBeforeCursor = fullText.slice(0, cursorPos);
 
-  // Extract the current word (including dots for qualified names)
-  const wordMatch = textBeforeCursor.match(/[\w.]+$/);
-  if (!wordMatch) { return { word: '', items: [] }; }
+  // The current word (dots for qualified names, a leading quote for "quoted names")
+  const wordMatch = textBeforeCursor.match(/"?[\w.À-￿]+$/);
+  if (!wordMatch) { return { word: '', items: [], kinds: {} }; }
 
   const word = wordMatch[0];
-  if (word.length < 1) { return { word: '', items: [] }; }
-
-  const lower = word.toLowerCase();
+  const lower = word.replace(/^"/, '').toLowerCase();
   const textBeforeWord = textBeforeCursor.slice(0, textBeforeCursor.length - word.length);
+
+  // Inside a string: no suggestions
+  if (((textBeforeWord.match(/'/g) || []).length) % 2 === 1) { return { word, items: [], kinds: {} }; }
 
   // Handle dot-qualified names (table.column)
   if (word.includes('.')) {
     return getDotCompletions(word, lower, schema);
   }
 
-  const context = detectContext(textBeforeWord);
+  const columns = schema.allColumns.map(c => [c, 'column']);
+  const tables = schema.tables.map(t => [t, 'table']);
+  const functions = FUNCTIONS.map(f => [f, 'function']);
+  const keywords = (list) => list.map(k => [k, 'keyword']);
 
-  switch (context) {
+  /** Candidate groups in priority order (earlier groups first on equal match). */
+  let groups;
+  switch (detectContext(textBeforeWord)) {
     case 'none':
-      return { word, items: [] };
-
+      return { word, items: [], kinds: {} };
     case 'tables':
-      return { word, items: filterMatch(schema.tables, lower) };
-
-    case 'columns':
-      return { word, items: filterMatch(schema.allColumns, lower) };
-
+      groups = [tables];
+      break;
     case 'columns_qualified':
-      // After ON: suggest table.column format
-      return { word, items: filterMatch(getQualifiedColumns(schema), lower) };
-
-    case 'functions':
-      // After SELECT: columns + functions + * + DISTINCT
-      return { word, items: filterMatch([...schema.allColumns, ...FUNCTIONS, '*', 'DISTINCT'], lower) };
-
+      groups = [getQualifiedColumns(schema).map(c => [c, 'column']), columns];
+      break;
+    case 'select':
+      groups = [columns, [['*', 'keyword']], functions, keywords(['DISTINCT', 'CASE', 'EXCLUDE', 'REPLACE'])];
+      break;
+    case 'star':
+      groups = [keywords(['EXCLUDE', 'REPLACE', 'RENAME', 'FROM'])];
+      break;
+    case 'expression':
+      groups = [columns, functions, keywords(['NULL', 'NOT', 'TRUE', 'FALSE', 'CASE', 'INTERVAL', 'IS NULL', 'IS NOT NULL'])];
+      break;
     case 'keywords_top':
-      return { word, items: filterMatch(KEYWORDS_TOP, lower) };
-
+      groups = [keywords(KEYWORDS_TOP)];
+      break;
     case 'all':
     default:
-      return { word, items: filterMatch([...ALL_KEYWORDS, ...schema.allColumns, ...schema.tables], lower) };
+      groups = [keywords(KEYWORDS_CLAUSES), columns, functions, tables];
+      break;
   }
+  return rank(word, lower, groups);
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
+
+/** How well `item` matches what is typed: 0 = starts with it, 1 = a part starts with it, 2 = contains it. */
+function matchScore(item, lower) {
+  const name = item.replace(/^"|"$/g, '').toLowerCase();
+  if (name === lower) { return -1; } // already complete
+  if (name.startsWith(lower)) { return 0; }
+  // A part of the name: after _ . space or a quote, or a camelCase hump
+  const parts = item.replace(/^"|"$/g, '').split(/[_.\s"]+|(?<=[a-z0-9])(?=[A-Z])/).map(p => p.toLowerCase());
+  if (parts.some((p, i) => i > 0 && p.startsWith(lower))) { return 1; }
+  if (lower.length >= 2 && name.includes(lower)) { return 2; }
+  return -1;
+}
+
+const MAX_ITEMS = 20;
+
+function rank(word, lower, groups) {
+  const found = [];
+  const seen = new Set();
+  groups.forEach((group, groupIndex) => {
+    for (const [item, kind] of group) {
+      if (seen.has(item)) { continue; }
+      const score = matchScore(item, lower);
+      if (score < 0) { continue; }
+      seen.add(item);
+      found.push({ item, kind, score, groupIndex });
+    }
+  });
+  found.sort((a, b) => a.score - b.score || a.groupIndex - b.groupIndex || a.item.length - b.item.length);
+  const top = found.slice(0, MAX_ITEMS);
+  // Keywords and functions follow the case typed (sel → SELECT, SEL → SELECT, cou → count)
+  const kinds = {};
+  const items = top.map(({ item, kind }) => {
+    const shown = kind === 'function' && word === word.toUpperCase() && /[A-Z]/.test(word) ? item.toUpperCase() : item;
+    kinds[shown] = kind;
+    return shown;
+  });
+  return { word, items, kinds };
+}
 
 function getDotCompletions(word, lower, schema) {
   const parts = word.split('.');
@@ -148,20 +221,21 @@ function getDotCompletions(word, lower, schema) {
     || schema.tables.find(t => t.toLowerCase().startsWith(prefix));
 
   if (!matchedTable || !schema.tableColumns[matchedTable]) {
-    return { word, items: [] };
+    return { word, items: [], kinds: {} };
   }
 
   const userPrefix = parts[0]; // preserve user's casing
-  const columns = schema.tableColumns[matchedTable].map(col => {
-    const qualified = `${userPrefix}.${col}`;
-    return /[^a-zA-Z0-9_]/.test(col) ? `${userPrefix}."${col}"` : qualified;
-  });
-
-  const matches = columns.filter(item =>
-    item.toLowerCase().startsWith(lower) && item.toLowerCase() !== lower
-  );
-
-  return { word, items: [...new Set(matches)].slice(0, 15) };
+  const typedColumn = (parts[1] || '').toLowerCase();
+  const scored = schema.tableColumns[matchedTable]
+    .map(col => ({ col, score: typedColumn ? matchScore(col, typedColumn) : 0 }))
+    .filter(x => x.score >= 0)
+    .sort((a, b) => a.score - b.score);
+  const items = [...new Set(scored.map(({ col }) => (/[^a-zA-Z0-9_]/.test(col) ? `${userPrefix}."${col}"` : `${userPrefix}.${col}`)))]
+    .filter(item => item.toLowerCase() !== lower)
+    .slice(0, MAX_ITEMS);
+  const kinds = {};
+  items.forEach(item => { kinds[item] = 'column'; });
+  return { word, items, kinds };
 }
 
 function getQualifiedColumns(schema) {
@@ -175,11 +249,17 @@ function getQualifiedColumns(schema) {
   return result;
 }
 
-function filterMatch(items, lower) {
-  const matches = items.filter(item =>
-    item.toLowerCase().startsWith(lower) && item.toLowerCase() !== lower
-  );
-  return [...new Set(matches)].slice(0, 15);
+/** Words that can't be used as a column name without quotes. */
+const RESERVED = new Set([
+  'all', 'and', 'any', 'as', 'asc', 'between', 'by', 'case', 'cast', 'check', 'collate', 'column', 'create',
+  'default', 'desc', 'distinct', 'do', 'else', 'end', 'except', 'false', 'for', 'from', 'grant', 'group',
+  'having', 'in', 'intersect', 'into', 'is', 'join', 'limit', 'not', 'null', 'offset', 'on', 'or', 'order',
+  'primary', 'qualify', 'references', 'select', 'table', 'then', 'to', 'true', 'union', 'unique', 'user',
+  'using', 'when', 'where', 'window', 'with',
+]);
+
+function needsQuotes(name) {
+  return /[^a-zA-Z0-9_]/.test(name) || /^\d/.test(name) || RESERVED.has(name.toLowerCase());
 }
 
 /**
@@ -188,7 +268,7 @@ function filterMatch(items, lower) {
  * @returns {CompletionSchema}
  */
 export function buildSchema(state) {
-  const tables = state.tableNames || [];
+  const tables = [...(state.tableNames || [])];
   const tableColumns = {};
   const allColumns = [];
 
@@ -212,19 +292,21 @@ export function buildSchema(state) {
       }
     }
   } else {
-    // Single table mode: originalHeaders is just column names (+ maybe tableName)
-    for (const h of (state.originalHeaders || [])) {
+    // Single table mode: originalHeaders is the table name, then its column names
+    const headers = state.originalHeaders || [];
+    for (const h of (headers[0] === state.tableName ? headers.slice(1) : headers)) {
       if (h) { allColumns.push(h); }
     }
-    // If there's a tableName in state, register it
     if (state.tableName) {
       tables.push(state.tableName);
       tableColumns[state.tableName] = [...allColumns];
     }
   }
 
-  // Quote column names with special chars
-  const quotedColumns = allColumns.map(c => /[^a-zA-Z0-9_]/.test(c) ? `"${c}"` : c);
+  // Quote only the names that need it: unquoted names ignore case in DuckDB
+  // (customerCode works as is), but spaces, accents, symbols, a leading digit
+  // or a reserved word (order, group…) need quotes
+  const quotedColumns = allColumns.map(c => (needsQuotes(c) ? `"${c.replace(/"/g, '""')}"` : c));
 
-  return { tables, tableColumns, allColumns: quotedColumns };
+  return { tables, tableColumns, allColumns: [...new Set(quotedColumns)] };
 }

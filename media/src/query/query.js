@@ -6,6 +6,7 @@ import { dom } from '../core/dom.js';
 import { state } from '../core/state.js';
 import { sendMessage } from '../core/messaging.js';
 import { getCompletions as getCompletionsEngine, buildSchema } from './sql-autocomplete.js';
+import { caretCoordinates, placeSuggestions } from './caret-position.js';
 import {
   isQueryActive as _isQueryActive,
   isQueryRunning as _isQueryRunning,
@@ -70,14 +71,16 @@ function hideQueryError() {
 
 let acDropdown = null;
 let acItems = [];
+let acKinds = {};
 let acSelectedIndex = -1;
 
 export function showAutocomplete(inputEl) {
-  const { items } = getCompletions(inputEl);
+  const { word, items, kinds } = getCompletions(inputEl);
 
   if (items.length === 0) { closeAutocomplete(); return; }
 
   acItems = items;
+  acKinds = kinds || {};
   acSelectedIndex = 0;
 
   if (!acDropdown) {
@@ -86,17 +89,28 @@ export function showAutocomplete(inputEl) {
     document.body.appendChild(acDropdown);
   }
 
-  const rect = inputEl.getBoundingClientRect();
-  acDropdown.style.left = rect.left + 'px';
-  acDropdown.style.top = rect.bottom + 2 + 'px';
-  acDropdown.style.minWidth = Math.min(rect.width, 250) + 'px';
-
   renderItems();
+  positionDropdown(inputEl, inputEl.selectionStart - word.length);
+}
+
+/** Open the list right under the word being typed (see caret-position.js). */
+function positionDropdown(inputEl, wordStart) {
+  const rect = inputEl.getBoundingClientRect();
+  const { left, top } = placeSuggestions(
+    rect,
+    caretCoordinates(inputEl, wordStart),
+    { left: inputEl.scrollLeft, top: inputEl.scrollTop },
+    { width: acDropdown.offsetWidth, height: acDropdown.offsetHeight },
+    { width: window.innerWidth, height: window.innerHeight },
+  );
+  acDropdown.style.left = left + 'px';
+  acDropdown.style.top = top + 'px';
 }
 
 export function closeAutocomplete() {
   if (acDropdown) { acDropdown.remove(); acDropdown = null; }
   acItems = [];
+  acKinds = {};
   acSelectedIndex = -1;
 }
 
@@ -142,13 +156,11 @@ function renderItems() {
     div.className = 'ac-item' + (i === acSelectedIndex ? ' ac-item-active' : '');
     div.textContent = item;
 
-    const unquoted = item.replace(/^"|"$/g, '');
-    if (state.originalHeaders.includes(item) || state.originalHeaders.includes(unquoted)) {
-      const isTable = (state.tableName && item === state.tableName) ||
-                      (state.tableNames && state.tableNames.includes(item));
+    const kind = acKinds[item];
+    if (kind) {
       const badge = document.createElement('span');
-      badge.className = 'ac-badge';
-      badge.textContent = isTable ? 'table' : 'column';
+      badge.className = `ac-badge ac-badge-${kind}`;
+      badge.textContent = kind;
       div.appendChild(badge);
     }
 
@@ -159,6 +171,8 @@ function renderItems() {
     });
 
     acDropdown.appendChild(div);
+    // Keep the selected suggestion visible while moving with the arrow keys
+    if (i === acSelectedIndex && typeof div.scrollIntoView === 'function') { div.scrollIntoView({ block: 'nearest' }); }
   });
 }
 
@@ -167,10 +181,12 @@ function acceptCompletion(inputEl, item, currentWord) {
   const value = inputEl.value;
   const before = value.slice(0, cursorPos - currentWord.length);
   const after = value.slice(cursorPos);
-  const needsSpace = item.includes(' ') ? '' : ' ';
+  // A function gets its parentheses, with the cursor inside: lower(|)
+  const isFunction = acKinds[item] === 'function' && !after.startsWith('(');
+  const inserted = isFunction ? `${item}()` : `${item}${item.includes(' ') ? '' : ' '}`;
 
-  inputEl.value = before + item + needsSpace + after;
-  const newPos = before.length + item.length + needsSpace.length;
+  inputEl.value = before + inserted + after;
+  const newPos = before.length + inserted.length - (isFunction ? 1 : 0);
   inputEl.setSelectionRange(newPos, newPos);
   inputEl.focus();
   inputEl.dispatchEvent(new Event('input', { bubbles: true }));

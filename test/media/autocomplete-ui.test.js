@@ -1,0 +1,119 @@
+/**
+ * Webview: the suggestion list of the query bar.
+ *
+ *  - it opens under the word being typed (not at the start of the bar),
+ *    moved left at the right edge, above the word when there is no room below
+ *  - after a query result is shown, suggestions keep the file's columns
+ *  - a function is inserted with its parentheses, the cursor inside
+ *  - each suggestion shows what it is (column, table, function, keyword)
+ */
+
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { JSDOM } from 'jsdom';
+import { placeSuggestions } from '../../media/src/query/caret-position.js';
+
+describe('Where the suggestions open', () => {
+  const viewport = { width: 1000, height: 800 };
+  const list = { width: 200, height: 150 };
+  const bar = { left: 100, top: 50 };
+
+  it('under the word: its position in the bar, one line down', () => {
+    expect(placeSuggestions(bar, { left: 340, top: 4, lineHeight: 18 }, { left: 0, top: 0 }, list, viewport))
+      .toEqual({ left: 440, top: 50 + 4 + 18 + 2 });
+  });
+
+  it('a word further right opens the list further right', () => {
+    const near = placeSuggestions(bar, { left: 10, top: 4, lineHeight: 18 }, { left: 0, top: 0 }, list, viewport);
+    const far = placeSuggestions(bar, { left: 300, top: 4, lineHeight: 18 }, { left: 0, top: 0 }, list, viewport);
+    expect(far.left - near.left).toBe(290);
+  });
+
+  it('on the second line of the query, under that line', () => {
+    expect(placeSuggestions(bar, { left: 0, top: 22, lineHeight: 18 }, { left: 0, top: 0 }, list, viewport).top).toBe(50 + 22 + 18 + 2);
+  });
+
+  it('a scrolled query bar is taken into account', () => {
+    expect(placeSuggestions(bar, { left: 500, top: 60, lineHeight: 18 }, { left: 100, top: 40 }, list, viewport))
+      .toEqual({ left: 500, top: 50 + 20 + 18 + 2 });
+  });
+
+  it('never past the right edge of the window', () => {
+    expect(placeSuggestions(bar, { left: 950, top: 4, lineHeight: 18 }, { left: 0, top: 0 }, list, viewport).left).toBe(1000 - 200 - 4);
+  });
+
+  it('above the word when there is no room below', () => {
+    const low = { left: 100, top: 700 };
+    expect(placeSuggestions(low, { left: 0, top: 4, lineHeight: 18 }, { left: 0, top: 0 }, list, viewport).top).toBe(704 - 150 - 2);
+  });
+});
+
+describe('The suggestion list in the webview', () => {
+  let mods;
+  let input;
+
+  beforeEach(async () => {
+    vi.resetModules();
+    const dom = new JSDOM(`
+      <div id="app">
+        <textarea id="queryInput"></textarea>
+        <div class="table-wrapper"><table><thead id="tableHeader"></thead><tbody id="tableBody"></tbody></table></div>
+        <div id="tableContainer"></div><div id="loadingContainer"></div>
+        <span id="stats"></span><input id="searchInput" />
+      </div>`, { pretendToBeVisual: true });
+    global.window = dom.window;
+    global.document = dom.window.document;
+    global.HTMLElement = dom.window.HTMLElement;
+    global.Event = dom.window.Event;
+    global.requestAnimationFrame = (cb) => setTimeout(cb, 0);
+    global.acquireVsCodeApi = () => ({ postMessage: () => {}, getState: () => undefined, setState: () => {} });
+    mods = {
+      dataPage: await import('../../media/src/data/data-page.js'),
+      query: await import('../../media/src/query/query.js'),
+      state: await import('../../media/src/core/state.js'),
+    };
+    input = document.getElementById('queryInput');
+  });
+
+  const page = (extra) => ({
+    headers: ['id', 'first_name', 'amount'], columnTypes: ['BIGINT', 'VARCHAR', 'DOUBLE'], rows: [], rowids: [],
+    totalRows: 0, filteredRows: 0, delimiter: 'Comma', fileName: 'people.csv', fileSize: 0, tableName: 'people',
+    sort: { columnIndex: -1, direction: 'none' }, filters: {}, searchTerm: '', isDirty: false, ...extra,
+  });
+
+  function type(text) {
+    input.value = text;
+    input.setSelectionRange(text.length, text.length);
+    mods.query.showAutocomplete(input);
+    return [...document.querySelectorAll('.ac-item')].map(el => ({ text: el.firstChild.textContent, badge: el.querySelector('.ac-badge')?.textContent }));
+  }
+
+  it('after a query result is shown, the file columns are suggested (not the result columns)', () => {
+    mods.dataPage.applyDataPage(page(), { setOriginalHeaders: true });
+    mods.dataPage.applyDataPage(page({ headers: ['first_name', 'n'], isQueryResult: true }), { setOriginalHeaders: true });
+    const items = type('SELECT * FROM people WHERE am').map(i => i.text);
+    expect(items).toContain('amount');
+    expect(type('SELECT n').map(i => i.text)).not.toContain('n');
+  });
+
+  it('each suggestion shows what it is', () => {
+    mods.dataPage.applyDataPage(page(), { setOriginalHeaders: true });
+    expect(type('SELECT * FROM pe')).toContainEqual({ text: 'people', badge: 'table' });
+    expect(type('SELECT * FROM people WHERE am')).toContainEqual({ text: 'amount', badge: 'column' });
+    expect(type('SELECT upp')).toContainEqual({ text: 'upper', badge: 'function' });
+  });
+
+  it('a function is inserted with its parentheses, the cursor inside', () => {
+    mods.dataPage.applyDataPage(page(), { setOriginalHeaders: true });
+    type('SELECT upp');
+    mods.query.handleAutocompleteKeydown(new window.KeyboardEvent('keydown', { key: 'Tab' }));
+    expect(input.value).toBe('SELECT upper()');
+    expect(input.selectionStart).toBe('SELECT upper('.length);
+  });
+
+  it('a column is inserted followed by a space', () => {
+    mods.dataPage.applyDataPage(page(), { setOriginalHeaders: true });
+    type('SELECT * FROM people WHERE am');
+    mods.query.handleAutocompleteKeydown(new window.KeyboardEvent('keydown', { key: 'Enter' }));
+    expect(input.value).toBe('SELECT * FROM people WHERE amount ');
+  });
+});

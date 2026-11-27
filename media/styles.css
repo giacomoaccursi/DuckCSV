@@ -409,7 +409,9 @@ body {
     border: 1px solid var(--border-color);
     border-radius: 2px;
     box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
-    max-height: 200px;
+    min-width: 180px;
+    max-width: 420px;
+    max-height: 240px;
     overflow-y: auto;
     padding: 4px 0;
 }
