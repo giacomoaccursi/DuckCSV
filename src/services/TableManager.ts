@@ -190,7 +190,7 @@ export class TableManager {
     this.usedNames.add(tableName);
     // Paths DuckDB could read as glob patterns ({a,b}, *, [1], (1)…) are read
     // through a plain-named temporary alias (see shared/safeSourcePath.ts)
-    const load = (copy: boolean) => withSafeSourcePath(uri.fsPath, async (readPath, kind) => {
+    const load = (copy: boolean) => withSafeSourcePath(uri.fsPath, async (readPath) => {
       const rawPath = readPath.replace(/\\/g, '/');
       const literal = rawPath.replace(/'/g, "''");
       // Only if even the alias isn't plain (unusual temp folder): escape as before
@@ -198,8 +198,11 @@ export class TableManager {
       try {
         return await this.createTableFromFile(uri, tableName, rawPath, sqlPath, isParquet, knownMtime);
       } finally {
-        // Release DuckDB's handle on the alias before it is removed
-        if (kind !== 'direct') { await this.engine.dropFile?.(rawPath).catch(() => { /* best effort */ }); }
+        // Release DuckDB's handle on the file (opened for reading AND writing):
+        // on Windows a file left open can't be removed with its folder, and
+        // other programs (Excel) see it as in use; an alias must be released
+        // before it is removed
+        await this.engine.dropFile?.(rawPath).catch(() => { /* best effort */ });
       }
     }, undefined, { copy });
     try {

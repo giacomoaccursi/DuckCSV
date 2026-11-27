@@ -126,6 +126,12 @@ async function initialize(msg: InitRequest): Promise<string[]> {
   db.open({ query: { castBigIntToDouble: true } });
   conn = db.connect();
 
+  // DuckDB's file cache can't tell that a file was replaced (DuckDB-WASM under
+  // Node reports no modification time): a Parquet file saved by DuckCSV then
+  // failed to be read again ("Invalid data"). Every table is in memory
+  // anyway, so the cache gains nothing.
+  conn.query('SET enable_external_file_cache = false');
+
   if (extensionRepository) {
     conn.query(`SET custom_extension_repository = '${extensionRepository.replace(/'/g, "''")}'`);
   }
@@ -292,7 +298,8 @@ function exportParquet(msg: ExportParquetRequest): void {
   let buffer: Uint8Array | null = null;
   let error: string | undefined;
   try {
-    conn.query(`COPY (${query}) TO '${file.replace(/'/g, "''")}' (FORMAT PARQUET, COMPRESSION ${compression})`);
+    // Forward slashes: DuckDB reads "\" in a path as an escape on Windows
+    conn.query(`COPY (${query}) TO '${file.replace(/\\/g, '/').replace(/'/g, "''")}' (FORMAT PARQUET, COMPRESSION ${compression})`);
     buffer = db.copyFileToBuffer(file);
   } catch (err: unknown) {
     error = err instanceof Error ? err.message : 'Parquet export failed';
