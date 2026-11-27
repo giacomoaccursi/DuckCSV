@@ -478,7 +478,7 @@ export class CsvPreviewPanel extends BasePanel {
       // The view needs no rebuild: values are read from the table, and each
       // command keeps the view's rows up to date (see TableManager)
       const cmd = await this.commandHistory.undo();
-      this.reportStaleColumns(await this.inlineQuery.syncRowsFromBase(cmd?.rowids ?? []));
+      await this.followRowsInResult(cmd);
       this.markDirty();
       await this.sendCurrentPage();
     } catch (error: unknown) {
@@ -490,7 +490,7 @@ export class CsvPreviewPanel extends BasePanel {
     if (!this.commandHistory.canRedo()) { return; }
     try {
       const cmd = await this.commandHistory.redo();
-      this.reportStaleColumns(await this.inlineQuery.syncRowsFromBase(cmd?.rowids ?? []));
+      await this.followRowsInResult(cmd);
       this.markDirty();
       await this.sendCurrentPage();
     } catch (error: unknown) {
@@ -505,6 +505,29 @@ export class CsvPreviewPanel extends BasePanel {
    */
   private reloadIfChanged(): Promise<void> {
     return this.serialize(() => this.reloadIfChangedNow());
+  }
+
+  /**
+   * After undo/redo changed the file while a query result is shown: rows
+   * edited → copy their new values into the result; rows added or removed →
+   * run the query again, so the result holds exactly the rows the query
+   * selects now (WHERE, ORDER BY, LIMIT…), not a removed row left empty.
+   * The grid's sort, filters and search on the result are kept.
+   */
+  private async followRowsInResult(cmd: Command | null): Promise<void> {
+    if (!cmd || !this.inlineQuery.isActive()) { return; }
+    const rowsChanged = cmd instanceof InsertRowCommand || cmd instanceof DeleteRowsCommand;
+    if (!rowsChanged) {
+      this.reportStaleColumns(await this.inlineQuery.syncRowsFromBase(cmd.rowids));
+      return;
+    }
+    const sql = this.inlineQuery.getQuery()!;
+    const result = await this.inlineQuery.executeInline(sql, this.getInlineEditBase());
+    if (result.error) {
+      // The query no longer runs: back to the table data, and say why
+      await this.inlineQuery.clear();
+      this.postMessage({ type: 'queryError', message: result.error });
+    }
   }
 
   private async reloadIfChangedNow(): Promise<void> {

@@ -298,6 +298,99 @@ describe('Inline query editability', () => {
   // ─── Behaviour while the result is shown ─────────────────────────────────
 
   describe('while the result is shown', () => {
+    /** Rows of the result as the grid shows them, and the grid's row count. */
+    async function shown(panel = p) {
+      const page = (await panel.fetchPage(0, 100))!;
+      return { rows: page.rows, count: panel.last('dataPage').data.filteredRows as number };
+    }
+
+    it('undo of an insert removes the row from the result too (no empty row left)', async () => {
+      await p.send({ type: 'addRow' });
+      const added = (await p.fetchPage(0, 100))!;
+      await p.send({ type: 'editCell', rowid: added.rowids[added.rowids.length - 1], columnIndex: 1, value: 'New' });
+      const sql = "SELECT name, city FROM people WHERE name = 'New' OR id = 1";
+      expect((await runInline(sql)).rows).toEqual([['Alice', 'Rome'], ['New', '']]);
+
+      await p.send({ type: 'undo' }); // the name
+      await p.send({ type: 'undo' }); // the row
+      expect(p.last('error')).toBeUndefined();
+      const after = await shown();
+      expect(after.rows).toEqual(await direct(sql));
+      expect(after.rows).toEqual([['Alice', 'Rome']]);
+      expect(after.count).toBe(1);
+
+      // Redo puts the row back in the file. It comes back empty, so the query
+      // doesn't select it; redoing the name is an edit, and edits never add or
+      // remove rows of the result (as when editing in the result itself)
+      await p.send({ type: 'redo' });
+      expect((await shown()).rows).toEqual([['Alice', 'Rome']]);
+      await p.send({ type: 'redo' });
+      expect((await shown()).rows).toEqual([['Alice', 'Rome']]);
+      expect(await saveAndRead()).toEqual([...ORIGINAL, ['', 'New', '', '']]);
+      // Running the query again shows it
+      expect((await runInline(sql)).rows).toEqual([['Alice', 'Rome'], ['New', '']]);
+    });
+
+    it('undo of a delete shows the row again only if the query selects it', async () => {
+      await p.send({ type: 'deleteRows', rowids: [0, 2] }); // Alice (Rome), Carol (no city)
+      const sql = "SELECT id, name FROM people WHERE city = 'Rome' OR city = 'Milan' ORDER BY id";
+      expect((await runInline(sql)).rows).toEqual([['2', 'Bob'], ['4', 'Bob']]);
+
+      await p.send({ type: 'undo' });
+      const after = await shown();
+      expect(after.rows).toEqual([['1', 'Alice'], ['2', 'Bob'], ['4', 'Bob']]); // not Carol
+      expect(after.count).toBe(3);
+      expect(after.rows).toEqual(await direct(sql));
+    });
+
+    it('rows coming back follow ORDER BY and LIMIT exactly like the query', async () => {
+      await p.send({ type: 'deleteRows', rowids: [0] });
+      const sql = 'SELECT id, name FROM people ORDER BY id LIMIT 2';
+      expect((await runInline(sql)).rows).toEqual([['2', 'Bob'], ['3', 'Carol']]);
+      await p.send({ type: 'undo' });
+      expect((await shown()).rows).toEqual([['1', 'Alice'], ['2', 'Bob']]);
+    });
+
+    it('after the rows changed, the result keeps its sort, editability and edits the right cell', async () => {
+      await p.send({ type: 'deleteRows', rowids: [4] }); // Eve
+      const result = await runInline('SELECT name, upper(name) AS shout, city FROM people');
+      expect(result.editable).toEqual([true, false, true]);
+      await p.send({ type: 'sort', columnIndex: 0, direction: 'desc' });
+
+      await p.send({ type: 'undo' }); // Eve is back
+      const grid = p.last('dataPage').data;
+      expect(grid.sort).toEqual({ columnIndex: 0, direction: 'desc' });
+      expect(grid.editableColumns).toEqual([true, false, true]);
+      const page = (await p.fetchPage(0, 10))!;
+      expect(page.rows.map(r => r[0])).toEqual(['Eve', 'Carol', 'Bob', 'Bob', 'Alice']);
+
+      await p.send({ type: 'editCell', rowid: page.rowids[0], columnIndex: 2, value: 'Bari' }); // Eve
+      expect(p.last('error')).toBeUndefined();
+      expect((await p.fetchPage(0, 10))!.rows[0]).toEqual(['Eve', 'EVE', 'Bari']);
+      expect(diff(await saveAndRead())).toEqual([[5, 'city', 'Bari']]);
+    });
+
+    it('if the query can no longer run, the table data is shown with the error', async () => {
+      await p.send({ type: 'deleteRows', rowids: [4] });
+      await runInline('SELECT name FROM people');
+      vi.spyOn(InlineQueryManager.prototype, 'executeInline').mockResolvedValueOnce({ tempTableName: '', error: 'boom' });
+      p.clearMessages();
+      await p.send({ type: 'undo' });
+      expect(p.last('queryError')?.message).toBe('boom');
+      const grid = p.last('dataPage').data;
+      expect(grid.isQueryResult).toBeFalsy();
+      expect(grid.filteredRows).toBe(5); // the table, Eve back
+    });
+
+    it('undo of an edit does not run the query again', async () => {
+      const result = await runInline('SELECT name, city FROM people ORDER BY id');
+      await p.send({ type: 'editCell', rowid: result.rowids[0], columnIndex: 1, value: 'Bari' });
+      const spy = vi.spyOn(engine, 'query');
+      await p.send({ type: 'undo' });
+      expect(spy.mock.calls.filter(c => /^CREATE TEMP TABLE "__inline_qr_/.test(String(c[0])))).toEqual([]);
+      spy.mockRestore();
+    });
+
     it('undo and redo update the displayed result', async () => {
       const result = await runInline('SELECT name, city FROM people ORDER BY id');
       await p.send({ type: 'editCell', rowid: result.rowids[1], columnIndex: 1, value: 'Turin' });

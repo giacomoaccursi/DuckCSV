@@ -41,6 +41,8 @@ const DEFAULT_LAYERS: EditabilityLayers = { plan: planEditableQuery, verify: ver
 
 export class InlineQueryManager {
   private inlineTable: string | null = null;
+  /** The query shown (as written by the user), to run it again. */
+  private query: string | null = null;
   /** Per result column: index of the base column it edits, or null (read-only). */
   private editMap: (number | null)[] | null = null;
   private editBase: string | null = null;
@@ -58,6 +60,11 @@ export class InlineQueryManager {
   /** Whether an inline query is currently active. */
   isActive(): boolean {
     return this.inlineTable !== null;
+  }
+
+  /** The query of the result shown, or null if none. */
+  getQuery(): string | null {
+    return this.inlineTable ? this.query : null;
   }
 
   /** Get the active inline table name, or null if none. */
@@ -131,6 +138,7 @@ export class InlineQueryManager {
     await this.clear();
 
     this.inlineTable = tempName;
+    this.query = original;
     this.editMap = map && map.some(c => c !== null) ? map : null;
     this.editBase = this.editMap ? editBase!.name : null;
     // A column the data check turned read-only can't follow edits either
@@ -270,6 +278,7 @@ export class InlineQueryManager {
       this.tableManager.unregisterTable(this.inlineTable);
       this.inlineTable = null;
     }
+    this.query = null;
     this.editMap = null;
     this.editBase = null;
     this.refresh = [];
@@ -281,6 +290,7 @@ export class InlineQueryManager {
       this.tableManager.unregisterTable(this.inlineTable);
       this.inlineTable = null;
     }
+    this.query = null;
     this.editMap = null;
     this.editBase = null;
     this.tableManager.invalidateView();
