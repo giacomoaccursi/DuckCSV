@@ -59,8 +59,6 @@ export class InsertRowCommand implements Command {
     private readonly at?: { rowid: number; position: 'above' | 'below' }
   ) {}
 
-  getInsertedRowid(): number { return this.inserted?.id ?? -1; }
-
   get rowids(): number[] { return this.inserted ? [this.inserted.id] : []; }
 
   async execute(): Promise<void> {

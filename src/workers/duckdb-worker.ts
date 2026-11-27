@@ -11,7 +11,6 @@ import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { bundledExtensionNames, seedExtensionCache } from './bundledExtensions';
 
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const duckdb = require('@duckdb/duckdb-wasm/dist/duckdb-node-blocking.cjs');
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -49,13 +48,6 @@ interface InitResponse {
   bundledExtensions: string[];
 }
 
-interface RegisterFileRequest {
-  id: number;
-  type: 'registerFile';
-  virtualName: string;
-  content: string;
-}
-
 interface ExportParquetRequest {
   id: number;
   type: 'exportParquet';
@@ -76,7 +68,7 @@ interface CountStatementsRequest {
   sql: string;
 }
 
-type WorkerMessage = QueryRequest | InitRequest | RegisterFileRequest | ExportParquetRequest | DropFileRequest | CountStatementsRequest;
+type WorkerMessage = QueryRequest | InitRequest | ExportParquetRequest | DropFileRequest | CountStatementsRequest;
 
 // ─── State ───────────────────────────────────────────────────────────────────
 
@@ -99,10 +91,6 @@ parentPort?.on('message', async (msg: WorkerMessage) => {
 
     case 'query':
       executeQuery(msg);
-      break;
-
-    case 'registerFile':
-      registerFile(msg);
       break;
 
     case 'exportParquet':
@@ -245,19 +233,6 @@ function formatValue(val: any, isDate: boolean): string {
   }
 
   return String(val);
-}
-
-// ─── File Registration ───────────────────────────────────────────────────────
-
-function registerFile(msg: RegisterFileRequest): void {
-  const { id, virtualName, content } = msg;
-  try {
-    db.registerFileText(virtualName, content);
-    parentPort?.postMessage({ id, type: 'result', columns: [], columnTypes: [], rows: [], numRows: 0 });
-  } catch (err: unknown) {
-    const error = err instanceof Error ? err.message : 'Failed to register file';
-    parentPort?.postMessage({ id, type: 'result', columns: [], columnTypes: [], rows: [], numRows: 0, error });
-  }
 }
 
 // ─── File Cache ──────────────────────────────────────────────────────────────

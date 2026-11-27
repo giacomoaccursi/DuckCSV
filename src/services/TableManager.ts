@@ -1,8 +1,11 @@
 /**
  * TableManager — manages loading/dropping tables, metadata, data pages, and mutations.
  *
- * Uses a materialized view (temp table with __pos column) for fast positional pagination.
- * The view is cached and only rebuilt when sort/filter changes or after structural mutations.
+ * Sorted / filtered / searched grids (and the file order after positional
+ * inserts) are read through a "view": a temp table mapping each displayed
+ * position to a row (__pos → __key = the table's rowid). Values are always
+ * read from the table itself; pages are read by position range. The view is
+ * rebuilt only when the sort / filter / search changes or rows come back.
  *
  * Row identity: tables loaded from files get two internal columns (see
  * shared/internalColumns.ts): a stable row id, used by every mutation and sent
@@ -10,10 +13,10 @@
  * The table is never rebuilt, so ids never change.
  *
  * Mutation strategy:
- * - updateCell: UPDATE in-place on both table and view (no rebuild)
- * - addRow (append): INSERT at the last position + append to view
- * - addRowAt (positional): INSERT at the midpoint position + view invalidated
- * - deleteRows: DELETE from both table and view
+ * - updateCell: UPDATE in the table (the view is untouched: rows stay where they are)
+ * - addRow (append): INSERT at the last position + append to the view
+ * - addRowAt (positional): INSERT at the midpoint position + view rebuilt on next read
+ * - deleteRows: DELETE from the table and the view (the view keeps a gap, see viewGaps)
  * - restoreRows (undo of delete / redo of insert): INSERT with the same id and position
  */
 
@@ -1042,10 +1045,6 @@ export class TableManager {
       pos: Number(r[1]),
       values: meta.headers.map((_, i) => (r[3 + i * 2] === 'true' ? null : r[2 + i * 2])),
     }));
-  }
-
-  async deleteRow(tableName: string, rowid: number): Promise<void> {
-    await this.deleteRows(tableName, [rowid]);
   }
 
   async deleteRows(tableName: string, rowids: number[]): Promise<void> {

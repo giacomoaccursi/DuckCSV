@@ -83,14 +83,6 @@ export class DuckDbEngine implements vscode.Disposable, IQueryEngine {
   }
 
   /**
-   * Register a file in DuckDB's virtual filesystem.
-   * This bypasses DuckDB's file cache so re-reads pick up changes from disk.
-   */
-  async registerFile(virtualName: string, content: string): Promise<void> {
-    await this.send(this.pending, id => ({ type: 'registerFile', id, virtualName, content }));
-  }
-
-  /**
    * Forget DuckDB's cached contents for a file so the next read sees the
    * current file on disk. Cheap, and does not affect any other table.
    */
