@@ -18,6 +18,33 @@ import { basename, dirname, join } from 'path';
 export type WriteChunk = (chunk: string | Uint8Array) => Promise<void>;
 
 /**
+ * Windows refuses to replace a file another program holds open without
+ * sharing it (Excel with a CSV open) and, for a moment, one an antivirus or
+ * the search indexer is reading: retry a few times (about 1.5 s in all).
+ */
+const RENAME_RETRY_DELAYS_MS = [50, 100, 200, 400, 750];
+const HELD_ERROR_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+
+async function renameRetrying(from: string, to: string): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await rename(from, to);
+      return;
+    } catch (err: unknown) {
+      const code = (err as NodeJS.ErrnoException).code ?? '';
+      if (!HELD_ERROR_CODES.has(code)) { throw err; }
+      if (attempt >= RENAME_RETRY_DELAYS_MS.length) {
+        throw new Error(
+          `Cannot save "${basename(to)}": the file is in use by another program or can't be replaced (${code}). ` +
+          'If it is open elsewhere (for example in Excel), close it there and save again.'
+        );
+      }
+      await new Promise(resolve => setTimeout(resolve, RENAME_RETRY_DELAYS_MS[attempt]));
+    }
+  }
+}
+
+/**
  * Replace `targetPath` atomically with a file produced by `writeTemp`, which
  * receives the path of a not-yet-existing temporary file next to the target
  * and must create it (e.g. DuckDB's COPY TO).
@@ -48,7 +75,7 @@ export async function replaceFileAtomic(targetPath: string, writeTemp: (tempPath
       // Keep owner/group when allowed (always a no-op for the file's own user)
       await chown(tmp, existing.uid, existing.gid).catch(() => { /* not permitted: keep ours */ });
     }
-    await rename(tmp, realTarget);
+    await renameRetrying(tmp, realTarget);
     renamed = true;
   } finally {
     if (!renamed) {
