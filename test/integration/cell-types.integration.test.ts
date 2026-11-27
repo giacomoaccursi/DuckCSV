@@ -104,6 +104,70 @@ describe('Editing cells of typed columns', () => {
     expect(await cell(0, 'amount')).toBe('n/a');
   });
 
+  describe('a number is never rounded to fit the column', () => {
+    async function withIntegerColumn() {
+      const path = join(tmp, 'ints.csv');
+      writeFileSync(path, 'id,qty\n1,10\n2,20\n3,30\n');
+      const m = await tm.loadTable(vscode.Uri.file(path) as any, 'ints');
+      const ids = (await tm.getDataPage('ints', { filters: {}, sort: { columnIndex: -1, direction: 'none' }, searchTerm: '', offset: 0, limit: 10 })).rowids;
+      const value = async (row: number) => (await engine.query(`SELECT CAST(qty AS VARCHAR) FROM ints WHERE "__duckcsv_row_id" = ${ids[row]}`)).rows[0][0];
+      const type = async () => (await engine.query(`SELECT data_type FROM information_schema.columns WHERE table_name = 'ints' AND column_name = 'qty'`)).rows[0][0];
+      return { m, ids, value, type };
+    }
+
+    it('3.5 typed into an integer column is kept as 3.5 (the column becomes text)', async () => {
+      const { ids, value, type } = await withIntegerColumn();
+      expect(await type()).toBe('BIGINT');
+      await tm.updateCell('ints', ids[0], 1, '3.5');
+      expect(await value(0)).toBe('3.5');
+      expect(await type()).toBe('VARCHAR');
+      await tm.updateCell('ints', ids[1], 1, '-0.5');
+      expect(await value(1)).toBe('-0.5');
+    });
+
+    it('integers written differently still fit (and keep the column numeric)', async () => {
+      const { ids, value, type } = await withIntegerColumn();
+      for (const v of ['42', '-7', '1.0', '9007199254740993']) {
+        await tm.updateCell('ints', ids[0], 1, v);
+        expect(await type(), v).toBe('BIGINT');
+      }
+      expect(await value(0)).toBe('9007199254740993');
+    });
+
+    it('the column does not go back to integers while it holds 3.5', async () => {
+      const { m, ids, value, type } = await withIntegerColumn();
+      await tm.updateCell('ints', ids[0], 1, 'n/a'); // text: the column becomes VARCHAR
+      await tm.updateCell('ints', ids[1], 1, '3.5');
+      await tm.updateCell('ints', ids[0], 1, '11'); // every value numeric again... but 3.5 isn't an integer
+      expect(await type()).toBe('VARCHAR');
+      expect(m.columnTypes[1]).toBe('VARCHAR');
+      expect(await value(1)).toBe('3.5');
+      await tm.updateCell('ints', ids[1], 1, '21'); // now they all are
+      expect(await type()).toBe('BIGINT');
+      expect([await value(0), await value(1), await value(2)]).toEqual(['11', '21', '30']);
+    });
+
+    it('a floating-point column keeps every digit typed (9007199254740993 is not ...992)', async () => {
+      await tm.updateCell('typed', rowids[0], 1, '0.1');
+      expect(await types()).toEqual(['DOUBLE', 'DATE']);
+      await tm.updateCell('typed', rowids[0], 1, '1e300');
+      expect(await types()).toEqual(['DOUBLE', 'DATE']);
+      await tm.updateCell('typed', rowids[0], 1, '9007199254740993');
+      expect(await cell(0, 'amount')).toBe('9007199254740993');
+      expect(await types()).toEqual(['VARCHAR', 'DATE']);
+    });
+
+    it('a decimal column keeps every digit typed (3.555 is not 3.56)', async () => {
+      await engine.query(`ALTER TABLE typed ALTER COLUMN amount TYPE DECIMAL(18,2)`);
+      meta.columnTypes[1] = 'DECIMAL(18,2)';
+      meta.originalTypes[1] = 'DECIMAL(18,2)';
+      await tm.updateCell('typed', rowids[0], 1, '3.55');
+      expect(await cell(0, 'amount')).toBe('3.55');
+      await tm.updateCell('typed', rowids[0], 1, '3.555');
+      expect(await cell(0, 'amount')).toBe('3.555');
+    });
+  });
+
   it('a text column keeps an empty string as typed', async () => {
     await tm.updateCell('typed', rowids[0], 3, '');
     expect(await cell(0, 'name')).toBe('');

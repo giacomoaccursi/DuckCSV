@@ -1202,12 +1202,33 @@ export class TableManager {
 
   // ─── Type Helpers ────────────────────────────────────────────────────────
 
+  /**
+   * SQL condition: the text `expr` can be stored as `type` without changing
+   * its value. TRY_CAST alone rounds ('3.5' AS BIGINT is 4, '3.555' AS
+   * DECIMAL(18,2) is 3.56, 9007199254740993 AS DOUBLE is ...992): for
+   * numbers, the number stored must equal the number written. If that can't
+   * be decided, it doesn't fit (the column becomes text, nothing is lost).
+   */
+  private fitsTypeSql(expr: string, type: string): string {
+    const cast = `TRY_CAST(${expr} AS ${type})`;
+    const exact = `TRY_CAST(${expr} AS DECIMAL(38,12))`;
+    if (/^(U?(TINY|SMALL|BIG|HUGE)?INT(EGER)?|DECIMAL\(\d+,\d+\))$/.test(type)) {
+      return `coalesce(TRY(${cast} IS NOT NULL AND ${exact} = ${cast}), false)`;
+    }
+    if (type === 'DOUBLE' || type === 'FLOAT') {
+      // The value shown for the stored number (its shortest text) must be the
+      // number written; values beyond DECIMAL(38,12) (1e300, inf) are kept as is
+      return `coalesce(TRY(${cast} IS NOT NULL AND (${exact} IS NULL OR ${exact} = TRY_CAST(CAST(${cast} AS VARCHAR) AS DECIMAL(38,12)))), false)`;
+    }
+    return `(${cast} IS NOT NULL)`;
+  }
+
   private async isTypeIncompatible(escapedValue: string, currentType: string, rawValue: string): Promise<boolean> {
     if (!currentType || currentType === 'VARCHAR') { return false; }
     if (rawValue === '') { return false; }
     try {
       const check = await this.engine.query(
-        `SELECT TRY_CAST('${escapedValue}' AS ${currentType}) IS NOT NULL as ok`
+        `SELECT ${this.fitsTypeSql(`'${escapedValue}'`, currentType)} as ok`
       );
       return check.rows[0][0] !== 'true';
     } catch {
@@ -1237,7 +1258,7 @@ export class TableManager {
       const escaped = newValue.replace(/'/g, "''");
       try {
         const check = await this.engine.query(
-          `SELECT TRY_CAST('${escaped}' AS ${originalType}) IS NOT NULL as ok`
+          `SELECT ${this.fitsTypeSql(`'${escaped}'`, originalType)} as ok`
         );
         if (check.rows[0][0] !== 'true') { return false; }
       } catch { return false; }
@@ -1248,7 +1269,7 @@ export class TableManager {
     const quoted = this.q(tableName);
     try {
       const check = await this.engine.query(
-        `SELECT COUNT(*) = COUNT(TRY_CAST(${colName} AS ${originalType})) as ok FROM ${quoted} WHERE ${colName} IS NOT NULL AND ${colName} != ''`
+        `SELECT bool_and(${this.fitsTypeSql(colName, originalType)}) IS NOT FALSE as ok FROM ${quoted} WHERE ${colName} IS NOT NULL AND ${colName} != ''`
       );
       if (check.rows[0][0] === 'true') {
         // Convert empty strings to NULL before tightening (ALTER fails on '')
