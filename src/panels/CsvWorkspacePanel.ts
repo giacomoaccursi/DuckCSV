@@ -13,6 +13,7 @@ import { WebviewMessage, DataPagePayload, TableInfo } from '../types';
 import { EngineRestartReason } from '../services/IQueryEngine';
 import { buildWorkspaceHtml } from './buildWorkspaceHtml';
 import { BasePanel } from './BasePanel';
+import { fileNameOf } from '../shared/fileName';
 
 export class CsvWorkspacePanel extends BasePanel {
   private static readonly viewType = 'csvWorkspace';
@@ -160,7 +161,7 @@ export class CsvWorkspacePanel extends BasePanel {
   // ─── Workspace-specific Logic ────────────────────────────────────────────
 
   private async addTableFromUri(uri: vscode.Uri): Promise<void> {
-    const fileName = uri.fsPath.split('/').pop() || 'file';
+    const fileName = fileNameOf(uri.fsPath) || 'file';
     this.clearInlineQuery();
     this.postMessage({ type: 'loading', loading: true, message: `Loading ${fileName}...` });
 

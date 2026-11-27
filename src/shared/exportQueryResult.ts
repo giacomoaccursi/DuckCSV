@@ -5,6 +5,7 @@
 
 import * as vscode from 'vscode';
 import { quoteCsvField } from './csvUtils';
+import { fileNameOf } from './fileName';
 
 export async function exportQueryResultToFile(headers: string[], rows: string[][]): Promise<void> {
   const uri = await vscode.window.showSaveDialog({
@@ -23,5 +24,5 @@ export async function exportQueryResultToFile(headers: string[], rows: string[][
 
   const content = Buffer.from(lines.join('\n') + '\n', 'utf8');
   await vscode.workspace.fs.writeFile(uri, content);
-  vscode.window.showInformationMessage(`Exported ${rows.length} rows to ${uri.fsPath.split('/').pop()}`);
+  vscode.window.showInformationMessage(`Exported ${rows.length} rows to ${fileNameOf(uri.fsPath)}`);
 }

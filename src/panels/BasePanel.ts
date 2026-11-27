@@ -23,6 +23,7 @@ import { exportQueryResultToFile } from '../shared/exportQueryResult';
 import { WebviewMessage, ExtensionMessage, DataPagePayload } from '../types';
 import { QueryHistoryService } from '../services/QueryHistoryService';
 import { ColumnProfilePanel } from './ColumnProfilePanel';
+import { baseNameOf } from '../shared/fileName';
 
 export abstract class BasePanel {
   protected readonly panel: vscode.WebviewPanel;
@@ -271,7 +272,7 @@ export abstract class BasePanel {
 
     if (mode === 'side') {
       const meta = this.tableManager.getTableMeta(tableName || '');
-      const sourceFileName = meta?.filePath ? meta.filePath.split('/').pop()?.replace(/\.[^.]+$/, '') : 'query';
+      const sourceFileName = meta?.filePath ? baseNameOf(meta.filePath) : 'query';
       await this.sidePanelOpener.open(this.extensionUri, this.engine, sql, sourceFileName);
       return;
     }
@@ -292,7 +293,7 @@ export abstract class BasePanel {
     const inlineTable = this.inlineQuery.getActiveTable();
     if (inlineTable) {
       const meta = this.tableManager.getTableMeta(this.getActiveTableName());
-      const baseName = meta?.filePath ? meta.filePath.split('/').pop()?.replace(/\.[^.]+$/, '') : 'query';
+      const baseName = meta?.filePath ? baseNameOf(meta.filePath) : 'query';
       const uri = await pickFormatAndSave({ defaultName: `${baseName}_query_result` });
       if (!uri) { return; }
       try {
