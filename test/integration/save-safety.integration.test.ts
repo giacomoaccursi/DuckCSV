@@ -33,6 +33,8 @@ vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
 const extUri = vscode.Uri.file('/fake-extension');
 const CONTENT = 'id,name\n1,Alice\n2,Bob\n';
 const isRoot = typeof process.getuid === 'function' && process.getuid() === 0;
+// Windows has no POSIX permissions: only a read-only flag (chmod 0o444), no folder permissions
+const isWindows = process.platform === 'win32';
 
 describe('Save safety', () => {
   let engine: DuckDbEngine;
@@ -140,7 +142,7 @@ describe('Save safety', () => {
       expect(leftovers()).toEqual([]);
     });
 
-    it.skipIf(isRoot)('an unwritable folder leaves the file intact and the error is reported', async () => {
+    it.skipIf(isRoot || isWindows)('an unwritable folder leaves the file intact and the error is reported', async () => {
       const dir = join(tmp, 'locked');
       const path = file('locked/people.csv');
       const p = await open(path);
@@ -155,7 +157,7 @@ describe('Save safety', () => {
       expect(leftovers(dir)).toEqual([]);
     });
 
-    it('keeps the file permissions', async () => {
+    it.skipIf(isWindows)('keeps the file permissions', async () => {
       const path = file('people.csv');
       chmodSync(path, 0o640);
       const p = await open(path);
