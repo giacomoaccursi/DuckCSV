@@ -69,18 +69,28 @@ export class SqlBuilder {
   }
 
   /**
-   * Build a WHERE clause from column filters and a search term. With the
-   * columns' current types, the search skips columns that can't contain the
-   * term (converting every value to text is most of the search's cost).
+   * Build a WHERE clause from column filters and a search term. `types` are
+   * the columns' current types (needed whenever there is a filter or a
+   * search): filter values are converted to them, and the search skips
+   * columns that can't contain the term (converting every value to text is
+   * most of the search's cost).
    */
   static buildWhere(filters: ColumnFilters, searchTerm: string, headers: string[], types?: (string | undefined)[]): string {
     const clauses: string[] = [];
 
     for (const [colIdx, values] of Object.entries(filters)) {
       if (values.length === 0) { continue; }
-      const colName = SqlBuilder.quote(headers[parseInt(colIdx, 10)]);
-      const escaped = values.map(v => `'${v.replace(/'/g, "''")}'`).join(', ');
-      clauses.push(`${colName} IN (${escaped})`);
+      const index = parseInt(colIdx, 10);
+      const colName = SqlBuilder.quote(headers[index]);
+      const type = types?.[index];
+      const literals = values.map(v => `'${v.replace(/'/g, "''")}'`);
+      // Values are the text shown (getUniqueValues). A value that no longer
+      // fits the column's type ('x' after it went back to numbers) must match
+      // nothing, not fail every query: TRY_CAST makes it NULL. Text columns and
+      // unknown types compare as text.
+      clauses.push(type && type !== 'VARCHAR'
+        ? `${colName} IN (${literals.map(l => `TRY_CAST(${l} AS ${type})`).join(', ')})`
+        : `CAST(${colName} AS VARCHAR) IN (${literals.join(', ')})`);
     }
 
     if (searchTerm) {

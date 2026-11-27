@@ -553,9 +553,12 @@ export class TableManager {
     return headers.map(h => byName.get(h));
   }
 
-  /** Column types for SqlBuilder.buildWhere, only needed when searching. */
-  private async searchTypes(tableName: string, searchTerm: string, headers: string[]): Promise<(string | undefined)[] | undefined> {
-    return searchTerm ? this.currentTypes(tableName, headers) : undefined;
+  /** Column types for SqlBuilder.buildWhere, only needed with a filter or a search. */
+  private async whereTypes(
+    tableName: string, filters: ColumnFilters, searchTerm: string, headers: string[]
+  ): Promise<(string | undefined)[] | undefined> {
+    const filtering = Object.values(filters).some(values => values.length > 0);
+    return searchTerm || filtering ? this.currentTypes(tableName, headers) : undefined;
   }
 
   async getColumnTypes(tableName: string): Promise<string[]> {
@@ -590,7 +593,7 @@ export class TableManager {
   ): Promise<number> {
     const meta = this.tables.get(tableName);
     const headers = meta ? meta.headers : await this.getHeaders(tableName);
-    const whereStr = SqlBuilder.buildWhere(params.filters, params.searchTerm, headers, await this.searchTypes(tableName, params.searchTerm, headers));
+    const whereStr = SqlBuilder.buildWhere(params.filters, params.searchTerm, headers, await this.whereTypes(tableName, params.filters, params.searchTerm, headers));
     if (!whereStr) { return meta ? meta.rowCount : this.getRowCount(tableName); }
     const result = await this.engine.query(`SELECT COUNT(*) FROM ${this.q(tableName)} ${whereStr}`);
     return Number(result.rows[0][0]);
@@ -610,7 +613,7 @@ export class TableManager {
   ): Promise<DataPage> {
     const meta = this.tables.get(tableName);
     const headers = meta ? meta.headers : await this.getHeaders(tableName);
-    const whereStr = SqlBuilder.buildWhere(params.filters, params.searchTerm, headers, await this.searchTypes(tableName, params.searchTerm, headers));
+    const whereStr = SqlBuilder.buildWhere(params.filters, params.searchTerm, headers, await this.whereTypes(tableName, params.filters, params.searchTerm, headers));
     const orderClause = SqlBuilder.buildOrderBy(params.sort, headers);
     // Fast path: no sort/filter/search and rows physically in position order
     // → read directly from table (skip view creation)
@@ -690,7 +693,7 @@ export class TableManager {
       const colIdx = parseInt(idx, 10);
       if (colIdx !== columnIndex) { otherFilters[colIdx] = values; }
     }
-    const baseWhere = SqlBuilder.buildWhere(otherFilters, searchTerm, headers, await this.searchTypes(tableName, searchTerm, headers));
+    const baseWhere = SqlBuilder.buildWhere(otherFilters, searchTerm, headers, await this.whereTypes(tableName, otherFilters, searchTerm, headers));
     const notNull = `${colName} IS NOT NULL`;
     const conditions = [notNull];
 
@@ -723,7 +726,7 @@ export class TableManager {
       const colIdx = parseInt(idx, 10);
       if (colIdx !== columnIndex) { otherFilters[colIdx] = values; }
     }
-    const baseWhere = SqlBuilder.buildWhere(otherFilters, searchTerm, headers, await this.searchTypes(tableName, searchTerm, headers));
+    const baseWhere = SqlBuilder.buildWhere(otherFilters, searchTerm, headers, await this.whereTypes(tableName, otherFilters, searchTerm, headers));
     // A column whose text can't contain the term has no matching value
     const [columnType] = await this.currentTypes(tableName, [headers[columnIndex]]);
     if (!SqlBuilder.canContain(columnType, valueTerm)) { return []; }
@@ -836,7 +839,7 @@ export class TableManager {
     // Select exactly the rows displayed at positions startRow..endRow: the same
     // source the grid pages come from (materialized view, or the table in
     // position order on the fast path), so ties in the sort can't differ.
-    const whereStr = SqlBuilder.buildWhere(filters, searchTerm, headers, await this.searchTypes(tableName, searchTerm, headers));
+    const whereStr = SqlBuilder.buildWhere(filters, searchTerm, headers, await this.whereTypes(tableName, filters, searchTerm, headers));
     const orderClause = SqlBuilder.buildOrderBy(sort, headers);
     const n = endRow - startRow + 1;
     let source: string;

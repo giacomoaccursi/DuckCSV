@@ -187,6 +187,39 @@ describe('Editing with filters, search and sorting', () => {
     });
   });
 
+  describe('a filter on a column whose type changes', () => {
+    it('filtering on a text value, then the column going back to numbers, breaks nothing', async () => {
+      await editShown('3', 'age', 'unknown'); // the column becomes text
+      await p.send({ type: 'setFilters', filters: { [COL.age]: ['unknown'] } });
+      expect((await view()).rows.map(r => r[COL.id])).toEqual(['3']);
+
+      await editShown('3', 'age', '35'); // every value is a number again: the column goes back to numbers
+      expect(p.last('cellEditConfirm').data.columnTypes[COL.age]).toBe('BIGINT');
+
+      // Pages, counts, deletes and new filters still work (nothing matches "unknown" now)
+      p.clearMessages();
+      await p.send({ type: 'sort', columnIndex: COL.name, direction: 'asc' });
+      expect(p.last('error')).toBeUndefined();
+      expect((await view()).rows).toEqual([]);
+      await p.send({ type: 'setFilters', filters: { [COL.age]: ['35', '25'] } });
+      expect((await view()).rows.map(r => r[COL.id])).toEqual(['2', '3']);
+      const { rowids } = await view();
+      await p.send({ type: 'deleteRow', rowid: rowids[0] });
+      expect(p.last('error')).toBeUndefined();
+      expect(p.last('rowMutation').data.filteredRows).toBe(1);
+    });
+
+    it('a numeric filter value matches the number as shown, compared as a number (fast)', async () => {
+      const spy = vi.spyOn(engine, 'query');
+      await p.send({ type: 'setFilters', filters: { [COL.age]: ['25', '41'] } });
+      expect((await view()).rows.map(r => r[COL.id])).toEqual(['2', '4']);
+      const sql = spy.mock.calls.map(c => String(c[0])).filter(q => /"age" IN|CAST\("age" AS VARCHAR\) IN/.test(q));
+      expect(sql.length).toBeGreaterThan(0);
+      expect(sql.every(q => q.includes(`"age" IN (TRY_CAST('25' AS BIGINT), TRY_CAST('41' AS BIGINT))`))).toBe(true);
+      spy.mockRestore();
+    });
+  });
+
   describe('undo and redo under a sort', () => {
     const ids = async () => (await view()).rows.map(r => r[COL.id]);
     /** Run `action` and return the views it rebuilt. */
