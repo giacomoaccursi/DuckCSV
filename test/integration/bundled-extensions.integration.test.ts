@@ -191,6 +191,14 @@ describe('Bundled DuckDB extensions', () => {
       expect(existsSync(join(before, '.duckdb', 'extensions', new URL(OFFLINE_REPOSITORY).host))).toBe(false);
     });
 
+    it("without bundled extensions either, the user's home directory is not used", async () => {
+      // DuckDB tries to download the missing extension (it never answers
+      // offline): where it would put it must be the private cache
+      const e = engine({ extensionsDir: join(tmpdir(), 'duckcsv-no-such-extensions') });
+      await withTimeout(e.query(`SELECT * FROM read_xlsx('x.xlsx')`), 3_000).catch(() => { /* hangs or fails: either way */ });
+      expect(existsSync(join(homedir(), '.duckdb', 'extensions', new URL(OFFLINE_REPOSITORY).host))).toBe(false);
+    });
+
     it('a corrupted cached extension is replaced', async () => {
       const cacheDir = tempCacheDir();
       const dir = cacheDirFor(cacheDir, OFFLINE_REPOSITORY, manifest.duckdbVersion, manifest.platform);

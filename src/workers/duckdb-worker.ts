@@ -161,15 +161,19 @@ async function initialize(msg: InitRequest): Promise<string[]> {
  * Returns the names of the extensions actually served from the bundle.
  */
 function useBundledExtensions(extensionsDir?: string, cacheDir?: string, repository?: string): string[] {
+  // DuckDB keeps extensions under the home folder: use the private cache, so
+  // the user's ~/.duckdb is never written, also when no bundled extension is
+  // available (DuckDB would download there). Must be the real 'os' module
+  // object (not an ES-module copy): DuckDB-WASM calls require('os').homedir()
+  // when it loads an extension. This only affects this worker thread.
+  if (cacheDir) {
+    const nodeOs = require('os') as typeof import('os');
+    nodeOs.homedir = () => cacheDir;
+  }
   if (!extensionsDir || !cacheDir) { return []; }
   try {
     const available = seedExtensionCache({ bundledDir: extensionsDir, cacheHome: cacheDir, repository });
     if (available === 0) { return []; }
-    // Must be the real 'os' module object (not an ES-module copy): DuckDB-WASM
-    // calls require('os').homedir() when it loads an extension. This only
-    // affects this worker thread; the extension host is untouched.
-    const nodeOs = require('os') as typeof import('os');
-    nodeOs.homedir = () => cacheDir;
     return bundledExtensionNames(extensionsDir);
   } catch (err: unknown) {
     console.warn('DuckCSV: bundled DuckDB extensions unavailable, falling back to downloads', err);
