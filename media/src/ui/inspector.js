@@ -5,7 +5,7 @@
  */
 
 import { sendMessage } from '../core/messaging.js';
-import { formatCompact } from './nested-format.js';
+import { formatCompact, parseType, shortType } from './nested-format.js';
 
 let panel = null;
 let onKeydown = null;
@@ -30,27 +30,143 @@ export function openInspector({ title, type, value, onSave }) {
   panel.setAttribute('role', 'dialog');
   panel.setAttribute('aria-label', title);
 
+  // The header stays short: a column's whole type can be hundreds of fields
+  // long (it has its own tab)
   const head = el('div', 'nested-inspector-head');
   const titles = el('div', 'nested-inspector-titles');
-  titles.append(el('div', 'nested-inspector-title', title), el('div', 'nested-inspector-type', type));
+  const typeLine = el('div', 'nested-inspector-type', `${shortType(type)} · ${countLabel(value)}`);
+  typeLine.title = type;
+  titles.append(el('div', 'nested-inspector-title', title), typeLine);
   head.appendChild(titles);
 
   const actions = el('div', 'nested-inspector-actions');
   const copy = button('Copy JSON', () => sendMessage({ type: 'copyToClipboard', text: JSON.stringify(value, null, 2) }));
   actions.appendChild(copy);
-  if (onSave) { actions.appendChild(button('Edit as JSON', () => showEditor(body, value, onSave))); }
+  if (onSave) { actions.appendChild(button('Edit as JSON', () => { showTab('value'); showEditor(body, value, onSave); })); }
   actions.appendChild(button('×', closeInspector, 'nested-inspector-close', 'Close (Esc)'));
   head.appendChild(actions);
 
+  // Value | Schema
+  const tabs = el('div', 'nested-inspector-tabs');
+  tabs.setAttribute('role', 'tablist');
+  const valueTab = tabButton('Value', () => showTab('value'));
+  const schemaTab = tabButton('Schema', () => showTab('schema'));
+  tabs.append(valueTab, schemaTab);
+
   const body = el('div', 'nested-inspector-body');
   body.appendChild(renderNode(null, value, 0));
-  panel.append(head, body);
+  const schema = el('div', 'nested-inspector-body nested-schema');
+  schema.hidden = true;
+  let schemaBuilt = false;
+  function showTab(name) {
+    const isSchema = name === 'schema';
+    if (isSchema && !schemaBuilt) { buildSchema(schema, type); schemaBuilt = true; }
+    body.hidden = isSchema;
+    schema.hidden = !isSchema;
+    valueTab.classList.toggle('active', !isSchema);
+    schemaTab.classList.toggle('active', isSchema);
+    valueTab.setAttribute('aria-selected', String(!isSchema));
+    schemaTab.setAttribute('aria-selected', String(isSchema));
+  }
+  showTab('value');
+  panel.append(head, tabs, body, schema);
   document.body.appendChild(panel);
 
   onKeydown = (e) => {
     if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeInspector(); }
   };
   document.addEventListener('keydown', onKeydown, true);
+}
+
+function countLabel(value) {
+  if (Array.isArray(value)) { return value.length === 1 ? '1 item' : `${value.length} items`; }
+  if (value !== null && typeof value === 'object') {
+    const n = Object.keys(value).length;
+    return n === 1 ? '1 field' : `${n} fields`;
+  }
+  return 'value';
+}
+
+function tabButton(label, onClick) {
+  const b = button(label, onClick, 'nested-inspector-tab');
+  b.setAttribute('role', 'tab');
+  return b;
+}
+
+/** The column's type as a tree of fields, with a filter on their names. */
+function buildSchema(container, type) {
+  const tree = parseType(type);
+  const filter = document.createElement('input');
+  filter.type = 'search';
+  filter.className = 'nested-schema-filter';
+  filter.placeholder = 'Filter fields';
+  filter.setAttribute('aria-label', 'Filter fields');
+  const root = el('div', 'nested-schema-tree');
+  const whole = el('div', 'nested-schema-whole');
+  const top = el('div', 'nested-leaf');
+  top.appendChild(el('span', 'nested-type', tree.type));
+  if (tree.fields) {
+    for (const field of tree.fields) { root.appendChild(renderField(field, 0)); }
+  } else {
+    root.appendChild(top);
+  }
+  // The type as DuckDB writes it, for a CAST or a CREATE TABLE
+  const copyType = button('Copy type', () => sendMessage({ type: 'copyToClipboard', text: type }));
+  whole.append(el('span', 'nested-count', `${countFields(tree)} fields`), copyType);
+  container.append(filter, whole, root);
+  filter.addEventListener('input', () => filterFields(root, filter.value.trim().toLowerCase()));
+}
+
+function countFields(node) {
+  return (node.fields || []).reduce((n, f) => n + 1 + countFields(f), 0);
+}
+
+function renderField(field, depth) {
+  const label = (row) => {
+    row.appendChild(el('span', 'nested-key', `${field.name}: `));
+    row.appendChild(el('span', 'nested-type', field.fields ? shortType(field.type) : field.type));
+  };
+  if (!field.fields) {
+    const row = el('div', 'nested-leaf nested-field');
+    row.dataset.name = field.name.toLowerCase();
+    label(row);
+    return row;
+  }
+  const node = document.createElement('details');
+  node.className = 'nested-node nested-field';
+  node.dataset.name = field.name.toLowerCase();
+  node.open = depth < 1;
+  const summary = document.createElement('summary');
+  label(summary);
+  summary.appendChild(el('span', 'nested-count', ` {${field.fields.length}}`));
+  node.appendChild(summary);
+  const children = el('div', 'nested-children');
+  for (const child of field.fields) { children.appendChild(renderField(child, depth + 1)); }
+  node.appendChild(children);
+  return node;
+}
+
+/** Show the fields whose name contains `term`, with the fields around them; open the way to them. */
+function filterFields(root, term) {
+  const visit = (node) => {
+    const own = term === '' || node.dataset.name.includes(term);
+    let inside = false;
+    const children = node.tagName === 'DETAILS' ? node.querySelector(':scope > .nested-children').children : [];
+    for (const child of children) {
+      // Under a matching field everything shows
+      if (own && term !== '') { showAll(child); inside = true; continue; }
+      if (visit(child)) { inside = true; }
+    }
+    const shown = own || inside;
+    node.hidden = !shown;
+    if (node.tagName === 'DETAILS' && term !== '') { node.open = inside && !own ? true : node.open; }
+    return shown;
+  };
+  const showAll = (node) => {
+    node.hidden = false;
+    if (node.tagName === 'DETAILS') { for (const c of node.querySelector(':scope > .nested-children').children) { showAll(c); } }
+  };
+  for (const child of root.children) { if (child.dataset.name !== undefined) { visit(child); } }
 }
 
 /** A tree node: objects and lists open/close (the first two levels start open). */

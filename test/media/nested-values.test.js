@@ -10,7 +10,7 @@
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { JSDOM } from 'jsdom';
-import { formatCompact, shortType } from '../../media/src/ui/nested-format.js';
+import { formatCompact, parseType, shortType } from '../../media/src/ui/nested-format.js';
 
 describe('Compact form of nested values', () => {
   it('strings are quoted, keys bare when they can be, null stays null', () => {
@@ -36,6 +36,30 @@ describe('Compact form of nested values', () => {
     expect(shortType('INTEGER[]')).toBe('INTEGER[]');
     expect(shortType('DECIMAL(18,3)')).toBe('DECIMAL(18,3)');
     expect(shortType('VARCHAR')).toBe('VARCHAR');
+  });
+});
+
+describe('Types as a tree of fields (Schema tab)', () => {
+  it('structs, lists of structs, maps, quoted names, parameters', () => {
+    expect(parseType('STRUCT("level" INTEGER, "a ""b""" VARCHAR, tags VARCHAR[], amt DECIMAL(18,3))[]')).toEqual({
+      type: 'STRUCT[]',
+      fields: [
+        { name: 'level', type: 'INTEGER' },
+        { name: 'a "b"', type: 'VARCHAR' },
+        { name: 'tags', type: 'VARCHAR[]' },
+        { name: 'amt', type: 'DECIMAL(18,3)' },
+      ],
+    });
+    expect(parseType('MAP(VARCHAR, STRUCT(calls STRUCT(id BIGINT)[]))')).toEqual({
+      type: 'MAP',
+      fields: [
+        { name: 'key', type: 'VARCHAR' },
+        { name: 'value', type: 'STRUCT', fields: [{ name: 'calls', type: 'STRUCT[]', fields: [{ name: 'id', type: 'BIGINT' }] }] },
+      ],
+    });
+    expect(parseType('TIMESTAMP WITH TIME ZONE')).toEqual({ type: 'TIMESTAMP WITH TIME ZONE' });
+    expect(parseType('INTEGER[3][]')).toEqual({ type: 'INTEGER[3][]' });
+    expect(parseType('STRUCT(a INTEGER')).toEqual({ type: 'STRUCT', fields: [{ name: 'a', type: 'INTEGER' }] });
   });
 });
 
@@ -118,13 +142,63 @@ describe('Nested values in the grid', () => {
     expect(mods.cells.inspectCell(cell(0, 1), { canEdit: true })).toBe(true);
     const panel = document.querySelector('.nested-inspector');
     expect(panel.querySelector('.nested-inspector-title').textContent).toBe('customer · row 1');
-    expect(panel.querySelector('.nested-inspector-type').textContent).toBe(CUSTOMER);
+    // the header keeps the short type; the whole one is on hover and in the Schema tab
+    expect(panel.querySelector('.nested-inspector-type').textContent).toBe('STRUCT · 2 fields');
+    expect(panel.querySelector('.nested-inspector-type').title).toBe(CUSTOMER);
     const keys = [...panel.querySelectorAll('.nested-key')].map(k => k.textContent);
     expect(keys).toEqual(['name: ', 'address: ', 'city: ']);
     expect([...panel.querySelectorAll('.nested-string')].map(s => s.textContent)).toEqual(['"Ann"', '"Rome"']);
 
     [...panel.querySelectorAll('button')].find(b => b.textContent === 'Copy JSON').click();
     expect(sent.at(-1)).toEqual({ type: 'copyToClipboard', text: JSON.stringify({ name: 'Ann', address: { city: 'Rome' } }, null, 2) });
+  });
+
+  it('a huge type stays out of the header: the Schema tab lists its fields, filtered by name', () => {
+    const fields = Array.from({ length: 150 }, (_, i) => `field${i} VARCHAR`).join(', ');
+    const TYPE = `STRUCT(accountCcy VARCHAR, balances STRUCT(amt DOUBLE, "level" INTEGER)[], ${fields})[]`;
+    show({ columnTypes: ['INTEGER', TYPE, 'INTEGER[]'] });
+    mods.cells.inspectCell(cell(0, 1), { canEdit: true });
+    const panel = document.querySelector('.nested-inspector');
+    expect(panel.querySelector('.nested-inspector-head').textContent).not.toContain('field10');
+    expect(panel.querySelector('.nested-inspector-type').textContent).toBe('STRUCT[] · 2 fields');
+    const tabs = [...panel.querySelectorAll('.nested-inspector-tab')];
+    expect(tabs.map(t => t.textContent)).toEqual(['Value', 'Schema']);
+    expect(tabs[0].classList.contains('active')).toBe(true);
+
+    tabs[1].click();
+    const schema = panel.querySelector('.nested-schema');
+    expect(schema.hidden).toBe(false);
+    expect(panel.querySelector('.nested-inspector-body:not(.nested-schema)').hidden).toBe(true);
+    const names = () => [...schema.querySelectorAll('.nested-field')].filter(f => !f.hidden && !f.parentElement.closest('[hidden]')).map(f => f.dataset.name);
+    expect(names().length).toBe(154);
+    expect(schema.querySelector('.nested-count').textContent).toBe('154 fields');
+
+    const filter = schema.querySelector('.nested-schema-filter');
+    filter.value = 'LEVEL';
+    filter.dispatchEvent(new window.Event('input'));
+    expect(names()).toEqual(['balances', 'level']);
+    expect(schema.querySelector('details[data-name="balances"]').open).toBe(true);
+    filter.value = 'balances'; // a matching struct shows all its fields
+    filter.dispatchEvent(new window.Event('input'));
+    expect(names()).toEqual(['balances', 'amt', 'level']);
+    filter.value = '';
+    filter.dispatchEvent(new window.Event('input'));
+    expect(names().length).toBe(154);
+
+    [...schema.querySelectorAll('button')].find(b => b.textContent === 'Copy type').click();
+    expect(sent.at(-1)).toEqual({ type: 'copyToClipboard', text: TYPE });
+    // Edit as JSON goes back to the value
+    [...panel.querySelectorAll('button')].find(b => b.textContent === 'Edit as JSON').click();
+    expect(schema.hidden).toBe(true);
+    expect(panel.querySelector('textarea')).not.toBeNull();
+  });
+
+  it('the inspector body scrolls inside the panel (it can not grow past it)', async () => {
+    const { readFileSync } = await import('fs');
+    const css = readFileSync(new URL('../../media/styles.css', import.meta.url), 'utf8');
+    const rule = /\.nested-inspector-body \{([^}]*)\}/.exec(css)[1];
+    expect(rule).toMatch(/overflow: auto/);
+    expect(rule).toMatch(/min-height: 0/);
   });
 
   it('Edit as JSON sends the edit; invalid JSON is refused; Esc closes', () => {

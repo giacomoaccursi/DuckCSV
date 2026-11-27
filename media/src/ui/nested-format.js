@@ -71,3 +71,91 @@ export function shortType(type) {
 export function isNestedType(type) {
   return !!type && (/\[\d*\]$/.test(type) || /^(STRUCT|MAP|UNION)\(/.test(type));
 }
+
+/**
+ * A DuckDB type as a tree, for the inspector's Schema tab:
+ *   { name, type: 'STRUCT[]', fields: [...] } — fields of a struct (also
+ *   through lists of structs), key/value of a map, members of a union;
+ *   no fields for anything else. Unparseable input gives the text as is.
+ * @param {string} text - e.g. 'STRUCT("level" INTEGER, tags VARCHAR[])[]'
+ * @returns {{ type: string, fields?: { name: string, type: string, fields?: any[] }[] }}
+ */
+export function parseType(text) {
+  let pos = 0;
+  const peek = () => text[pos];
+  const skipSpaces = () => { while (text[pos] === ' ') { pos++; } };
+
+  function name() {
+    skipSpaces();
+    if (peek() === '"') {
+      let out = '';
+      pos++;
+      while (pos < text.length) {
+        if (text[pos] === '"' && text[pos + 1] === '"') { out += '"'; pos += 2; continue; }
+        if (text[pos] === '"') { pos++; break; }
+        out += text[pos++];
+      }
+      return out;
+    }
+    const start = pos;
+    while (pos < text.length && text[pos] !== ' ') { pos++; }
+    return text.slice(start, pos);
+  }
+
+  function members() {
+    const fields = [];
+    pos++; // (
+    while (pos < text.length && peek() !== ')') {
+      const field = name();
+      fields.push({ name: field, ...type() });
+      skipSpaces();
+      if (peek() === ',') { pos++; }
+    }
+    pos++; // )
+    return fields;
+  }
+
+  function type() {
+    skipSpaces();
+    const start = pos;
+    while (pos < text.length && !'(,)['.includes(peek())) { pos++; }
+    const base = text.slice(start, pos).trim();
+    let node;
+    if (peek() === '(' && (base === 'STRUCT' || base === 'UNION')) {
+      node = { type: base, fields: members() };
+    } else if (peek() === '(' && base === 'MAP') {
+      pos++;
+      const key = type();
+      skipSpaces();
+      if (peek() === ',') { pos++; }
+      const value = type();
+      skipSpaces();
+      pos++; // )
+      node = { type: 'MAP', fields: [{ name: 'key', ...key }, { name: 'value', ...value }] };
+    } else if (peek() === '(') {
+      const argsStart = pos;
+      let depth = 0;
+      for (; pos < text.length; pos++) {
+        if (text[pos] === '(') { depth++; }
+        if (text[pos] === ')' && --depth === 0) { pos++; break; }
+      }
+      node = { type: base + text.slice(argsStart, pos) };
+    } else {
+      node = { type: base };
+    }
+    while (peek() === '[') {
+      const end = text.indexOf(']', pos);
+      if (end < 0) { break; }
+      node = { ...node, type: node.type + text.slice(pos, end + 1) };
+      pos = end + 1;
+    }
+    return node;
+  }
+
+  try {
+    const tree = type();
+    return pos >= text.trim().length ? tree : { type: text };
+  } catch {
+    return { type: text };
+  }
+}

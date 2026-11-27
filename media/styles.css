@@ -1255,7 +1255,7 @@ body.selecting {
     top: 12px;
     right: 12px;
     bottom: 12px;
-    width: min(520px, calc(100vw - 24px));
+    width: min(600px, calc(100vw - 24px));
     z-index: 1003;
     display: flex;
     flex-direction: column;
@@ -1297,6 +1297,7 @@ body.selecting {
 
 .nested-inspector-body {
     flex: 1;
+    min-height: 0; /* scrolls inside the panel instead of growing past it */
     overflow: auto;
     padding: 10px 12px;
     font-family: var(--vscode-editor-font-family, monospace);
@@ -1352,3 +1353,42 @@ body.selecting {
 /* Long values: the grid shows their start; the inspector the whole text */
 .editable-cell.truncated-cell { cursor: zoom-in; }
 .text-inspector-value { white-space: pre-wrap; word-break: break-word; margin: 0; }
+.nested-inspector-body[hidden] { display: none; }
+.nested-inspector-titles { min-width: 0; }
+.nested-inspector-type { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* Inspector tabs: Value | Schema */
+.nested-inspector-tabs {
+    display: flex;
+    gap: 2px;
+    padding: 0 12px;
+    border-bottom: 1px solid var(--border-color);
+    flex-shrink: 0;
+}
+.nested-inspector-tab {
+    background: none;
+    border: none;
+    border-bottom: 2px solid transparent;
+    color: var(--fg-secondary);
+    padding: 6px 10px;
+    cursor: pointer;
+    font: inherit;
+}
+.nested-inspector-tab:hover { color: var(--fg-primary, inherit); }
+.nested-inspector-tab.active {
+    color: var(--fg-primary, inherit);
+    border-bottom-color: var(--vscode-focusBorder, #007fd4);
+}
+.nested-schema-filter {
+    width: 100%;
+    box-sizing: border-box;
+    margin-bottom: 6px;
+    padding: 4px 6px;
+    background-color: var(--vscode-input-background, var(--bg-primary));
+    color: var(--vscode-input-foreground, inherit);
+    border: 1px solid var(--vscode-input-border, var(--border-color));
+    font: inherit;
+}
+.nested-schema-whole { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+.nested-type { color: var(--fg-secondary); }
+.nested-field[hidden] { display: none; }
