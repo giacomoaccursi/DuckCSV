@@ -6,32 +6,61 @@ import { state, isColumnEditable } from '../core/state.js';
 import { sendMessage } from '../core/messaging.js';
 import { getDataWindow } from '../data/data-page.js';
 import { parseNested } from './nested-format.js';
-import { openInspector } from './inspector.js';
+import { openInspector, openTextInspector } from './inspector.js';
 import { expandFieldsSql, isListType, querySource, shownQuery, structFields, unnestSql } from '../query/nested-queries.js';
 
-/** Whether a grid cell shows a nested value (see renderer.fillCell). */
+/**
+ * Whether a grid cell opens in the inspector rather than the inline editor:
+ * a nested value, or a long one the page carried only the start of.
+ */
 export function isNestedCell(td) {
-  return !!td && td.classList.contains('nested-cell');
+  return !!td && (td.classList.contains('nested-cell') || td.dataset.truncated === '1');
 }
+
+/** Requests for whole values, answered by the extension ('cellValue'). */
+const pendingValues = new Map();
 
 /**
  * Open the inspector for `td`. `canEdit`: the panel allows edits (the
- * preview; not the workspace). Returns false if the cell has no nested value.
+ * preview; not the workspace). The whole value comes from the extension
+ * when the page didn't carry it (a long value, a large nested one).
+ * Returns false if the cell doesn't open in the inspector.
  */
 export function inspectCell(td, { canEdit }) {
+  if (!isNestedCell(td)) { return false; }
   const rowIndex = parseInt(td.closest('tr')?.dataset.rowIndex ?? '', 10);
   const columnIndex = parseInt(td.dataset.columnIndex, 10);
   const rowid = parseInt(td.dataset.rowid, 10);
-  const parsed = parseNested(getDataWindow()?.getNested?.(rowIndex, columnIndex));
-  if (!parsed) { return false; }
-  const editable = canEdit && isColumnEditable(columnIndex);
-  openInspector({
-    title: `${state.headers[columnIndex]} · row ${rowIndex + 1}`,
-    type: state.columnTypes[columnIndex] || '',
-    value: parsed.value,
-    onSave: editable ? (json) => sendMessage({ type: 'editCell', rowid, columnIndex, value: json }) : null,
-  });
+  const open = (value) => showValue({ rowIndex, columnIndex, rowid, canEdit, ...value });
+  const parsed = td.dataset.truncated ? undefined : parseNested(getDataWindow()?.getNested?.(rowIndex, columnIndex));
+  if (parsed) {
+    open({ json: JSON.stringify(parsed.value) });
+  } else {
+    pendingValues.set(`${rowid}:${columnIndex}`, open);
+    sendMessage({ type: 'cellValue', rowid, columnIndex });
+  }
   return true;
+}
+
+/** The extension sent a whole value: open the inspector that asked for it. */
+export function onCellValue(data) {
+  const key = `${data.rowid}:${data.columnIndex}`;
+  const open = pendingValues.get(key);
+  pendingValues.delete(key);
+  if (open) { open({ json: data.json, text: data.text }); }
+}
+
+function showValue({ rowIndex, columnIndex, rowid, canEdit, json, text }) {
+  const editable = canEdit && isColumnEditable(columnIndex);
+  const onSave = editable ? (value) => sendMessage({ type: 'editCell', rowid, columnIndex, value }) : null;
+  const title = `${state.headers[columnIndex]} · row ${rowIndex + 1}`;
+  const type = state.columnTypes[columnIndex] || '';
+  const parsed = parseNested(json);
+  if (parsed) {
+    openInspector({ title, type, value: parsed.value, onSave });
+  } else {
+    openTextInspector({ title, type, text: text ?? '', onSave });
+  }
 }
 
 /**

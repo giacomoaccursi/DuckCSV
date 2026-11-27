@@ -29,7 +29,7 @@ import { bindAutoPairs } from './query/auto-pairs.js';
 import { bindShortcutsButton } from './ui/shortcuts-overlay.js';
 import { on } from './core/event-bus.js';
 import { initSelectionStats, updateSelectionStats, onSelectionStatsResult } from './ui/selection-stats.js';
-import { inspectCell, isNestedCell } from './ui/nested-cells.js';
+import { inspectCell, isNestedCell, onCellValue } from './ui/nested-cells.js';
 import { openInfoPanel } from './ui/inspector.js';
 
 // ─── Message Handler ─────────────────────────────────────────────────────────
@@ -63,6 +63,7 @@ function handleExtensionMessage(message) {
     case 'queryHistory': initHistory(message.history); break;
     case 'selectionStatsResult': onSelectionStatsResult(message.data); break;
     case 'fileInfo': openInfoPanel(message.data); break;
+    case 'cellValue': onCellValue(message.data); break;
   }
 }
 

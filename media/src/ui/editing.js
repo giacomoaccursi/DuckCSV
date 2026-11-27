@@ -18,6 +18,8 @@ export function startCellEdit(td) {
   const columnIndex = parseInt(td.dataset.columnIndex, 10);
   // Columns of an inline query result that don't map to the file can't be edited
   if (!isColumnEditable(columnIndex)) { return false; }
+  // The page carried only the start of this value: it is edited in the inspector, whole
+  if (td.dataset.truncated === '1') { return false; }
 
   if (editingCell) { commitEdit(); }
   const currentValue = td.dataset.fullText || '';

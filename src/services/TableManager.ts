@@ -27,6 +27,7 @@ import * as vscode from 'vscode';
 import { basename, extname } from 'path';
 import { open } from 'fs/promises';
 import { needsSafeAlias, withSafeSourcePath } from '../shared/safeSourcePath';
+import { CELL_TEXT_LIMIT, NESTED_JSON_LIMIT } from '../shared/constants';
 import { isInternalColumn, INTERNAL_PREFIX, ROW_ID_COLUMN, ROW_POS_COLUMN } from '../shared/internalColumns';
 
 export interface TableMeta {
@@ -197,12 +198,14 @@ export class TableManager {
   }
 
   private ownTable(meta: TableMeta): void {
+    this.pageChunk.delete(meta.name); // (re)loaded: its rows may be different
     this.tables.set(meta.name, meta);
     this.usedNames.add(meta.name);
   }
 
   private releaseTable(name: string): void {
     if (this.tables.delete(name)) { this.usedNames.delete(name); }
+    this.pageChunk.delete(name);
   }
 
   // ─── Table Lifecycle ─────────────────────────────────────────────────────
@@ -778,8 +781,8 @@ export class TableManager {
     if (!whereStr && !orderClause && meta?.inOrder !== false) {
       // Cell values are always read as DuckDB-formatted text (see SqlBuilder.selectAsText)
       const ridSource = this.ridExpr(meta);
-      const result = await this.queryPage(nestedColumns, json =>
-        `SELECT ${ridSource} as __rid, ${SqlBuilder.selectAsText(headers)}${json(headers, '')} FROM ${this.q(tableName)} LIMIT ${params.limit} OFFSET ${params.offset}`
+      const result = await this.queryPage(tableName, nestedColumns, params.limit, (json, from, count) =>
+        `SELECT ${ridSource} as __rid, ${SqlBuilder.selectAsText(headers, undefined, CELL_TEXT_LIMIT)}${json(headers, '')} FROM ${this.q(tableName)} LIMIT ${count} OFFSET ${params.offset + from}`
       );
       const totalRows = meta ? meta.rowCount : await this.getRowCount(tableName);
 
@@ -797,9 +800,9 @@ export class TableManager {
     if (!view) { return { rows: [], rowids: [], filteredCount: 0 }; } // superseded
 
     const viewName = view.viewName;
-    const result = await this.queryPage(nestedColumns, json =>
-      `SELECT v.__rid, ${SqlBuilder.selectAsText(headers, 't')}${json(headers, 't')} ` +
-      `FROM ${this.viewRange(viewName, params.offset, params.offset + params.limit)} ` +
+    const result = await this.queryPage(tableName, nestedColumns, params.limit, (json, from, count) =>
+      `SELECT v.__rid, ${SqlBuilder.selectAsText(headers, 't', CELL_TEXT_LIMIT)}${json(headers, 't')} ` +
+      `FROM ${this.viewRange(viewName, params.offset + from, params.offset + from + count)} ` +
       `JOIN ${this.q(tableName)} t ON t.rowid = v.__key ORDER BY v.__pos`
     );
 
@@ -820,15 +823,56 @@ export class TableManager {
     return this.jsonUsableResult;
   }
 
+  /** Rows per page query of tables whose pages didn't fit in memory at once. */
+  private readonly pageChunk = new Map<string, number>();
+
   /**
-   * Run a page query, with the JSON of the nested columns appended when there
-   * are any; without them if the json extension can't be used.
+   * Run a page query (`limit` rows), with the JSON of the nested columns
+   * appended when there are any; without them if the json extension can't be
+   * used. `build` gives the query for `count` rows from `from` in the page.
+   *
+   * Rows with very large values (whole API payloads) take GBs to read even
+   * shortened: when a page runs DuckDB out of memory it is read in halves,
+   * down to single rows, and the size that worked is used for the next pages.
    */
   private async queryPage(
+    tableName: string, nestedColumns: number[], limit: number,
+    build: (json: (headers: string[], qualifier: string) => string, from: number, count: number) => string
+  ): Promise<{ rows: string[][]; nestedColumns: number[] }> {
+    const rows: string[][] = [];
+    let chunk = Math.min(limit, this.pageChunk.get(tableName) ?? limit);
+    let columns = nestedColumns;
+    for (let from = 0; from < limit;) {
+      const count = Math.min(chunk, limit - from);
+      let result: { rows: string[][]; nestedColumns: number[] };
+      try {
+        result = await this.queryPageRows(columns, json => build(json, from, count));
+      } catch (err: unknown) {
+        const first = err instanceof Error ? err.message.split('\n')[0] : '';
+        if (!/out of memory/i.test(first) || count === 1) { throw err; }
+        chunk = Math.max(1, Math.floor(count / 2));
+        this.pageChunk.set(tableName, chunk);
+        continue;
+      }
+      columns = result.nestedColumns;
+      rows.push(...result.rows);
+      if (result.rows.length < count) { break; } // end of the table
+      from += count;
+    }
+    return { rows, nestedColumns: columns };
+  }
+
+  private async queryPageRows(
     nestedColumns: number[], build: (json: (headers: string[], qualifier: string) => string) => string
   ): Promise<{ rows: string[][]; nestedColumns: number[] }> {
     const json = (columns: number[]) => (headers: string[], qualifier: string) =>
-      columns.map(i => `, CAST(to_json(${qualifier ? qualifier + '.' : ''}${this.q(headers[i])}) AS VARCHAR)`).join('');
+      columns.map(i => {
+        // Only small values: a large one is read on demand (getCellValue). Its
+        // text length decides — to_json of a large value takes GBs (a page of
+        // whole API payloads ran DuckDB out of memory), its text doesn't
+        const column = `${qualifier ? qualifier + '.' : ''}${this.q(headers[i])}`;
+        return `, CASE WHEN length(CAST(${column} AS VARCHAR)) <= ${NESTED_JSON_LIMIT} THEN CAST(to_json(${column}) AS VARCHAR) END`;
+      }).join('');
     if (nestedColumns.length === 0) { return { rows: (await this.engine.query(build(json([])))).rows, nestedColumns }; }
     try {
       return { rows: (await this.engine.query(build(json(nestedColumns)))).rows, nestedColumns };
@@ -1206,6 +1250,54 @@ export class TableManager {
       `SELECT CAST(to_json(${this.q(headers[columnIndex])}) AS VARCHAR) FROM ${this.q(tableName)} WHERE ${this.idColumn(meta)} = ${rowid}`
     );
     return r.rows[0]?.[0] ?? undefined;
+  }
+
+  /**
+   * The whole value of a cell as the grid addresses it (the rowid it was
+   * sent), for the inspector and for editing a cell the page shortened: its
+   * text (null = SQL NULL) and, for nested values, its JSON.
+   */
+  async getCellValue(tableName: string, rowid: number, columnIndex: number): Promise<{ text: string | null; json?: string }> {
+    const meta = this.tables.get(tableName);
+    const headers = meta ? meta.headers : await this.getHeaders(tableName);
+    if (columnIndex < 0 || columnIndex >= headers.length) { throw new Error(`Invalid column index: ${columnIndex}`); }
+    const types = meta ? meta.columnTypes : await this.getColumnTypes(tableName);
+    const col = this.q(headers[columnIndex]);
+    const withJson = isNestedType(types[columnIndex]) && await this.jsonUsable();
+    const r = await this.engine.query(
+      `SELECT CAST(${col} AS VARCHAR), ${col} IS NULL${withJson ? `, CAST(to_json(${col}) AS VARCHAR)` : ''} ` +
+      `FROM ${this.q(tableName)} WHERE ${this.ridExpr(meta)} = ${rowid}`
+    );
+    if (r.rows.length === 0) { throw new Error('This row no longer exists.'); }
+    const [text, isNull, json] = r.rows[0];
+    return { text: isNull === 'true' ? null : text, ...(withJson ? { json } : {}) };
+  }
+
+  /**
+   * Whole values of a block of cells as text to copy (the grid only holds
+   * the start of long values): one cell → its text; several → a header line
+   * (if asked) and one line per row, fields quoted like CSV. Rows in the
+   * order given.
+   */
+  async getCopyText(tableName: string, rowids: number[], columns: number[], header: boolean, delimiter: string): Promise<string> {
+    const meta = this.tables.get(tableName);
+    const headers = meta ? meta.headers : await this.getHeaders(tableName);
+    const cols = columns.filter(c => c >= 0 && c < headers.length);
+    if (rowids.length === 0 || cols.length === 0) { return ''; }
+    const rid = this.ridExpr(meta);
+    const r = await this.engine.query(
+      `SELECT ${rid}, ${cols.map(c => `coalesce(CAST(${this.q(headers[c])} AS VARCHAR), '')`).join(', ')} ` +
+      `FROM ${this.q(tableName)} WHERE ${rid} IN (${rowids.join(', ')})`
+    );
+    const byId = new Map(r.rows.map(row => [Number(row[0]), row.slice(1)]));
+    if (rowids.length === 1 && cols.length === 1) { return byId.get(rowids[0])?.[0] ?? ''; }
+    const quote = (v: string) => (v.includes(delimiter) || v.includes('"') || v.includes('\n') ? `"${v.replace(/"/g, '""')}"` : v);
+    const lines = header ? [cols.map(c => quote(headers[c])).join(delimiter)] : [];
+    for (const id of rowids) {
+      const row = byId.get(id);
+      if (row) { lines.push(row.map(quote).join(delimiter)); }
+    }
+    return lines.join('\n');
   }
 
   /** Current value of one cell, or undefined when the row doesn't exist (null = SQL NULL). */

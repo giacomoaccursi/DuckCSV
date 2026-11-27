@@ -14,6 +14,7 @@ import { sendMessage } from '../core/messaging.js';
 import { emit } from '../core/event-bus.js';
 import { getScroller } from './renderer.js';
 import { getDataWindow } from '../data/data-page.js';
+import { CELL_TEXT_LIMIT } from '../core/constants.js';
 
 // Selection state: { startRow, startCol, endRow, endCol } or null
 let selection = null;
@@ -220,6 +221,8 @@ export function handleCopyShortcut(e) {
 
   e.preventDefault();
 
+  // Long values: the page carried only their start, the extension copies them whole
+  if (copyWholeValuesIfShortened()) { return; }
   const text = getSelectionText();
   if (text) {
     sendMessage({ type: 'copyToClipboard', text });
@@ -302,6 +305,30 @@ function scrollCellIntoView(row, col) {
   } else if (tdRect.bottom > wrapperRect.bottom) {
     wrapper.scrollTop += (tdRect.bottom - wrapperRect.bottom);
   }
+}
+
+/** If the selection holds shortened cells, ask the extension to copy it (whole values). */
+function copyWholeValuesIfShortened() {
+  const minRow = Math.min(selection.startRow, selection.endRow);
+  const maxRow = Math.max(selection.startRow, selection.endRow);
+  const minCol = Math.min(selection.startCol, selection.endCol);
+  const maxCol = Math.max(selection.startCol, selection.endCol);
+  const dw = getDataWindow();
+  if (!dw) { return false; }
+  let shortened = false;
+  const rowids = [];
+  for (let r = minRow; r <= maxRow; r++) {
+    const row = dw.getRow(r);
+    if (!row) { continue; }
+    rowids.push(dw.getRowid(r));
+    for (let c = minCol; c <= maxCol; c++) { if ((row[c] || '').length > CELL_TEXT_LIMIT) { shortened = true; } }
+  }
+  if (!shortened) { return false; }
+  const columns = [];
+  for (let c = minCol; c <= maxCol; c++) { columns.push(c); }
+  const single = minRow === maxRow && minCol === maxCol;
+  sendMessage({ type: 'copyCells', rowids, columns, header: !single, delimiter: getDelimiterChar(state.delimiter) });
+  return true;
 }
 
 function getSelectionText() {

@@ -130,6 +130,7 @@ export type ExtensionMessage =
   | { type: 'tableList'; tables: TableInfo[] }
   | { type: 'queryHistory'; history: string[] }
   | { type: 'fileInfo'; data: FileInfo }
+  | { type: 'cellValue'; data: { rowid: number; columnIndex: number; text: string | null; json?: string } }
   | { type: 'selectionStatsResult'; data: SelectionStatsPayload };
 
 // ─── Messages: Webview → Extension ──────────────────────────────────────────
@@ -169,4 +170,6 @@ export type WebviewMessage =
   | { type: 'saveHistory'; history: string[] }
   | { type: 'fileInfo' }
   | { type: 'profileColumn'; columnIndex: number }
-  | { type: 'selectionStats'; columns: number[]; startRow: number; endRow: number };
+  | { type: 'selectionStats'; columns: number[]; startRow: number; endRow: number }
+  | { type: 'cellValue'; rowid: number; columnIndex: number }
+  | { type: 'copyCells'; rowids: number[]; columns: number[]; header: boolean; delimiter: string };

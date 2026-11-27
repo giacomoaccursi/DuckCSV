@@ -1348,3 +1348,7 @@ body.selecting {
 .file-info-value { word-break: break-word; }
 .file-info-value summary { cursor: pointer; }
 .file-info-full { white-space: pre-wrap; word-break: break-all; margin: 4px 0 0; }
+
+/* Long values: the grid shows their start; the inspector the whole text */
+.editable-cell.truncated-cell { cursor: zoom-in; }
+.text-inspector-value { white-space: pre-wrap; word-break: break-word; margin: 0; }

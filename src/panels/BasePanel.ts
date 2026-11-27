@@ -156,6 +156,13 @@ export abstract class BasePanel {
       case 'selectionStats':
         return this.handleSelectionStats(message.columns, message.startRow, message.endRow);
 
+      // Whole values: the grid only holds the start of long cells
+      case 'cellValue':
+        return this.handleCellValue(message.rowid, message.columnIndex);
+
+      case 'copyCells':
+        return this.handleCopyCells(message.rowids, message.columns, message.header, message.delimiter);
+
       default:
         return;
     }
@@ -358,6 +365,27 @@ export abstract class BasePanel {
     try {
       const profile = await this.tableManager.getColumnProfile(tableName, columnIndex);
       ColumnProfilePanel.open(this.extensionUri, profile);
+    } catch (error: unknown) {
+      this.postError(error);
+    }
+  }
+
+  protected async handleCellValue(rowid: number, columnIndex: number): Promise<void> {
+    const tableName = this.getEffectiveTable();
+    if (!tableName) { return; }
+    try {
+      const value = await this.tableManager.getCellValue(tableName, rowid, columnIndex);
+      this.postMessage({ type: 'cellValue', data: { rowid, columnIndex, ...value } });
+    } catch (error: unknown) {
+      this.postError(error);
+    }
+  }
+
+  protected async handleCopyCells(rowids: number[], columns: number[], header: boolean, delimiter: string): Promise<void> {
+    const tableName = this.getEffectiveTable();
+    if (!tableName) { return; }
+    try {
+      await vscode.env.clipboard.writeText(await this.tableManager.getCopyText(tableName, rowids, columns, header, delimiter || ','));
     } catch (error: unknown) {
       this.postError(error);
     }

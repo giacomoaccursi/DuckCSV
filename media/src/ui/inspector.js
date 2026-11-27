@@ -172,3 +172,47 @@ export function openInfoPanel(info) {
   };
   document.addEventListener('keydown', onKeydown, true);
 }
+
+/**
+ * A long text value, whole (the grid shows only its start), with Copy and —
+ * when the cell can be edited — Edit (the whole value, never the shortened one).
+ */
+export function openTextInspector({ title, type, text, onSave }) {
+  closeInspector();
+  panel = el('div', 'nested-inspector text-inspector');
+  panel.setAttribute('role', 'dialog');
+  panel.setAttribute('aria-label', title);
+
+  const head = el('div', 'nested-inspector-head');
+  const titles = el('div', 'nested-inspector-titles');
+  titles.append(el('div', 'nested-inspector-title', title), el('div', 'nested-inspector-type', `${type} · ${text.length.toLocaleString('en-US')} characters`));
+  const actions = el('div', 'nested-inspector-actions');
+  actions.appendChild(button('Copy', () => sendMessage({ type: 'copyToClipboard', text })));
+  const body = el('div', 'nested-inspector-body');
+  const show = () => { body.innerHTML = ''; body.appendChild(el('pre', 'text-inspector-value', text)); };
+  if (onSave) {
+    actions.appendChild(button('Edit', () => {
+      body.innerHTML = '';
+      const textarea = document.createElement('textarea');
+      textarea.className = 'nested-editor';
+      textarea.value = text;
+      const buttons = el('div', 'nested-editor-buttons');
+      buttons.append(
+        button('Save', () => { onSave(textarea.value); closeInspector(); }),
+        button('Cancel', show),
+      );
+      body.append(textarea, buttons);
+      textarea.focus();
+    }));
+  }
+  actions.appendChild(button('×', closeInspector, 'nested-inspector-close', 'Close (Esc)'));
+  head.append(titles, actions);
+  show();
+  panel.append(head, body);
+  document.body.appendChild(panel);
+
+  onKeydown = (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeInspector(); }
+  };
+  document.addEventListener('keydown', onKeydown, true);
+}

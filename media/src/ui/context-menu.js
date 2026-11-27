@@ -74,20 +74,24 @@ export function buildContextMenuItems(e) {
   if (!cell) { return null; }
 
   const text = cell.dataset.fullText || cell.textContent;
+  // A shortened value is copied whole by the extension
+  const copyCell = cell.dataset.truncated === '1'
+    ? () => sendMessage({ type: 'copyCells', rowids: [parseInt(cell.dataset.rowid, 10)], columns: [parseInt(cell.dataset.columnIndex, 10)], header: false, delimiter: ',' })
+    : () => sendMessage({ type: 'copyToClipboard', text });
 
   // A list / struct / map: inspect it, open it up into columns or rows
   const nested = nestedCellMenuItems(cell, { canEdit: !isReadonly });
 
   if (isReadonly || isQueryActive) {
     return {
-      items: [{ label: 'Copy cell', action: () => sendMessage({ type: 'copyToClipboard', text }) }, ...nested],
+      items: [{ label: 'Copy cell', action: copyCell }, ...nested],
     };
   }
 
   const rowid = parseInt(cell.dataset.rowid, 10);
   return {
     items: [
-      { label: 'Copy cell', action: () => sendMessage({ type: 'copyToClipboard', text }) },
+      { label: 'Copy cell', action: copyCell },
       ...nested,
       { label: 'Delete row', action: () => sendMessage({ type: 'deleteRow', rowid }) },
     ],

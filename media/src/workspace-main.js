@@ -28,7 +28,7 @@ import { bindAutoPairs } from './query/auto-pairs.js';
 import { on } from './core/event-bus.js';
 import { renderHeader, renderRows, getScroller } from './ui/renderer.js';
 import { initSelectionStats, updateSelectionStats, onSelectionStatsResult } from './ui/selection-stats.js';
-import { inspectCell, isNestedCell, nestedCellMenuItems } from './ui/nested-cells.js';
+import { inspectCell, isNestedCell, nestedCellMenuItems, onCellValue } from './ui/nested-cells.js';
 
 let activeTableName = '';
 
@@ -38,6 +38,7 @@ function handleExtensionMessage(message) {
   switch (message.type) {
     case 'dataPage': onDataPageReceived(message.data); break;
     case 'pageData': onPageDataReceived(message); break;
+    case 'cellValue': onCellValue(message.data); break;
     case 'columnValues': onColumnValuesReceived(message.data); break;
     case 'tableList': onTableListReceived(message.tables); break;
     case 'loading':

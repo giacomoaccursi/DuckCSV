@@ -10,6 +10,7 @@ import { createVirtualScroller } from './virtual-scroll.js';
 import { isInSelection } from './selection.js';
 import { getDataWindow } from '../data/data-page.js';
 import { formatCompact, isNestedType, parseNested, shortType } from './nested-format.js';
+import { CELL_TEXT_LIMIT } from '../core/constants.js';
 
 let scroller = null;
 
@@ -251,8 +252,8 @@ function createRow(index) {
     const colColor = getColumnColor(colIndex);
     if (colColor) { td.style.backgroundColor = colColor; }
 
-    const nested = fillCell(td, dw, index, colIndex, text, searchLower);
-    applyEditability(td, colIndex, nested);
+    fillCell(td, dw, index, colIndex, text, searchLower);
+    applyEditability(td, colIndex);
     td.dataset.columnIndex = colIndex;
     td.dataset.rowid = rowid;
     td.dataset.fullText = text;
@@ -322,8 +323,8 @@ function recycleRow(tr, index) {
     const colColor = getColumnColor(colIndex);
     td.style.backgroundColor = colColor || '';
 
-    const nested = fillCell(td, dw, index, colIndex, text, searchLower);
-    applyEditability(td, colIndex, nested);
+    fillCell(td, dw, index, colIndex, text, searchLower);
+    applyEditability(td, colIndex);
     td.dataset.columnIndex = colIndex;
     td.dataset.rowid = rowid;
     td.dataset.fullText = text;
@@ -335,10 +336,16 @@ function recycleRow(tr, index) {
  * map) a compact form of its JSON. Returns whether the cell is nested.
  */
 function fillCell(td, dw, index, colIndex, text, searchLower) {
-  const parsed = isNestedType(state.columnTypes[colIndex]) && dw?.getNested ? parseNested(dw.getNested(index, colIndex)) : undefined;
-  const shown = parsed ? formatCompact(parsed.value) : text;
-  td.classList.toggle('nested-cell', !!parsed);
-  if (parsed) { td.dataset.preview = shown; } else { delete td.dataset.preview; }
+  // A page carries at most CELL_TEXT_LIMIT characters per cell: one more means it was shortened
+  const truncated = text.length > CELL_TEXT_LIMIT;
+  const nestedColumn = isNestedType(state.columnTypes[colIndex]);
+  const parsed = nestedColumn && dw?.getNested ? parseNested(dw.getNested(index, colIndex)) : undefined;
+  const shown = parsed ? formatCompact(parsed.value) : truncated ? `${text.slice(0, CELL_TEXT_LIMIT)}…` : text;
+  // A nested value is one even when its JSON was too large to come with the page
+  td.classList.toggle('nested-cell', nestedColumn && text !== '');
+  td.classList.toggle('truncated-cell', truncated);
+  if (truncated) { td.dataset.truncated = '1'; } else { delete td.dataset.truncated; }
+  if (shown !== text) { td.dataset.preview = shown; } else { delete td.dataset.preview; }
   if (searchLower && shown.toLowerCase().includes(searchLower)) {
     td.innerHTML = highlightMatch(shown, state.searchTerm);
   } else {
@@ -348,10 +355,11 @@ function fillCell(td, dw, index, colIndex, text, searchLower) {
 }
 
 /** Mark cells of non-editable columns (inline query results) and explain why. */
-function applyEditability(td, colIndex, nested = false) {
+function applyEditability(td, colIndex) {
   const editable = isColumnEditable(colIndex);
   td.classList.toggle('readonly-cell', !editable);
-  td.title = nested ? 'Double-click to see the whole value' : editable ? 'Double-click to edit' : READONLY_CELL_TITLE;
+  const opens = td.classList.contains('nested-cell') || td.dataset.truncated;
+  td.title = opens ? 'Double-click to see the whole value' : editable ? 'Double-click to edit' : READONLY_CELL_TITLE;
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────

@@ -11,3 +11,14 @@ export const MAX_BLOCKS = 50;
 
 /** Rows from block edge before triggering a prefetch. */
 export const PREFETCH_THRESHOLD = 1000;
+
+/**
+ * Most characters of a cell a page carries (one more means "there is more").
+ * The grid shows far fewer; whole values are read on demand (inspector,
+ * editing, copying). Without a limit, a page of a file with huge values
+ * (whole API payloads in a Parquet map) needed GBs.
+ */
+export const CELL_TEXT_LIMIT = 500;
+
+/** Nested cells carry their JSON (for display) only up to this many characters. */
+export const NESTED_JSON_LIMIT = 4000;

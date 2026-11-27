@@ -37,10 +37,12 @@ export class SqlBuilder {
    * Use this wherever cell values are read for display or export: it avoids
    * lossy JS conversions (BIGINT > 2^53, DECIMAL scale, DATE/TIMESTAMP).
    */
-  static selectAsText(headers: string[], qualifier?: string): string {
+  static selectAsText(headers: string[], qualifier?: string, limit?: number): string {
     const prefix = qualifier ? `${qualifier}.` : '';
+    // With a limit (pages for the grid): at most limit + 1 characters, the extra one meaning "there is more"
+    const text = (h: string) => `CAST(${prefix}${SqlBuilder.quote(h)} AS VARCHAR)`;
     return headers
-      .map(h => `CAST(${prefix}${SqlBuilder.quote(h)} AS VARCHAR) AS ${SqlBuilder.quote(h)}`)
+      .map(h => `${limit ? `left(${text(h)}, ${limit + 1})` : text(h)} AS ${SqlBuilder.quote(h)}`)
       .join(', ');
   }
 
