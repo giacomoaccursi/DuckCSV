@@ -301,7 +301,8 @@ body {
 
 /* Query Bar */
 .query-hint {
-    padding: 4px 12px 0;
+    padding: 10px 12px 4px;
+    line-height: 1.5;
     font-size: 11px;
     color: var(--fg-secondary);
     background-color: var(--bg-secondary);
@@ -312,6 +313,9 @@ body {
 }
 
 .query-hint code {
+    margin: 0 2px;
+    padding: 1px 5px;
+    border-radius: 3px;
     font-family: var(--vscode-editor-font-family, monospace);
     color: var(--vscode-textPreformat-foreground, inherit);
 }
