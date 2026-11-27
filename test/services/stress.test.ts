@@ -7,6 +7,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { join } from 'path';
 import { writeFileSync, unlinkSync } from 'fs';
+import { sqlPath } from '../helpers/sqlPath';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const duckdb = require('@duckdb/duckdb-wasm/dist/duckdb-node-blocking.cjs');
@@ -72,7 +73,7 @@ describe('Stress Tests — Complex User Flows', () => {
     engine = new Engine();
     await engine.init();
     writeFileSync(csvPath, 'Name,Age,City\nAlice,30,Rome\nBob,25,Milan\nCharlie,35,Naples\nDiana,28,Turin\nEve,22,Rome\nFrank,40,Milan\nGrace,33,Naples\nHenry,27,Rome\n');
-    engine.query(`CREATE TABLE csv AS SELECT * FROM read_csv_auto('${csvPath.replace(/'/g, "''")}', ignore_errors=true)`);
+    engine.query(`CREATE TABLE csv AS SELECT * FROM read_csv_auto('${sqlPath(csvPath)}', ignore_errors=true)`);
   });
 
   afterEach(() => {

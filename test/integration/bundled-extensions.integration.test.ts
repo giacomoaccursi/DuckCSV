@@ -19,6 +19,7 @@ import { createRealEngine, EXTENSIONS_DIR, OFFLINE_REPOSITORY, tempCacheDir } fr
 import { DuckDbEngine } from '../../src/services/DuckDbEngine';
 import { TableManager } from '../../src/services/TableManager';
 import { cacheDirFor, seedExtensionCache } from '../../src/workers/bundledExtensions';
+import { sqlPath } from '../helpers/sqlPath';
 
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
 
@@ -74,8 +75,8 @@ function snapshot(dir: string): Record<string, string> {
 /** Use every bundled extension once. */
 async function useAllExtensions(e: DuckDbEngine): Promise<void> {
   await withTimeout(e.query(`SELECT json_serialize_sql('SELECT 1')`));
-  await withTimeout(e.query(`COPY (SELECT 1 AS x) TO '${pq('all')}' (FORMAT PARQUET)`));
-  await withTimeout(e.query(`SELECT CAST(x AS VARCHAR) FROM read_parquet('${pq('all')}')`));
+  await withTimeout(e.query(`COPY (SELECT 1 AS x) TO '${sqlPath(pq('all'))}' (FORMAT PARQUET)`));
+  await withTimeout(e.query(`SELECT CAST(x AS VARCHAR) FROM read_parquet('${sqlPath(pq('all'))}')`));
   await withTimeout(e.query(`SELECT timezone('Europe/Rome', TIMESTAMPTZ '2024-01-01 00:00:00+00')`));
 }
 
@@ -103,8 +104,8 @@ describe('Bundled DuckDB extensions', () => {
 
     it('parquet: write and read', async () => {
       const e = engine();
-      await withTimeout(e.query(`COPY (SELECT 42 AS x) TO '${pq('offline')}' (FORMAT PARQUET)`));
-      const r = await withTimeout(e.query(`SELECT CAST(x AS VARCHAR) FROM read_parquet('${pq('offline')}')`));
+      await withTimeout(e.query(`COPY (SELECT 42 AS x) TO '${sqlPath(pq('offline'))}' (FORMAT PARQUET)`));
+      const r = await withTimeout(e.query(`SELECT CAST(x AS VARCHAR) FROM read_parquet('${sqlPath(pq('offline'))}')`));
       expect(r.rows).toEqual([['42']]);
     });
 
@@ -118,7 +119,7 @@ describe('Bundled DuckDB extensions', () => {
     it('all bundled extensions end up loaded from the private cache', async () => {
       const e = engine();
       await withTimeout(e.query(`SELECT json_serialize_sql('SELECT 1')`));
-      await withTimeout(e.query(`COPY (SELECT 1 AS x) TO '${pq('l')}' (FORMAT PARQUET)`));
+      await withTimeout(e.query(`COPY (SELECT 1 AS x) TO '${sqlPath(pq('l'))}' (FORMAT PARQUET)`));
       await withTimeout(e.query(`SELECT timezone('UTC', TIMESTAMPTZ '2024-01-01 00:00:00+00')`));
       const r = await e.query(
         `SELECT extension_name, loaded FROM duckdb_extensions() WHERE extension_name IN (${EXTENSION_NAMES.map(n => `'${n}'`).join(', ')}) ORDER BY 1`
@@ -333,7 +334,7 @@ describe('Bundled DuckDB extensions', () => {
         const e = engine({ workerPath: join(dist, 'duckdb-worker.js'), wasmDir: dist, extensionsDir: join(dist, 'extensions') });
         const r = await withTimeout(e.query(`SELECT json_serialize_sql('SELECT 1') IS NOT NULL`));
         expect(r.rows).toEqual([['true']]);
-        await withTimeout(e.query(`COPY (SELECT 1 AS x) TO '${pq('d')}' (FORMAT PARQUET)`));
+        await withTimeout(e.query(`COPY (SELECT 1 AS x) TO '${sqlPath(pq('d'))}' (FORMAT PARQUET)`));
       });
     }
   );

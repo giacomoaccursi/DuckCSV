@@ -26,6 +26,7 @@ import { TableExporter } from '../../src/services/TableExporter';
 import { CsvPreviewPanel } from '../../src/panels/CsvPreviewPanel';
 import { CsvWorkspacePanel } from '../../src/panels/CsvWorkspacePanel';
 import { QueryResultPanel } from '../../src/panels/QueryResultPanel';
+import { sqlPath } from '../helpers/sqlPath';
 
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
 
@@ -346,16 +347,17 @@ describe('Row identity', () => {
       const out = join(tmp, 'out.parquet');
       const leftovers = () => [
         ...readdirSync(tmpdir()).filter(f => f.startsWith('duckcsv-export-')),
-        ...readdirSync('/tmp').filter(f => f.includes('__export_')),
+        // (DuckDB's own temporary files go to /tmp on POSIX)
+        ...(process.platform === 'win32' ? [] : readdirSync('/tmp').filter(f => f.includes('__export_'))),
       ];
       const before = leftovers();
       await new TableExporter(engine, panel.tableManager).exportAuto(panel.tableName, out);
       // The export must not leave temporary files behind
       expect(leftovers().filter(f => !before.includes(f))).toEqual([]);
 
-      const cols = await engine.query(`SELECT column_name FROM (DESCRIBE SELECT * FROM read_parquet('${out}'))`);
+      const cols = await engine.query(`SELECT column_name FROM (DESCRIBE SELECT * FROM read_parquet('${sqlPath(out)}'))`);
       expect(cols.rows.map(r => r[0])).toEqual(HEADER);
-      const data = await engine.query(`SELECT CAST(name AS VARCHAR) FROM read_parquet('${out}')`);
+      const data = await engine.query(`SELECT CAST(name AS VARCHAR) FROM read_parquet('${sqlPath(out)}')`);
       expect(data.rows.map(r => r[0])).toEqual(['Alice', '', 'Bob', 'Carol', 'Dan', 'Eve']);
     });
 

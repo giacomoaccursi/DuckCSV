@@ -23,10 +23,11 @@ import { AliasFs, needsSafeAlias, withSafeSourcePath } from '../../src/shared/sa
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
 
 const extUri = vscode.Uri.file('/fake-extension');
+// Windows doesn't allow * and ? in file names
 const NAMES = [
   '{a,b}.csv', '{.csv', '}.csv', 'a*b.csv', '**.csv', 'what?.csv', '[1].csv', '(1).csv', '!bang.csv',
   "it's (1) [v2] {a,b} *.csv", 'dir{x}/f (1).csv', 'dir[1]/plain.csv', 'spaces and ünïcödé.csv',
-];
+].filter(name => process.platform !== 'win32' || !/[*?]/.test(name));
 /**
  * Alias folders left behind that point at files under `root`. Other test files
  * running in parallel create their own aliases in the same temp folder, so

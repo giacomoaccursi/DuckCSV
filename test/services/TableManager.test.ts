@@ -7,6 +7,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { join } from 'path';
 import { writeFileSync, unlinkSync } from 'fs';
+import { sqlPath } from '../helpers/sqlPath';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const duckdb = require('@duckdb/duckdb-wasm/dist/duckdb-node-blocking.cjs');
@@ -87,7 +88,7 @@ describe('TableManager SQL logic', () => {
     await engine.init();
     const csv = 'Name,Age,City\nAlice,30,Rome\nBob,25,Milan\nCharlie,35,Naples\nDiana,28,Turin\n';
     writeFileSync(testCsvPath, csv);
-    await engine.query(`CREATE TABLE csv AS SELECT * FROM read_csv_auto('${testCsvPath.replace(/'/g, "''")}', ignore_errors=true)`);
+    await engine.query(`CREATE TABLE csv AS SELECT * FROM read_csv_auto('${sqlPath(testCsvPath)}', ignore_errors=true)`);
   });
 
   afterEach(() => {

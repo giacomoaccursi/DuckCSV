@@ -20,6 +20,7 @@ import { FakeWebviewPanel, fakeMemento, installFakePanels } from '../helpers/fak
 import { DuckDbEngine } from '../../src/services/DuckDbEngine';
 import { QueryHistoryService } from '../../src/services/QueryHistoryService';
 import { CsvPreviewPanel } from '../../src/panels/CsvPreviewPanel';
+import { sqlPath } from '../helpers/sqlPath';
 
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
 
@@ -159,7 +160,7 @@ describe('Save As and CSV dialect', () => {
       await edit(p, 0, 1, 'Zara');
       await p.send({ type: 'save' });
 
-      const r = await engine.query(`SELECT CAST(id AS VARCHAR), name FROM read_parquet('${out}') ORDER BY id`);
+      const r = await engine.query(`SELECT CAST(id AS VARCHAR), name FROM read_parquet('${sqlPath(out)}') ORDER BY id`);
       expect(r.rows).toEqual([['1', 'Zara'], ['2', 'Bob']]);
       expect(readFileSync(path, 'utf8')).toBe(ORIGINAL);
     });

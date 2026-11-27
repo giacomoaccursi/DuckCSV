@@ -22,6 +22,7 @@ import { QueryHistoryService } from '../../src/services/QueryHistoryService';
 import { CsvPreviewPanel } from '../../src/panels/CsvPreviewPanel';
 import { CsvWorkspacePanel } from '../../src/panels/CsvWorkspacePanel';
 import { QueryResultPanel } from '../../src/panels/QueryResultPanel';
+import { sqlPath } from '../helpers/sqlPath';
 
 const extUri = vscode.Uri.file('/fake-extension');
 
@@ -112,7 +113,7 @@ describe('Queries can only read', () => {
     it('a single statement that is not a query changes nothing', async () => {
       const p = await openPreview();
       const t = p.last('dataPage').data.tableName;
-      for (const sql of [`DROP TABLE ${t}`, `UPDATE ${t} SET name = 'X'`, `DELETE FROM ${t}`, `COPY ${t} TO '${join(tmp, 'leak.csv')}'`]) {
+      for (const sql of [`DROP TABLE ${t}`, `UPDATE ${t} SET name = 'X'`, `DELETE FROM ${t}`, `COPY ${t} TO '${sqlPath(join(tmp, 'leak.csv'))}'`]) {
         p.clearMessages();
         await p.send({ type: 'executeQuery', sql, mode: 'inline' });
         expect(p.last('queryError'), sql).toBeDefined();
