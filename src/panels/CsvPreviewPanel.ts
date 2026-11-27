@@ -128,7 +128,8 @@ export class CsvPreviewPanel extends BasePanel {
       rowids: result.rowids,
       totalRows: meta.rowCount,
       filteredRows: result.filteredCount,
-      delimiter: meta.delimiter,
+      // A Parquet file has no delimiter: its format and compression instead
+      delimiter: this.fileFormatLabel() ?? meta.delimiter,
       fileName: this.fileName,
       fileSize: this.fileSize,
       sort: this.viewState.sort,
@@ -137,6 +138,12 @@ export class CsvPreviewPanel extends BasePanel {
       isDirty: this.isDirty,
       tableName: this.tableName,
     };
+  }
+
+  /** "Parquet · SNAPPY" for a Parquet file, undefined for a CSV (its delimiter is shown). */
+  private fileFormatLabel(): string | undefined {
+    const file = this.tableManager.getTableMeta(this.tableName);
+    return file?.format === 'parquet' ? `Parquet · ${file.parquet?.compression ?? 'ZSTD'}` : undefined;
   }
 
   protected async handleSubclassMessage(message: WebviewMessage): Promise<boolean> {
@@ -177,6 +184,13 @@ export class CsvPreviewPanel extends BasePanel {
         return true;
       case 'redo':
         await this.serialize(() => this.handleRedo());
+        return true;
+      case 'fileInfo':
+        try {
+          this.postMessage({ type: 'fileInfo', data: await this.tableManager.getFileInfo(this.tableName) });
+        } catch (error: unknown) {
+          this.postError(error);
+        }
         return true;
       case 'openWorkspace':
         await vscode.commands.executeCommand('duckcsv.workspace', this.currentUri);

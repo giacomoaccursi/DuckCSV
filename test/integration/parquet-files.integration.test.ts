@@ -127,4 +127,48 @@ describe('Parquet files', () => {
     expect((await fileMeta(copy)).codecs).toEqual(['SNAPPY']);
     expect((await fileMeta(copy)).kv.length).toBe(3);
   });
+
+  it('the status bar shows the format and its compression, not a delimiter', async () => {
+    const p = await open(await parquet());
+    expect(p.last('dataPage').data.delimiter).toBe('Parquet · SNAPPY');
+  });
+
+  it('file info: metadata, schema as stored, columns as read, key-value pairs', async () => {
+    const p = await open(await parquet());
+    p.clearMessages();
+    await p.send({ type: 'fileInfo' });
+    const info = p.last('fileInfo').data;
+    expect(info.title).toBe('data.parquet');
+    const section = (title: string) => Object.fromEntries(info.sections.find((s: any) => s.title.startsWith(title)).rows);
+    const file = section('File');
+    expect(file.Rows).toBe('5,000');
+    expect(file['Row groups']).toMatch(/^3 \(up to 2,048 rows each\)$/);
+    expect(file.Compression).toBe('SNAPPY');
+    expect(file['Created by']).toMatch(/DuckDB/);
+    expect(section('Schema')).toEqual({ id: 'INT32 · INT_32 · optional', name: 'BYTE_ARRAY · UTF8 · optional', amount: 'INT64 · DECIMAL(10,2) · optional' });
+    expect(section('Columns')).toEqual({ id: 'INTEGER', name: 'VARCHAR', amount: 'DECIMAL(10,2)' });
+    expect(section('Key-value')).toEqual({ owner: 'data team', 'ARROW:schema': 'c2NoZW1h', "it's": 'quoted "value"' });
+  });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('file info of a read-only Parquet file works too', async () => {
+    const path = await parquet('readonly.parquet');
+    chmodSync(path, 0o444);
+    const p = await open(path);
+    p.clearMessages();
+    await p.send({ type: 'fileInfo' });
+    expect(p.last('error')).toBeUndefined();
+    expect(p.last('fileInfo').data.sections[0].rows[0]).toEqual(['Rows', '5,000']);
+  });
+
+  it('file info of a CSV: how it is written', async () => {
+    const path = join(tmp, 'win.csv');
+    writeFileSync(path, '﻿id;name\r\n1;Ann\r\n2;Bob\r\n');
+    const p = await open(path);
+    expect(p.last('dataPage').data.delimiter).toBe('Semicolon');
+    p.clearMessages();
+    await p.send({ type: 'fileInfo' });
+    const rows = Object.fromEntries(p.last('fileInfo').data.sections[0].rows);
+    expect(rows).toMatchObject({ Rows: '2', Columns: '2', Delimiter: 'Semicolon (";")', 'Line endings': 'CRLF (\\r\\n, Windows)', 'Byte order mark (BOM)': 'yes', 'Header row': 'yes' });
+    expect(readFileSync(path, 'utf8').startsWith('﻿')).toBe(true);
+  });
 });

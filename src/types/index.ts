@@ -129,9 +129,16 @@ export type ExtensionMessage =
   | { type: 'saved' }
   | { type: 'tableList'; tables: TableInfo[] }
   | { type: 'queryHistory'; history: string[] }
+  | { type: 'fileInfo'; data: FileInfo }
   | { type: 'selectionStatsResult'; data: SelectionStatsPayload };
 
 // ─── Messages: Webview → Extension ──────────────────────────────────────────
+
+/** What the file info panel shows: sections of label / value rows. */
+export interface FileInfo {
+  title: string;
+  sections: { title: string; rows: [string, string][] }[];
+}
 
 export type WebviewMessage =
   | { type: 'ready' }
@@ -160,5 +167,6 @@ export type WebviewMessage =
   | { type: 'switchTable'; tableName: string }
   | { type: 'fetchPage'; requestId: number; offset: number; limit: number }
   | { type: 'saveHistory'; history: string[] }
+  | { type: 'fileInfo' }
   | { type: 'profileColumn'; columnIndex: number }
   | { type: 'selectionStats'; columns: number[]; startRow: number; endRow: number };

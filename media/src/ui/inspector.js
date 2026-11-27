@@ -124,3 +124,51 @@ function button(label, onClick, className = 'btn btn-small', title) {
   b.addEventListener('click', (e) => { e.preventDefault(); onClick(); });
   return b;
 }
+
+/**
+ * File info: sections of label / value rows (format, schema, metadata).
+ * Long values (an Arrow schema in the metadata…) open on demand.
+ * @param {{ title: string, sections: { title: string, rows: [string, string][] }[] }} info
+ */
+export function openInfoPanel(info) {
+  closeInspector();
+  panel = el('div', 'nested-inspector file-info');
+  panel.setAttribute('role', 'dialog');
+  panel.setAttribute('aria-label', `File info: ${info.title}`);
+
+  const head = el('div', 'nested-inspector-head');
+  const titles = el('div', 'nested-inspector-titles');
+  titles.append(el('div', 'nested-inspector-title', info.title), el('div', 'nested-inspector-type', 'File info'));
+  const actions = el('div', 'nested-inspector-actions');
+  actions.appendChild(button('×', closeInspector, 'nested-inspector-close', 'Close (Esc)'));
+  head.append(titles, actions);
+
+  const body = el('div', 'nested-inspector-body');
+  for (const section of info.sections) {
+    body.appendChild(el('div', 'file-info-section', section.title));
+    const table = el('div', 'file-info-rows');
+    for (const [label, value] of section.rows) {
+      table.appendChild(el('div', 'file-info-label', label));
+      const cell = el('div', 'file-info-value');
+      if (value.length > 120) {
+        const more = document.createElement('details');
+        const summary = document.createElement('summary');
+        summary.textContent = `${value.slice(0, 120)}…`;
+        const full = el('pre', 'file-info-full', value);
+        more.append(summary, full);
+        cell.appendChild(more);
+      } else {
+        cell.textContent = value;
+      }
+      table.appendChild(cell);
+    }
+    body.appendChild(table);
+  }
+  panel.append(head, body);
+  document.body.appendChild(panel);
+
+  onKeydown = (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeInspector(); }
+  };
+  document.addEventListener('keydown', onKeydown, true);
+}

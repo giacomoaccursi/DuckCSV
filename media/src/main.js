@@ -30,6 +30,7 @@ import { bindShortcutsButton } from './ui/shortcuts-overlay.js';
 import { on } from './core/event-bus.js';
 import { initSelectionStats, updateSelectionStats, onSelectionStatsResult } from './ui/selection-stats.js';
 import { inspectCell, isNestedCell } from './ui/nested-cells.js';
+import { openInfoPanel } from './ui/inspector.js';
 
 // ─── Message Handler ─────────────────────────────────────────────────────────
 
@@ -61,6 +62,7 @@ function handleExtensionMessage(message) {
       break;
     case 'queryHistory': initHistory(message.history); break;
     case 'selectionStatsResult': onSelectionStatsResult(message.data); break;
+    case 'fileInfo': openInfoPanel(message.data); break;
   }
 }
 
@@ -112,6 +114,8 @@ function bindEvents() {
   const saveAsBtn = document.getElementById('saveAsBtn');
   if (saveBtn) { saveBtn.addEventListener('click', () => sendMessage({ type: 'save' })); }
   if (saveAsBtn) { saveAsBtn.addEventListener('click', () => sendMessage({ type: 'saveAs' })); }
+  const fileInfoBtn = document.getElementById('fileInfoBtn');
+  if (fileInfoBtn) { fileInfoBtn.addEventListener('click', () => sendMessage({ type: 'fileInfo' })); }
 
   // Cmd+S / Ctrl+S to save, Cmd+Z / Cmd+Shift+Z for undo/redo
   document.addEventListener('keydown', (e) => {

@@ -22,7 +22,7 @@
 
 import { IQueryEngine } from './IQueryEngine';
 import { SqlBuilder } from './SqlBuilder';
-import { SortState, ColumnFilters, ColumnProfile, SelectionStatsPayload, NestedValues } from '../types';
+import { SortState, ColumnFilters, ColumnProfile, SelectionStatsPayload, NestedValues, FileInfo } from '../types';
 import * as vscode from 'vscode';
 import { basename, extname } from 'path';
 import { open } from 'fs/promises';
@@ -397,6 +397,88 @@ export class TableManager {
     } catch {
       return undefined;
     }
+  }
+
+  /**
+   * What the file info panel shows. Parquet: file, compression, schema and
+   * key-value metadata, read from the file; CSV: how it is written.
+   */
+  async getFileInfo(tableName: string): Promise<FileInfo> {
+    const meta = this.tables.get(tableName);
+    if (!meta) { throw new Error(`Table "${tableName}" not found`); }
+    const name = basename(meta.filePath);
+    const yesNo = (b: boolean | undefined) => (b ? 'yes' : 'no');
+    if (meta.format !== 'parquet') {
+      const layout = meta.layout;
+      const newline = { '\n': 'LF (\\n)', '\r\n': 'CRLF (\\r\\n, Windows)', '\r': 'CR (\\r)' }[layout?.newline ?? '\n'];
+      const rows: [string, string][] = [
+        ['Rows', meta.rowCount.toLocaleString('en-US')],
+        ['Columns', String(meta.headers.length)],
+        ['Delimiter', `${meta.delimiter} (${JSON.stringify(meta.delimiterChar)})`],
+        ['Line endings', newline],
+        ['Byte order mark (BOM)', yesNo(layout?.bom)],
+        ['Header row', yesNo(layout?.header ?? true)],
+      ];
+      if (layout?.headerNames) { rows.push(['Column names in the file', layout.headerNames.map(h => JSON.stringify(h)).join(', ')]); }
+      if (meta.rejectedRows) { rows.push(['Rows that could not be read', meta.rejectedRows.toLocaleString('en-US')]); }
+      if (meta.quoteSuspectCells) { rows.push(['Quoting', 'could not be read reliably (see the warning)']); }
+      return {
+        title: name,
+        sections: [
+          { title: 'File', rows },
+          { title: 'Columns', rows: meta.headers.map((h, i) => [h, meta.columnTypes[i]] as [string, string]) },
+        ],
+      };
+    }
+    // The file may need an alias, or a copy when it can't be opened for writing (see loadTable)
+    const read = (copy: boolean) => withSafeSourcePath(meta.filePath, async (readPath) => {
+      const path = readPath.replace(/\\/g, '/').replace(/'/g, "''");
+      try {
+        const file = (await this.engine.query(
+          `SELECT created_by, CAST(num_rows AS VARCHAR), CAST(num_row_groups AS VARCHAR), CAST(format_version AS VARCHAR), ` +
+          `CAST(file_size_bytes AS VARCHAR), encryption_algorithm FROM parquet_file_metadata('${path}')`
+        )).rows[0] ?? [];
+        const codecs = (await this.engine.query(
+          `SELECT compression, count(*) FROM parquet_metadata('${path}') GROUP BY compression ORDER BY count(*) DESC`
+        )).rows.map(r => r[0]);
+        const schema = (await this.engine.query(
+          // The first row is the schema's root (its name depends on the writer)
+          // The short annotation (UTF8, INT_32, DECIMAL(10,2)); the long logical type only if there is none
+          `SELECT name, type, CASE WHEN converted_type = 'DECIMAL' THEN 'DECIMAL(' || precision || ',' || scale || ')' ` +
+          `ELSE coalesce(converted_type, logical_type) END, repetition_type ` +
+          `FROM (SELECT *, row_number() OVER () AS n FROM parquet_schema('${path}')) WHERE n > 1 ORDER BY n`
+        )).rows;
+        const kv = await this.engine.query(`SELECT decode(key), decode(value) FROM parquet_kv_metadata('${path}')`)
+          .then(r => r.rows as [string, string][], () => [['(binary)', 'key-value metadata that is not text'] as [string, string]]);
+        return { file, codecs, schema, kv };
+      } finally {
+        await this.engine.dropFile?.(readPath.replace(/\\/g, '/')).catch(() => { /* best effort */ });
+      }
+    }, undefined, { copy });
+    const info = await read(false).catch(err => (isAccessError(err) ? read(true) : Promise.reject(err)));
+    const [createdBy, numRows, numRowGroups, version, size, encryption] = info.file;
+    const fileRows: [string, string][] = [
+      ['Rows', Number(numRows).toLocaleString('en-US')],
+      ['Row groups', `${numRowGroups}${meta.parquet?.rowGroupSize ? ` (up to ${meta.parquet.rowGroupSize.toLocaleString('en-US')} rows each)` : ''}`],
+      ['Compression', info.codecs.join(', ') || 'none'],
+      ['Created by', createdBy || 'unknown'],
+      ['Format version', version || 'unknown'],
+      ['Size', `${Number(size).toLocaleString('en-US')} bytes`],
+    ];
+    if (encryption) { fileRows.push(['Encryption', encryption]); }
+    return {
+      title: name,
+      sections: [
+        { title: 'File', rows: fileRows },
+        {
+          title: 'Schema (as stored in the file)',
+          rows: info.schema.map(([col, type, logical, repetition]) =>
+            [col, [type, logical, repetition && repetition !== 'REQUIRED' ? repetition.toLowerCase() : ''].filter(Boolean).join(' · ')] as [string, string]),
+        },
+        { title: 'Columns (as DuckDB reads them)', rows: meta.headers.map((h, i) => [h, meta.columnTypes[i]] as [string, string]) },
+        { title: 'Key-value metadata', rows: info.kv.length > 0 ? info.kv : [['(none)', '']] },
+      ],
+    };
   }
 
   /** How a Parquet file was written (compression, row groups, key-value metadata). Best effort. */
