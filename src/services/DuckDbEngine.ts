@@ -13,6 +13,7 @@ import * as vscode from 'vscode';
 import { Worker } from 'worker_threads';
 import { join } from 'path';
 import { IQueryEngine, EngineRestartReason } from './IQueryEngine';
+import { describeSql, log, SLOW_QUERY_MS } from '../shared/log';
 
 export interface QueryResponse {
   columns: string[];
@@ -79,7 +80,14 @@ export class DuckDbEngine implements vscode.Disposable, IQueryEngine {
    * Throws if the worker is not ready or the query fails.
    */
   async query(sql: string): Promise<QueryResponse> {
-    return this.send(this.pending, id => ({ type: 'query', id, sql }));
+    const started = Date.now();
+    try {
+      return await this.send(this.pending, id => ({ type: 'query', id, sql }));
+    } finally {
+      // (includes the wait behind other panels' queries: one runs at a time)
+      const ms = Date.now() - started;
+      if (ms >= SLOW_QUERY_MS) { log(`query ${ms} ms: ${describeSql(sql)}`); }
+    }
   }
 
   /**
@@ -158,7 +166,9 @@ export class DuckDbEngine implements vscode.Disposable, IQueryEngine {
   private ensureReady(): Promise<void> {
     if (this.disposed) { return Promise.reject(new Error('DuckDB engine disposed')); }
     if (!this.initPromise) {
+      const started = Date.now();
       this.initPromise = this.spawnWorker();
+      this.initPromise.then(() => log(`DuckDB started in ${Date.now() - started} ms`), () => undefined);
     }
     return this.initPromise;
   }

@@ -39,6 +39,7 @@ export const workspace = {
 
 export const window = {
   createWebviewPanel: () => ({}),
+  createOutputChannel: (_name: string) => ({ appendLine: (_line: string) => {}, dispose: () => {} }),
   showOpenDialog: async () => undefined,
   showErrorMessage: () => {},
   showWarningMessage: () => {},

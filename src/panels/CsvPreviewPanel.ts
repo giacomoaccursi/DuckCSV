@@ -19,6 +19,7 @@ import { pickFormatAndSave } from '../shared/formatPicker';
 import { WebviewMessage, DataPagePayload } from '../types';
 import { buildPreviewHtml } from './buildPreviewHtml';
 import { BasePanel } from './BasePanel';
+import { log } from '../shared/log';
 
 const RELOAD_FROM_DISK = 'Reload from Disk';
 const KEEP_MY_CHANGES = 'Keep My Changes';
@@ -319,6 +320,7 @@ export class CsvPreviewPanel extends BasePanel {
 
   private async loadDocument(): Promise<void> {
     this.postMessage({ type: 'loading', loading: true });
+    const started = Date.now();
 
     try {
       const stat = await vscode.workspace.fs.stat(this.currentUri);
@@ -340,7 +342,9 @@ export class CsvPreviewPanel extends BasePanel {
       showReadIssues(this.currentUri, meta);
 
       this.panel.title = `${this.fileName}`;
+      const loaded = Date.now();
       await this.sendCurrentPage();
+      log(`opened ${this.fileName} (${this.formatSize(this.fileSize)}, ${meta.rowCount.toLocaleString('en-US')} rows) in ${Date.now() - started} ms: loading ${loaded - started} ms, first page ${Date.now() - loaded} ms`);
     } catch (error: unknown) {
       this.postError(error);
     } finally {

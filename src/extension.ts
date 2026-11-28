@@ -11,8 +11,13 @@ import { DuckDbEngine } from './services/DuckDbEngine';
 import { QueryHistoryService } from './services/QueryHistoryService';
 import { Services } from './services/Services';
 import { registerPreviewCommands } from './commands/previewCommand';
+import { setLogSink } from './shared/log';
 
 export function activate(context: vscode.ExtensionContext): void {
+  // Timings (View → Output → DuckCSV), see shared/log
+  const output = vscode.window.createOutputChannel('DuckCSV');
+  context.subscriptions.push(output, { dispose: () => setLogSink(undefined) });
+  setLogSink(line => output.appendLine(line));
   // Bundled DuckDB extensions are served from the extension's private storage:
   // no downloads at runtime, nothing written to the user's ~/.duckdb.
   const engine = new DuckDbEngine({ cacheDir: join(context.globalStorageUri.fsPath, 'duckdb') });
