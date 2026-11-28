@@ -154,7 +154,13 @@ function renderItems() {
   acItems.forEach((item, i) => {
     const div = document.createElement('div');
     div.className = 'ac-item' + (i === acSelectedIndex ? ' ac-item-active' : '');
-    div.textContent = item;
+    // Whole names (a table named after a long file name): the list is as wide
+    // as they are, up to the window; longer ones end in … and show on hover
+    const name = document.createElement('span');
+    name.className = 'ac-name';
+    name.textContent = item;
+    div.title = item;
+    div.appendChild(name);
 
     const kind = acKinds[item];
     if (kind) {

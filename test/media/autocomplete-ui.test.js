@@ -102,6 +102,22 @@ describe('The suggestion list in the webview', () => {
     expect(type('SELECT upp')).toContainEqual({ text: 'upper', badge: 'function' });
   });
 
+  it('a long name (a table named after its file) is shown whole: the list is as wide as it, up to the window', async () => {
+    const long = 'part_00000_6ce4537c_9e29_4e02_b727_0955d1b8641f_c000_snappy';
+    mods.dataPage.applyDataPage(page({ tableName: long, fileName: `${long}.parquet` }), { setOriginalHeaders: true });
+    type('SELECT * FROM p');
+    const item = [...document.querySelectorAll('.ac-item')].find(el => el.firstChild.textContent === long);
+    expect(item).toBeDefined();
+    expect(item.firstChild.className).toBe('ac-name');
+    expect(item.title).toBe(long); // whole on hover, if the window is narrower still
+    const { readFileSync } = await import('fs');
+    const css = readFileSync(new URL('../../media/styles.css', import.meta.url), 'utf8');
+    const rule = /\.ac-dropdown \{([^}]*)\}/.exec(css)[1];
+    expect(rule).toMatch(/width: max-content/);
+    expect(rule).toMatch(/max-width: calc\(100vw - 8px\)/);
+    expect(rule).not.toMatch(/max-width: 420px/);
+  });
+
   it('a function is inserted with its parentheses, the cursor inside', () => {
     mods.dataPage.applyDataPage(page(), { setOriginalHeaders: true });
     type('SELECT upp');
