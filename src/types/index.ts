@@ -128,7 +128,8 @@ export type ExtensionMessage =
   | { type: 'queryError'; message: string }
   | { type: 'loading'; loading: boolean; message?: string }
   | { type: 'saving'; saving: boolean }
-  | { type: 'saved' }
+  | { type: 'saved'; fileName: string }
+  | { type: 'saveFailed'; message: string }
   | { type: 'tableList'; tables: TableInfo[] }
   | { type: 'queryHistory'; history: string[] }
   | { type: 'fileInfo'; data: FileInfo }

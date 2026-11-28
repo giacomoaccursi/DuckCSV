@@ -14,6 +14,7 @@ import { isRowDataSource } from './row-data-source.js';
 import { sendMessage } from '../core/messaging.js';
 import { BLOCK_SIZE, MAX_BLOCKS, PREFETCH_THRESHOLD } from '../core/constants.js';
 import { setResultShown } from '../query/nested-queries.js';
+import { clearSavedStatus } from '../ui/save-status.js';
 
 /** @type {import('./row-data-source.js').IRowDataSource|null} */
 let dataWindow = null;
@@ -169,6 +170,7 @@ export function onRowMutation(data) {
 
   const saveBtn = document.getElementById('saveBtn');
   if (saveBtn) { saveBtn.disabled = false; }
+  clearSavedStatus();
 
   const dw = getDataWindow();
   if (dw) {

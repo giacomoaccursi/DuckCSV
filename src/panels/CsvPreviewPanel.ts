@@ -220,8 +220,9 @@ export class CsvPreviewPanel extends BasePanel {
   protected async onEngineRestart(reason: EngineRestartReason): Promise<void> {
     if (!this.tableName) { return; }
     if (this.isDirty) {
-      vscode.window.showWarningMessage(
-        `DuckCSV: unsaved changes to ${this.fileName} were lost because ${this.describeRestart(reason)}.`
+      vscode.window.showWarningMessage(this.saving
+        ? `DuckCSV: ${this.fileName} was NOT saved (the file on disk is unchanged), and its unsaved changes were lost because ${this.describeRestart(reason)} while saving.`
+        : `DuckCSV: unsaved changes to ${this.fileName} were lost because ${this.describeRestart(reason)}.`
       );
     }
     // The edits are gone as of now, not when the reload finishes
@@ -246,6 +247,9 @@ export class CsvPreviewPanel extends BasePanel {
     await this.doExport(uri.fsPath);
   }
 
+  /** A save is being written (an engine restart meanwhile means it was not). */
+  private saving = false;
+
   private async doExport(outputPath: string): Promise<void> {
     const toSource = await samePath(outputPath, this.currentUri.fsPath);
     if (toSource && !(await this.confirmOverwriteSource())) { return; }
@@ -255,6 +259,8 @@ export class CsvPreviewPanel extends BasePanel {
     const delimiter = toSource || !meta ? undefined : TableExporter.delimiterFor(outputPath, meta.delimiterChar);
 
     this.postMessage({ type: 'saving', saving: true });
+    this.saving = true;
+    const started = Date.now();
     try {
       await this.tableExporter.exportAuto(this.tableName, outputPath, { delimiter });
 
@@ -273,12 +279,20 @@ export class CsvPreviewPanel extends BasePanel {
 
       this.isDirty = false;
       this.panel.title = this.fileName;
-      this.postMessage({ type: 'saved' });
+      this.postMessage({ type: 'saved', fileName: this.fileName });
+      vscode.window.setStatusBarMessage(`$(check) Saved ${this.fileName}`, 5000);
+      log(`saved ${this.fileName} in ${Date.now() - started} ms`);
       await this.sendCurrentPage();
     } catch (error: unknown) {
       const msg = error instanceof Error ? error.message : 'Failed to save file';
-      vscode.window.showErrorMessage(`Save error: ${msg}`);
+      // The engine stopped while writing: its restart has already reloaded the
+      // file (and said the edits were lost); the file itself was not written
+      const reason = this.isTransientEngineError(error) ? 'DuckDB stopped while writing it' : msg;
+      this.postMessage({ type: 'saveFailed', message: reason });
+      vscode.window.showErrorMessage(`DuckCSV: ${basename(outputPath)} was not saved: ${reason.split('\n')[0]}`);
+      log(`not saved ${basename(outputPath)}: ${msg.split('\n')[0]}`);
     } finally {
+      this.saving = false;
       this.postMessage({ type: 'saving', saving: false });
     }
   }

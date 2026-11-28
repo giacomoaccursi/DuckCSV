@@ -25,6 +25,7 @@ export function buildPreviewHtml(webview: vscode.Webview, extensionUri: vscode.U
             <line x1="20" y1="14" x2="20" y2="21"/>
           </svg>
         </button>
+        <span id="saveStatus" class="save-status" role="status" aria-live="polite"></span>
         <button id="colorBtn" class="btn" data-tooltip="Toggle column colors for better readability">
           <svg width="16" height="16" viewBox="0 0 16 16">
             <rect fill="#e06c75" x="1" y="2" width="3" height="12" rx="0.5"/>

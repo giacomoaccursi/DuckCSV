@@ -7,6 +7,7 @@ import { sendMessage } from '../core/messaging.js';
 import { updateStats } from './ui.js';
 import { getScroller, renderHeader } from './renderer.js';
 import { getDataWindow } from '../data/data-page.js';
+import { clearSavedStatus } from './save-status.js';
 
 let editingCell = null;
 let afterCommitFn = null;
@@ -121,6 +122,7 @@ function commitEdit() {
     state.isDirty = true;
     const saveBtn = document.getElementById('saveBtn');
     if (saveBtn) { saveBtn.disabled = false; }
+    clearSavedStatus();
     updateStats();
 
     td.classList.add('cell-modified');

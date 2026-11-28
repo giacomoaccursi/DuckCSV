@@ -1392,3 +1392,17 @@ body.selecting {
 .nested-schema-whole { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
 .nested-type { color: var(--fg-secondary); }
 .nested-field[hidden] { display: none; }
+
+/* Save feedback next to the Save button (see ui/save-status.js) */
+.save-status {
+    font-size: 12px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 320px;
+    margin: 0 4px;
+}
+.save-status:empty { display: none; }
+.save-status-saving { color: var(--fg-secondary); }
+.save-status-saved { color: var(--vscode-testing-iconPassed, #73c991); }
+.save-status-failed { color: var(--vscode-errorForeground, #f48771); }
