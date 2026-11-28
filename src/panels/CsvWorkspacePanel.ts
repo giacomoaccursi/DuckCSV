@@ -174,6 +174,7 @@ export class CsvWorkspacePanel extends BasePanel {
       }
       this.sendTableList();
       await this.sendCurrentPage();
+      this.compactAfterLoad();
     } catch (error: unknown) {
       this.postError(error);
     } finally {
@@ -205,6 +206,7 @@ export class CsvWorkspacePanel extends BasePanel {
       this.viewState.reset();
       this.sendTableList();
       await this.sendCurrentPage();
+      this.compactAfterLoad();
     } catch (error: unknown) {
       this.postError(error);
     } finally {

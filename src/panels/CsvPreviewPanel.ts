@@ -358,6 +358,7 @@ export class CsvPreviewPanel extends BasePanel {
       this.panel.title = `${this.fileName}`;
       const loaded = Date.now();
       await this.sendCurrentPage();
+      this.compactAfterLoad();
       log(`opened ${this.fileName} (${this.formatSize(this.fileSize)}, ${meta.rowCount.toLocaleString('en-US')} rows) in ${Date.now() - started} ms: loading ${loaded - started} ms, first page ${Date.now() - loaded} ms`);
     } catch (error: unknown) {
       this.postError(error);

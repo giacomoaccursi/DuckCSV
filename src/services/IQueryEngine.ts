@@ -13,6 +13,8 @@ export interface IQueryEngine {
   cancel(): void;
   /** Forget cached contents of a file so the next read sees it fresh (optional for mocks). */
   dropFile?(path: string): Promise<void>;
+  /** Compact the tables in memory when large and safe (see DuckDbEngine.compact). */
+  compact?(minBytes: number): Promise<{ before: number; after?: number }>;
   /** Number of statements written in a query text (optional for mocks). */
   countStatements?(sql: string): Promise<number>;
   /** Whether an extension is served from the bundled files (never downloaded). */

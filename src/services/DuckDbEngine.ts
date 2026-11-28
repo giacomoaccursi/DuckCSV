@@ -99,6 +99,17 @@ export class DuckDbEngine implements vscode.Disposable, IQueryEngine {
   }
 
   /**
+   * Compact the tables in memory if DuckDB holds `minBytes` or more and it is
+   * safe (no table has deleted rows, see the worker). Memory in bytes before,
+   * and after (undefined when nothing was done).
+   */
+  async compact(minBytes: number): Promise<{ before: number; after?: number }> {
+    const result = await this.send<QueryResponse>(this.pending, id => ({ type: 'compact', id, minBytes }));
+    const [before, after] = result.rows[0] ?? ['0', ''];
+    return { before: Number(before), after: after === '' ? undefined : Number(after) };
+  }
+
+  /**
    * Number of statements written in `sql` (";" in strings, quoted names and
    * comments, or at the end, doesn't count).
    */

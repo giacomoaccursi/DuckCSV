@@ -73,7 +73,14 @@ interface CountStatementsRequest {
   sql: string;
 }
 
-type WorkerMessage = QueryRequest | InitRequest | ExportParquetRequest | DropFileRequest | CountStatementsRequest;
+interface CompactRequest {
+  id: number;
+  type: 'compact';
+  /** Compact only when DuckDB holds at least this many bytes */
+  minBytes: number;
+}
+
+type WorkerMessage = QueryRequest | InitRequest | ExportParquetRequest | DropFileRequest | CountStatementsRequest | CompactRequest;
 
 // ─── State ───────────────────────────────────────────────────────────────────
 
@@ -104,6 +111,10 @@ parentPort?.on('message', async (msg: WorkerMessage) => {
 
     case 'dropFile':
       dropFile(msg);
+      break;
+
+    case 'compact':
+      compact(msg);
       break;
 
     case 'countStatements':
@@ -262,6 +273,39 @@ function dropFile(msg: DropFileRequest): void {
     db.dropFile(path);
   } catch { /* not registered — nothing cached */ }
   parentPort?.postMessage({ id, type: 'result', columns: [], columnTypes: [], rows: [], numRows: 0 });
+}
+
+// ─── Compacting ──────────────────────────────────────────────────────────────
+
+/**
+ * CHECKPOINT (compacts the tables in memory: ~half the memory for a loaded
+ * file) — only when no table has rows deleted, since it then renumbers rowids
+ * and views of other panels point at rows by rowid. Rows deleted or moved
+ * leave a table with fewer rows than its highest rowid + 1. Temporary tables
+ * (views, query results) are not renumbered. Checking and compacting run here
+ * in one go: no other query (a delete) can run in between.
+ * Replies with one row: [memory before, memory after] in bytes, or [before, ''] if not compacted.
+ */
+function compact(msg: CompactRequest): void {
+  const { id, minBytes } = msg;
+  const reply = (rows: string[][], error?: string) =>
+    parentPort?.postMessage({ id, type: 'result', columns: ['before', 'after'], columnTypes: ['', ''], rows, numRows: rows.length, error });
+  const memory = () => Number(conn.query('SELECT sum(memory_usage_bytes) FROM duckdb_memory()').getChildAt(0)?.get(0) ?? 0);
+  try {
+    const before = memory();
+    if (!(before >= minBytes)) { reply([[String(before), '']]); return; }
+    const tables = conn.query("SELECT database_name, schema_name, table_name FROM duckdb_tables() WHERE NOT temporary");
+    const q = (name: unknown) => `"${String(name).replace(/"/g, '""')}"`;
+    for (let i = 0; i < tables.numRows; i++) {
+      const name = [0, 1, 2].map(c => q(tables.getChildAt(c).get(i))).join('.');
+      const whole = conn.query(`SELECT count(*) = coalesce(max(rowid) + 1, 0) FROM ${name}`).getChildAt(0)?.get(0);
+      if (whole !== true) { reply([[String(before), '']]); return; }
+    }
+    conn.query('CHECKPOINT');
+    reply([[String(before), String(memory())]]);
+  } catch (err: unknown) {
+    reply([], err instanceof Error ? err.message : 'Could not compact');
+  }
 }
 
 // ─── Statements ──────────────────────────────────────────────────────────────

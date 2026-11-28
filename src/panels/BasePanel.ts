@@ -203,6 +203,15 @@ export abstract class BasePanel {
     return this.inlineQuery.getEffectiveTable(this.getActiveTableName());
   }
 
+  /**
+   * After loading a file, once its first page is shown: compact the tables
+   * in memory if they take a lot (see TableManager.compactMemory). Not
+   * awaited — the user already sees the data; it is only an optimization.
+   */
+  protected compactAfterLoad(): void {
+    this.tableManager.compactMemory().catch(() => { /* only an optimization */ });
+  }
+
   protected async sendCurrentPage(): Promise<void> {
     const tableName = this.getEffectiveTable();
     if (!tableName) { return; }

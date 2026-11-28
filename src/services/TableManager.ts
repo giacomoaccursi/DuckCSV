@@ -29,6 +29,7 @@ import { open } from 'fs/promises';
 import { needsSafeAlias, withSafeSourcePath } from '../shared/safeSourcePath';
 import { BLOCK_SIZE, CELL_TEXT_LIMIT, NESTED_JSON_LIMIT } from '../shared/constants';
 import { isInternalColumn, INTERNAL_PREFIX, ROW_ID_COLUMN, ROW_POS_COLUMN } from '../shared/internalColumns';
+import { log } from '../shared/log';
 
 export interface TableMeta {
   name: string;
@@ -824,6 +825,24 @@ export class TableManager {
       this.jsonUsableResult = await this.engine.hasBundledExtension?.('json').catch(() => false) ?? false;
     }
     return this.jsonUsableResult;
+  }
+
+  /**
+   * Compact the tables in memory once DuckDB holds COMPACT_FROM_BYTES or
+   * more (after loading a file). A table loaded from a file is kept
+   * uncompressed until a CHECKPOINT: the user's 117 MB Parquet file took
+   * 971 MB (510 MB compacted, in 0.7 s), a 1M-row CSV 246 MB (74 MB).
+   * Reading it is no slower. Without it, two such panels left so little of
+   * DuckDB-WASM's ~3 GB that pages ran out of memory and had to be re-read.
+   * Skipped while any table has deleted rows (compacting renumbers rowids).
+   */
+  async compactMemory(): Promise<void> {
+    if (!this.engine.compact) { return; }
+    const started = Date.now();
+    const { before, after } = await this.engine.compact(COMPACT_FROM_BYTES);
+    if (after !== undefined) {
+      log(`compacted tables in memory: ${Math.round(before / 1e6)} → ${Math.round(after / 1e6)} MB in ${Date.now() - started} ms`);
+    }
   }
 
   /** Rows per page query of tables whose pages didn't fit in memory at once. */
@@ -1765,3 +1784,6 @@ export function pageSizeFor(sampleMs: number, sampleRows: number): number {
   const sizes = [1000, 500, 200, 100];
   return sizes.find(size => size <= rows) ?? MIN_PAGE_SIZE;
 }
+
+/** DuckDB memory from which loaded tables are compacted (see compactMemory). */
+export const COMPACT_FROM_BYTES = 512 * 1024 * 1024;
