@@ -201,6 +201,89 @@ describe('Nested values in the grid', () => {
     expect(rule).toMatch(/min-height: 0/);
   });
 
+  it('Edit changes values in the tree itself, which still opens and closes; Save sends the whole value', () => {
+    show({
+      columnTypes: ['INTEGER', 'STRUCT(name VARCHAR, age INTEGER, vip BOOLEAN, note VARCHAR, tags VARCHAR[])', 'INTEGER[]'],
+      nested: { 1: ['{"name":"Ann","age":30,"vip":false,"note":null,"tags":["a","b"]}', ''], 2: ['[1,2]', '[]'] },
+    });
+    mods.cells.inspectCell(cell(0, 1), { canEdit: true });
+    const panel = document.querySelector('.nested-inspector');
+    [...panel.querySelectorAll('button')].find(b => b.textContent === 'Edit').click();
+    const body = panel.querySelector('.nested-inspector-body');
+    expect(body.classList.contains('nested-editing')).toBe(true);
+    // collapsible as when reading
+    expect(body.querySelectorAll('details.nested-node').length).toBe(2);
+    const field = (label) => body.querySelector(`[aria-label="${label}"]`);
+    const type = (input, text) => { input.value = text; input.dispatchEvent(new window.Event('input')); };
+
+    type(field('name'), 'Zoe');
+    type(field('note'), '42'); // a null takes what is typed: here a number
+    type(field('tags › 1'), 'c');
+    field('vip').value = 'true';
+    field('vip').dispatchEvent(new window.Event('change'));
+
+    const save = [...body.querySelectorAll('button')].find(b => b.textContent === 'Save');
+    type(field('age'), 'thirty');
+    expect(field('age').classList.contains('invalid')).toBe(true);
+    expect(save.disabled).toBe(true);
+    expect(body.querySelector('.nested-editor-error').textContent).toBe('1 value is not a number');
+    save.click();
+    expect(sent.filter(m => m.type === 'editCell')).toEqual([]);
+
+    type(field('age'), '31');
+    expect(save.disabled).toBe(false);
+    save.click();
+    expect(sent.at(-1)).toEqual({
+      type: 'editCell', rowid: 0, columnIndex: 1,
+      value: JSON.stringify({ name: 'Zoe', age: 31, vip: true, note: 42, tags: ['a', 'c'] }),
+    });
+    expect(document.querySelector('.nested-inspector')).toBeNull();
+  });
+
+  it('Cancel goes back to the tree, with the value unchanged', () => {
+    show();
+    mods.cells.inspectCell(cell(0, 2), { canEdit: true });
+    const panel = document.querySelector('.nested-inspector');
+    [...panel.querySelectorAll('button')].find(b => b.textContent === 'Edit').click();
+    const input = panel.querySelector('[aria-label="0"]');
+    input.value = '7';
+    input.dispatchEvent(new window.Event('input'));
+    [...panel.querySelectorAll('button')].find(b => b.textContent === 'Cancel').click();
+    const body = panel.querySelector('.nested-inspector-body');
+    expect(body.classList.contains('nested-editing')).toBe(false);
+    expect(body.querySelector('.nested-input')).toBeNull();
+    expect([...body.querySelectorAll('.nested-number')].map(n => n.textContent)).toEqual(['1', '2']);
+    expect(sent.filter(m => m.type === 'editCell')).toEqual([]);
+  });
+
+  it('typed values keep their JSON type', () => {
+    const { parseLeaf } = mods.inspector;
+    expect(parseLeaf('007', 'string')).toEqual({ ok: true, value: '007' });
+    expect(parseLeaf('', 'string')).toEqual({ ok: true, value: '' });
+    expect(parseLeaf(' 1.5e3 ', 'number')).toEqual({ ok: true, value: 1500 });
+    expect(parseLeaf('', 'number')).toEqual({ ok: true, value: null });
+    expect(parseLeaf('12abc', 'number')).toEqual({ ok: false, value: null });
+    expect(parseLeaf('-3', 'null')).toEqual({ ok: true, value: -3 });
+    expect(parseLeaf('false', 'null')).toEqual({ ok: true, value: false });
+    expect(parseLeaf('Rome', 'null')).toEqual({ ok: true, value: 'Rome' });
+    expect(parseLeaf('  ', 'null')).toEqual({ ok: true, value: null });
+  });
+
+  it('Edit as JSON fills the panel: the text takes the height, the buttons stay in view', async () => {
+    show();
+    mods.cells.inspectCell(cell(0, 1), { canEdit: true });
+    const panel = document.querySelector('.nested-inspector');
+    [...panel.querySelectorAll('button')].find(b => b.textContent === 'Edit as JSON').click();
+    const body = panel.querySelector('.nested-inspector-body');
+    expect(body.classList.contains('nested-editing-raw')).toBe(true);
+    expect(body.querySelector('.nested-editor-bar button')).not.toBeNull();
+    const { readFileSync } = await import('fs');
+    const css = readFileSync(new URL('../../media/styles.css', import.meta.url), 'utf8');
+    expect(css).toMatch(/\.nested-inspector-body\.nested-editing-raw \{ display: flex; flex-direction: column;/);
+    expect(css).toMatch(/\.nested-editing-raw \.nested-editor \{ flex: 1;/);
+    expect(css).toMatch(/\.nested-editor-bar \{\s*position: sticky;/);
+  });
+
   it('Edit as JSON sends the edit; invalid JSON is refused; Esc closes', () => {
     show();
     mods.cells.inspectCell(cell(0, 2), { canEdit: true });
@@ -228,6 +311,7 @@ describe('Nested values in the grid', () => {
     show();
     mods.cells.inspectCell(cell(0, 1), { canEdit: false });
     expect([...document.querySelectorAll('.nested-inspector button')].map(b => b.textContent)).not.toContain('Edit as JSON');
+    expect([...document.querySelectorAll('.nested-inspector button')].map(b => b.textContent)).not.toContain('Edit');
     mods.inspector.closeInspector();
     show({ isQueryResult: true, editableColumns: [true, false, true] });
     mods.cells.inspectCell(cell(0, 1), { canEdit: true });

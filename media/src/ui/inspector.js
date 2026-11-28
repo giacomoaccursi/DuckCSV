@@ -42,7 +42,11 @@ export function openInspector({ title, type, value, onSave }) {
   const actions = el('div', 'nested-inspector-actions');
   const copy = button('Copy JSON', () => sendMessage({ type: 'copyToClipboard', text: JSON.stringify(value, null, 2) }));
   actions.appendChild(copy);
-  if (onSave) { actions.appendChild(button('Edit as JSON', () => { showTab('value'); showEditor(body, value, onSave); })); }
+  if (onSave) {
+    // In the tree (it still opens and closes), or the whole value as JSON text
+    actions.appendChild(button('Edit', () => { showTab('value'); showTreeEditor(body, value, onSave); }));
+    actions.appendChild(button('Edit as JSON', () => { showTab('value'); showEditor(body, value, onSave); }));
+  }
   actions.appendChild(button('×', closeInspector, 'nested-inspector-close', 'Close (Esc)'));
   head.appendChild(actions);
 
@@ -169,14 +173,18 @@ function filterFields(root, term) {
   for (const child of root.children) { if (child.dataset.name !== undefined) { visit(child); } }
 }
 
-/** A tree node: objects and lists open/close (the first two levels start open). */
-export function renderNode(key, value, depth) {
+/**
+ * A tree node: objects and lists open/close (the first two levels start open).
+ * With `edit`, values are fields to change (see showTreeEditor); `path` is
+ * where this node is in the value.
+ */
+export function renderNode(key, value, depth, edit = null, path = []) {
   const isList = Array.isArray(value);
   const isObject = value !== null && typeof value === 'object' && !isList;
   if (!isList && !isObject) {
     const row = el('div', 'nested-leaf');
     if (key !== null) { row.appendChild(el('span', 'nested-key', `${key}: `)); }
-    row.appendChild(leaf(value));
+    row.appendChild(edit ? editableLeaf(value, path, edit) : leaf(value));
     return row;
   }
   const entries = isList ? value.map((v, i) => [String(i), v]) : Object.entries(value);
@@ -190,7 +198,7 @@ export function renderNode(key, value, depth) {
   node.appendChild(summary);
   const children = el('div', 'nested-children');
   if (entries.length === 0) { children.appendChild(el('div', 'nested-empty', isList ? 'empty list' : 'no fields')); }
-  for (const [k, v] of entries) { children.appendChild(renderNode(k, v, depth + 1)); }
+  for (const [k, v] of entries) { children.appendChild(renderNode(k, v, depth + 1, edit, [...path, k])); }
   node.appendChild(children);
   return node;
 }
@@ -203,8 +211,95 @@ function leaf(value) {
   return el('span', '', String(value));
 }
 
+/**
+ * A leaf value as a field. It keeps its JSON type: a number stays a number (or
+ * null when emptied), a string a string; true/false/null are chosen. A null
+ * value takes what is typed: a number, true/false, or text.
+ */
+function editableLeaf(value, path, edit) {
+  const label = path.join(' › ');
+  if (typeof value === 'boolean') {
+    const select = document.createElement('select');
+    select.className = 'nested-input';
+    select.setAttribute('aria-label', label);
+    for (const option of ['true', 'false', 'null']) { select.appendChild(el('option', '', option)); }
+    select.value = String(value);
+    select.addEventListener('change', () => edit.set(path, select.value === 'null' ? null : select.value === 'true', true));
+    return select;
+  }
+  const kind = value === null ? 'null' : typeof value;
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.className = `nested-input nested-input-${kind}`;
+  input.value = value === null ? '' : String(value);
+  input.placeholder = 'null';
+  input.spellcheck = false;
+  input.setAttribute('aria-label', label);
+  input.addEventListener('input', () => {
+    const parsed = parseLeaf(input.value, kind);
+    input.classList.toggle('invalid', !parsed.ok);
+    input.title = parsed.ok ? '' : 'Not a number';
+    edit.set(path, parsed.value, parsed.ok);
+  });
+  return input;
+}
+
+/** What a typed leaf value becomes (see editableLeaf). */
+export function parseLeaf(text, kind) {
+  const trimmed = text.trim();
+  if (kind === 'string') { return { ok: true, value: text }; }
+  if (trimmed === '') { return { ok: true, value: null }; }
+  const number = /^-?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(trimmed) ? Number(trimmed) : NaN;
+  if (kind === 'number') { return Number.isFinite(number) ? { ok: true, value: number } : { ok: false, value: null }; }
+  if (Number.isFinite(number)) { return { ok: true, value: number }; }
+  if (trimmed === 'true' || trimmed === 'false') { return { ok: true, value: trimmed === 'true' }; }
+  return { ok: true, value: text };
+}
+
+/** Edit the values in the tree itself: it still opens and closes; Save sends the whole value. */
+function showTreeEditor(body, value, onSave) {
+  body.innerHTML = '';
+  body.classList.add('nested-editing');
+  const draft = JSON.parse(JSON.stringify(value));
+  const invalid = new Set();
+  const error = el('div', 'nested-editor-error');
+  const save = button('Save', () => {
+    if (invalid.size > 0) { return; }
+    onSave(JSON.stringify(draft));
+    closeInspector();
+  });
+  const edit = {
+    set(path, leafValue, ok) {
+      let node = draft;
+      for (const key of path.slice(0, -1)) { node = node[key]; }
+      node[path[path.length - 1]] = leafValue;
+      const id = path.join('\u0000');
+      if (ok) { invalid.delete(id); } else { invalid.add(id); }
+      save.disabled = invalid.size > 0;
+      error.textContent = invalid.size === 0 ? '' : invalid.size === 1 ? '1 value is not a number' : `${invalid.size} values are not numbers`;
+    },
+  };
+  const tree = el('div', 'nested-edit-tree');
+  tree.appendChild(renderNode(null, value, 0, edit));
+  const bar = el('div', 'nested-editor-bar');
+  const buttons = el('div', 'nested-editor-buttons');
+  buttons.append(save, button('Cancel', () => showTree(body, value)));
+  bar.append(error, buttons);
+  body.append(tree, bar);
+  body.querySelector('.nested-input')?.focus();
+}
+
+function showTree(body, value) {
+  body.innerHTML = '';
+  body.classList.remove('nested-editing', 'nested-editing-raw');
+  body.appendChild(renderNode(null, value, 0));
+}
+
 function showEditor(body, value, onSave) {
   body.innerHTML = '';
+  // The text takes the whole panel: values like these run to thousands of lines
+  body.classList.remove('nested-editing');
+  body.classList.add('nested-editing-raw');
   const textarea = document.createElement('textarea');
   textarea.className = 'nested-editor';
   textarea.spellcheck = false;
@@ -220,10 +315,12 @@ function showEditor(body, value, onSave) {
     onSave(JSON.stringify(JSON.parse(textarea.value)));
     closeInspector();
   });
-  const cancel = button('Cancel', () => { body.innerHTML = ''; body.appendChild(renderNode(null, value, 0)); });
+  const cancel = button('Cancel', () => showTree(body, value));
   const buttons = el('div', 'nested-editor-buttons');
   buttons.append(save, cancel);
-  body.append(textarea, error, buttons);
+  const bar = el('div', 'nested-editor-bar');
+  bar.append(error, buttons);
+  body.append(textarea, bar);
   textarea.focus();
 }
 
@@ -305,10 +402,11 @@ export function openTextInspector({ title, type, text, onSave }) {
   const actions = el('div', 'nested-inspector-actions');
   actions.appendChild(button('Copy', () => sendMessage({ type: 'copyToClipboard', text })));
   const body = el('div', 'nested-inspector-body');
-  const show = () => { body.innerHTML = ''; body.appendChild(el('pre', 'text-inspector-value', text)); };
+  const show = () => { body.innerHTML = ''; body.classList.remove('nested-editing-raw'); body.appendChild(el('pre', 'text-inspector-value', text)); };
   if (onSave) {
     actions.appendChild(button('Edit', () => {
       body.innerHTML = '';
+      body.classList.add('nested-editing-raw');
       const textarea = document.createElement('textarea');
       textarea.className = 'nested-editor';
       textarea.value = text;
@@ -317,7 +415,9 @@ export function openTextInspector({ title, type, text, onSave }) {
         button('Save', () => { onSave(textarea.value); closeInspector(); }),
         button('Cancel', show),
       );
-      body.append(textarea, buttons);
+      const bar = el('div', 'nested-editor-bar');
+      bar.appendChild(buttons);
+      body.append(textarea, bar);
       textarea.focus();
     }));
   }
