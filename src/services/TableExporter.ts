@@ -144,7 +144,16 @@ export class TableExporter {
     // Only the visible columns, in the displayed order
     const { headers } = meta;
     const columns = headers.map(h => SqlBuilder.quote(h)).join(', ');
-    const order = meta.rowPosColumn ? ` ORDER BY ${SqlBuilder.quote(meta.rowPosColumn)}` : '';
+    // Rows still in their displayed order (nothing inserted or moved since
+    // loading) are written as they are stored. Sorting copies every column:
+    // a Parquet file of large values (1 GB in memory) could not be saved at
+    // all ("Out of Memory", and the engine restart lost the edits).
+    const sort = !!meta.rowPosColumn && meta.inOrder === false;
+    if (sort) {
+      // Compacting the stored table first leaves room for the sort (972 → 511 MB for that file)
+      await this.engine.query('CHECKPOINT').catch(() => { /* only an optimization */ });
+    }
+    const order = sort ? ` ORDER BY ${SqlBuilder.quote(meta.rowPosColumn!)}` : '';
     // The same compression, row groups and key-value metadata as the file loaded (if it was a Parquet file)
     const buffer = await this.engine.exportParquet(`SELECT ${columns} FROM ${SqlBuilder.quote(tableName)}${order}`, meta.parquet ?? {});
     await writeFileAtomic(outputPath, write => write(buffer));

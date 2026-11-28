@@ -128,6 +128,44 @@ describe('Cells with very large values', () => {
     expect(pageSizeFor(400, 10)).toBe(BLOCK_SIZE); // a table smaller than the sample
   });
 
+  it('saving after deleting rows writes the table as stored: no sort of every column', async () => {
+    // Sorting copied every column: with a Parquet file of large values
+    // (1 GB in memory) Save failed with "Out of Memory" (and the engine restart lost the edits)
+    const p = await open();
+    const page = (await p.fetchPage(0, 10))!;
+    await p.send({ type: 'deleteRows', rowids: page.rowids.slice(1, 3) });
+    const exports: string[] = [];
+    const exportParquet = engine.exportParquet.bind(engine);
+    vi.spyOn(engine, 'exportParquet').mockImplementation(async (q: string, o: any) => { exports.push(q); return exportParquet(q, o); });
+    await p.send({ type: 'save' });
+    expect(p.last('error')).toBeUndefined();
+    expect(exports).toHaveLength(1);
+    expect(exports[0]).not.toMatch(/ORDER BY/);
+    // ...in the displayed order: 0, then 3 (1 and 2 deleted)
+    const saved = await engine.query(`SELECT count(*) FROM read_parquet('${sqlPath(path)}')`);
+    expect(saved.rows[0][0]).toBe(String(ROWS - 2));
+    const firstIds = await engine.query(`SELECT id FROM read_parquet('${sqlPath(path)}') LIMIT 3`);
+    expect(firstIds.rows.map(r => r[0])).toEqual(['0', '3', '4']);
+  }, 180_000);
+
+  it('rows inserted in the middle are saved in their displayed order (sorted, after compacting)', async () => {
+    const p = await open();
+    const page = (await p.fetchPage(0, 10))!;
+    await p.send({ type: 'addRowAt', rowid: page.rowids[0], position: 'below' });
+    const queries: string[] = [];
+    const exports: string[] = [];
+    const query = engine.query.bind(engine);
+    vi.spyOn(engine, 'query').mockImplementation(async (sql: string, ...rest: any[]) => { queries.push(sql); return query(sql, ...rest); });
+    const exportParquet = engine.exportParquet.bind(engine);
+    vi.spyOn(engine, 'exportParquet').mockImplementation(async (q: string, o: any) => { exports.push(q); return exportParquet(q, o); });
+    await p.send({ type: 'save' });
+    expect(p.last('error')).toBeUndefined();
+    expect(queries).toContain('CHECKPOINT');
+    expect(exports[0]).toMatch(/ORDER BY/);
+    const firstIds = await engine.query(`SELECT id FROM read_parquet('${sqlPath(path)}') LIMIT 3`);
+    expect(firstIds.rows.map(r => r[0])).toEqual(['0', '', '1']) // (the new row's id is NULL);
+  }, 180_000);
+
   it('pages read while scrolling, sorted or searched are shortened too', async () => {
     const p = await open();
     await p.send({ type: 'sort', columnIndex: 0, direction: 'desc' });
