@@ -210,13 +210,15 @@ export abstract class BasePanel {
     const requestId = ++this.pageRequestId;
 
     try {
-      // Fetch only the first block — frontend will request more via fetchPage
+      // Fetch only the first block — frontend will request more via fetchPage.
+      // Tables with slow rows have smaller blocks (see getPageSize)
+      const pageSize = await this.tableManager.getPageSize(tableName);
       const result = await this.tableManager.getDataPage(tableName, {
         filters: this.viewState.filters,
         sort: this.viewState.sort,
         searchTerm: this.viewState.searchTerm,
         offset: 0,
-        limit: BLOCK_SIZE,
+        limit: pageSize,
       }, () => requestId === this.pageRequestId);
 
       // Discard stale response if a newer request was issued
@@ -227,6 +229,7 @@ export abstract class BasePanel {
 
       const payload = this.buildPayload(result, meta);
       payload.nested = result.nested;
+      if (pageSize !== BLOCK_SIZE) { payload.pageSize = pageSize; }
       // A query result panel is always a query result; other panels when an inline query is shown
       payload.isQueryResult = payload.isQueryResult || this.inlineQuery.isActive();
       payload.editableColumns = this.inlineQuery.getEditableColumns();

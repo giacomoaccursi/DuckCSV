@@ -23,7 +23,8 @@ import { FakeWebviewPanel, fakeMemento, installFakePanels } from '../helpers/fak
 import { DuckDbEngine } from '../../src/services/DuckDbEngine';
 import { QueryHistoryService } from '../../src/services/QueryHistoryService';
 import { CsvPreviewPanel } from '../../src/panels/CsvPreviewPanel';
-import { CELL_TEXT_LIMIT, NESTED_JSON_LIMIT } from '../../src/shared/constants';
+import { BLOCK_SIZE, CELL_TEXT_LIMIT, NESTED_JSON_LIMIT } from '../../src/shared/constants';
+import { TableManager, pageSizeFor } from '../../src/services/TableManager';
 
 const extUri = vscode.Uri.file('/fake-extension');
 const ROWS = 2500;
@@ -70,7 +71,8 @@ describe('Cells with very large values', () => {
   it('the first page arrives: long cells are shortened, small nested cells keep their JSON', async () => {
     const p = await open();
     const data = p.last('dataPage').data;
-    expect(data.rows.length).toBe(2000);
+    // (rows this slow may come in smaller pages, see the page size test)
+    expect(data.rows.length).toBe(data.pageSize ?? BLOCK_SIZE);
     const longest = Math.max(...data.rows.flat().map((c: string) => c.length));
     expect(longest).toBe(CELL_TEXT_LIMIT + 1); // one more character: "there is more"
     expect(data.rows[0][2].startsWith('nnnn')).toBe(true);
@@ -101,6 +103,30 @@ describe('Cells with very large values', () => {
     expect(queries.filter(q => q.includes('left(CAST(')).length).toBeGreaterThan(2);
     await engine.query(`RESET memory_limit`);
   }, 120_000);
+
+  it('a table whose rows are slow to read gets smaller pages, in every view of it', async () => {
+    // (the measured size, without depending on this machine's speed)
+    vi.spyOn(TableManager.prototype, 'getPageSize').mockResolvedValue(100);
+    const p = await open();
+    const data = p.last('dataPage').data;
+    expect(data.pageSize).toBe(100);
+    expect(data.rows.length).toBe(100);
+    expect(data.rows[99][0]).toBe('99');
+    await p.send({ type: 'sort', columnIndex: 0, direction: 'desc' });
+    expect(p.last('dataPage').data.rows.length).toBe(100);
+    expect(p.last('dataPage').data.rows[0][0]).toBe(String(ROWS - 1));
+    // the next block, as the grid asks for it
+    expect((await p.fetchPage(100, 100))!.rows[0][0]).toBe(String(ROWS - 101));
+  }, 60_000);
+
+  it('the page size follows how long a sample of rows took', () => {
+    expect(pageSizeFor(5, 50)).toBe(BLOCK_SIZE); // fast rows (or just query overhead)
+    expect(pageSizeFor(49, 50)).toBe(BLOCK_SIZE);
+    expect(pageSizeFor(50, 50)).toBe(200); // 1 ms a row
+    expect(pageSizeFor(85, 50)).toBe(100); // 1.7 ms a row (the user's file): ~250 ms a page
+    expect(pageSizeFor(400, 50)).toBe(50); // never less than a screen
+    expect(pageSizeFor(400, 10)).toBe(BLOCK_SIZE); // a table smaller than the sample
+  });
 
   it('pages read while scrolling, sorted or searched are shortened too', async () => {
     const p = await open();

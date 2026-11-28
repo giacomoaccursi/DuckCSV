@@ -104,11 +104,15 @@ export function applyDataPage(data, { setOriginalHeaders = false, trackDirty = t
   // Initialize or reset the DataWindow
   if (dataWindow) { dataWindow.destroy(); }
 
+  // Tables with slow rows (very large values) come in smaller blocks
+  const blockSize = data.pageSize || BLOCK_SIZE;
   dataWindow = createDataWindow({
     totalRows: data.filteredRows,
-    blockSize: BLOCK_SIZE,
-    maxBlocks: MAX_BLOCKS,
-    prefetchThreshold: PREFETCH_THRESHOLD,
+    blockSize,
+    // Small blocks hold heavy rows: keep about two normal blocks' worth of them
+    maxBlocks: blockSize < BLOCK_SIZE ? Math.max(6, Math.ceil((2 * BLOCK_SIZE) / blockSize)) : MAX_BLOCKS,
+    // ...and prefetch one block ahead (keeps the extension free for the rows on screen)
+    prefetchThreshold: Math.min(PREFETCH_THRESHOLD, blockSize),
     fetchBlock: (offset, limit) => {
       sendMessage({ type: 'fetchPage', requestId: Date.now(), offset, limit });
     },

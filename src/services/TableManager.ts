@@ -27,7 +27,7 @@ import * as vscode from 'vscode';
 import { basename, extname } from 'path';
 import { open } from 'fs/promises';
 import { needsSafeAlias, withSafeSourcePath } from '../shared/safeSourcePath';
-import { CELL_TEXT_LIMIT, NESTED_JSON_LIMIT } from '../shared/constants';
+import { BLOCK_SIZE, CELL_TEXT_LIMIT, NESTED_JSON_LIMIT } from '../shared/constants';
 import { isInternalColumn, INTERNAL_PREFIX, ROW_ID_COLUMN, ROW_POS_COLUMN } from '../shared/internalColumns';
 
 export interface TableMeta {
@@ -198,7 +198,9 @@ export class TableManager {
   }
 
   private ownTable(meta: TableMeta): void {
-    this.pageChunk.delete(meta.name); // (re)loaded: its rows may be different
+    // (re)loaded: its rows may be different
+    this.pageChunk.delete(meta.name);
+    this.pageSizes.delete(meta.name);
     this.tables.set(meta.name, meta);
     this.usedNames.add(meta.name);
   }
@@ -206,6 +208,7 @@ export class TableManager {
   private releaseTable(name: string): void {
     if (this.tables.delete(name)) { this.usedNames.delete(name); }
     this.pageChunk.delete(name);
+    this.pageSizes.delete(name);
   }
 
   // ─── Table Lifecycle ─────────────────────────────────────────────────────
@@ -825,6 +828,35 @@ export class TableManager {
 
   /** Rows per page query of tables whose pages didn't fit in memory at once. */
   private readonly pageChunk = new Map<string, number>();
+
+  /** Rows per page (block) of each table, see getPageSize. */
+  private readonly pageSizes = new Map<string, number>();
+
+  /**
+   * Rows per page for a table: BLOCK_SIZE, unless its rows are slow to read.
+   * Rows with large values (whole API payloads in Parquet structs: 160 KB of
+   * text a cell) took ~1.7 ms each, so a 2,000-row page took 3-4 s before
+   * anything showed — after opening, sorting, searching, a query. Such
+   * tables get pages that take about PAGE_TARGET_MS (at least
+   * MIN_PAGE_SIZE rows: more than a screen). Measured on a sample, once.
+   */
+  async getPageSize(tableName: string): Promise<number> {
+    const known = this.pageSizes.get(tableName);
+    if (known) { return known; }
+    const meta = this.tables.get(tableName);
+    const headers = meta ? meta.headers : await this.getHeaders(tableName);
+    const types = meta ? meta.columnTypes : await this.getColumnTypes(tableName);
+    const nested = headers.map((_, i) => i).filter(i => isNestedType(types[i]));
+    const nestedColumns = nested.length > 0 && await this.jsonUsable() ? nested : [];
+    const started = Date.now();
+    const sample = await this.queryPage(tableName, nestedColumns, PAGE_SAMPLE_ROWS, (json, from, count) =>
+      `SELECT ${this.ridExpr(meta)} as __rid, ${SqlBuilder.selectAsText(headers, undefined, CELL_TEXT_LIMIT)}${json(headers, '')} ` +
+      `FROM ${this.q(tableName)} LIMIT ${count} OFFSET ${from}`
+    );
+    const size = pageSizeFor(Date.now() - started, sample.rows.length);
+    this.pageSizes.set(tableName, size);
+    return size;
+  }
 
   /**
    * Run a page query (`limit` rows), with the JSON of the nested columns
@@ -1712,4 +1744,22 @@ export class TableManager {
   private escapeGlobChars(path: string): string {
     return path.replace(/([*?[\]()])/g, '\\$1');
   }
+}
+
+/** Rows read to measure how slow a table's rows are (see getPageSize). */
+const PAGE_SAMPLE_ROWS = 50;
+/** About how long a page of a slow table should take. */
+const PAGE_TARGET_MS = 250;
+/** Fewest rows per page: more than a screen. */
+const MIN_PAGE_SIZE = 50;
+
+/**
+ * Rows per page from the time a sample took: BLOCK_SIZE unless rows take
+ * 1 ms or more each (a whole sample under 50 ms is just query overhead).
+ */
+export function pageSizeFor(sampleMs: number, sampleRows: number): number {
+  if (sampleRows < PAGE_SAMPLE_ROWS || sampleMs < PAGE_SAMPLE_ROWS) { return BLOCK_SIZE; }
+  const rows = (PAGE_TARGET_MS * sampleRows) / sampleMs;
+  const sizes = [1000, 500, 200, 100];
+  return sizes.find(size => size <= rows) ?? MIN_PAGE_SIZE;
 }

@@ -69,6 +69,8 @@ export interface DataPagePayload {
   /** Inline query results: per column, whether its cells can be edited (undefined = table mode). */
   editableColumns?: boolean[];
   tableName?: string;
+  /** Rows per block when not BLOCK_SIZE (tables with slow rows: smaller blocks). */
+  pageSize?: number;
 }
 
 export interface ColumnValuesPayload {

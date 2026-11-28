@@ -172,6 +172,26 @@ describe('Long values in the grid', () => {
     expect(m.text).toContain('short');
   });
 
+  it('tables with slow rows come in smaller blocks: the next block is asked for with that size', () => {
+    const rows = Array.from({ length: 100 }, (_, i) => [String(i), 'n', '']);
+    show({ rows, rowids: rows.map((_, i) => i), nested: { 2: rows.map(() => '') }, totalRows: 5000, filteredRows: 5000, pageSize: 100 });
+    const dw = mods.dataPage.getDataWindow();
+    expect(dw.getRow(99)).toEqual(['99', 'n', '']);
+    sent.length = 0;
+    expect(dw.getRow(100)).toBeNull(); // the next block
+    expect(sent.filter(m => m.type === 'fetchPage').map(m => [m.offset, m.limit])).toEqual([[100, 100]]);
+    mods.dataPage.onPageDataReceived({ offset: 100, rows: [['100', 'n', '']], rowids: [100] });
+    expect(dw.getRow(100)).toEqual(['100', 'n', '']);
+  });
+
+  it('without a page size, blocks are as before (BLOCK_SIZE)', async () => {
+    const { BLOCK_SIZE } = await import('../../media/src/core/constants.js');
+    show({ totalRows: 5000, filteredRows: 5000 });
+    sent.length = 0;
+    mods.dataPage.getDataWindow().getRow(BLOCK_SIZE);
+    expect(sent.filter(m => m.type === 'fetchPage').map(m => [m.offset, m.limit])).toEqual([[BLOCK_SIZE, BLOCK_SIZE]]);
+  });
+
   it('a confirmed edit of a long value keeps it shortened in the grid', () => {
     show();
     mods.editing.onCellEditConfirm({ rowid: 10, columnIndex: 1, value: 'c'.repeat(5000) });
