@@ -119,6 +119,19 @@ describe('Cells with very large values', () => {
     expect((await p.fetchPage(100, 100))!.rows[0][0]).toBe(String(ROWS - 101));
   }, 60_000);
 
+  it('a few rows (a query result) are read at once, without measuring a sample first', async () => {
+    const p = await open();
+    const table = p.last('dataPage').data.tableName;
+    const queries: string[] = [];
+    const query = engine.query.bind(engine);
+    vi.spyOn(engine, 'query').mockImplementation(async (sql: string, ...rest: any[]) => { queries.push(sql); return query(sql, ...rest); });
+    await p.send({ type: 'executeQuery', sql: `SELECT * FROM ${table} WHERE id < 59`, mode: 'inline' });
+    expect(p.last('queryError')).toBeUndefined();
+    expect(p.last('dataPage').data.rows.length).toBe(59);
+    // one page query: no sample of 50 rows read first
+    expect(queries.filter(q => q.includes('left(CAST(')).length).toBe(1);
+  }, 60_000);
+
   it('the page size follows how long a sample of rows took', () => {
     expect(pageSizeFor(5, 50)).toBe(BLOCK_SIZE); // fast rows (or just query overhead)
     expect(pageSizeFor(49, 50)).toBe(BLOCK_SIZE);

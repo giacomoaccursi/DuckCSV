@@ -844,6 +844,8 @@ export class TableManager {
     const known = this.pageSizes.get(tableName);
     if (known) { return known; }
     const meta = this.tables.get(tableName);
+    // A few rows (e.g. a query's result) are one small page whatever they hold
+    if (meta && meta.rowCount <= 2 * PAGE_SAMPLE_ROWS) { return BLOCK_SIZE; }
     const headers = meta ? meta.headers : await this.getHeaders(tableName);
     const types = meta ? meta.columnTypes : await this.getColumnTypes(tableName);
     const nested = headers.map((_, i) => i).filter(i => isNestedType(types[i]));
