@@ -46,6 +46,8 @@ export function createVirtualScroller(options) {
   spacerBottom.appendChild(spacerBottomTd);
 
   let pool = [];
+  /** Row index each pooled <tr> shows. */
+  const rowOf = new Map();
   let cachedHeaderHeight = 0;
 
   function getHeaderHeight() {
@@ -75,36 +77,56 @@ export function createVirtualScroller(options) {
     return { start, end };
   }
 
-  function renderRange(start, end) {
+  /**
+   * Show rows [start, end]. Only rows entering the range are filled
+   * (recycleItem/renderItem); rows already shown keep their element, content
+   * and place. Refilling every row on every scroll step froze wide tables
+   * (a Parquet file with 205 columns: ~70 × 205 cells per step).
+   * `all`: refill every row (new data, new column widths).
+   */
+  function renderRange(start, end, all = false) {
     if (end < start) { return; }
-    const neededCount = end - start + 1;
-
-    // Ensure pool has exactly neededCount rows
-    while (pool.length < neededCount) {
-      pool.push(renderItem(start + pool.length));
+    const kept = new Map();
+    const free = [];
+    for (const tr of pool) {
+      const index = rowOf.get(tr);
+      const inRange = index !== undefined && index >= start && index <= end && !kept.has(index);
+      if (inRange) { kept.set(index, tr); continue; }
+      // The row being edited is never shown as another row: let it go (its blur commits)
+      if (index === lockedRow) { tr.remove(); rowOf.delete(tr); continue; }
+      tr.remove();
+      free.push(tr);
     }
-    while (pool.length > neededCount) {
-      pool.pop();
+    const next = [];
+    for (let index = start; index <= end; index++) {
+      let tr = kept.get(index);
+      if (tr) {
+        if (all && index !== lockedRow) { recycleItem(tr, index); }
+      } else {
+        tr = free.pop();
+        if (tr) { recycleItem(tr, index); } else { tr = renderItem(index); }
+        rowOf.set(tr, index);
+      }
+      next.push(tr);
     }
-
-    // Update every row's content (skip locked row being edited)
-    for (let i = 0; i < neededCount; i++) {
-      const rowIndex = start + i;
-      if (rowIndex === lockedRow) { continue; }
-      recycleItem(pool[i], rowIndex);
-    }
+    for (const tr of free) { rowOf.delete(tr); }
+    pool = next;
 
     // Set spacer heights
     spacerTopTd.style.height = (start * itemHeight) + 'px';
     spacerBottomTd.style.height = (Math.max(0, totalItems - end - 1) * itemHeight) + 'px';
 
-    // Always rebuild DOM (editing commit happens via blur before DOM is destroyed)
-    tbody.innerHTML = '';
-    tbody.appendChild(spacerTop);
-    for (let i = 0; i < neededCount; i++) {
-      tbody.appendChild(pool[i]);
+    // Put the rows in order between the spacers, moving only those that aren't
+    if (spacerTop.parentNode !== tbody || spacerBottom.parentNode !== tbody) {
+      tbody.innerHTML = '';
+      tbody.append(spacerTop, spacerBottom);
     }
-    tbody.appendChild(spacerBottom);
+    let ref = spacerTop.nextSibling;
+    for (const tr of next) {
+      if (tr === ref) { ref = ref.nextSibling; } else { tbody.insertBefore(tr, ref); }
+    }
+    // Anything else left between the rows and the bottom spacer goes
+    while (ref && ref !== spacerBottom) { const extra = ref; ref = ref.nextSibling; extra.remove(); }
 
     currentStart = start;
     currentEnd = end;
@@ -120,6 +142,7 @@ export function createVirtualScroller(options) {
 
   function initialRender() {
     pool = [];
+    rowOf.clear();
     currentStart = -1;
     currentEnd = -1;
     tbody.innerHTML = '';
@@ -142,6 +165,7 @@ export function createVirtualScroller(options) {
     const savedScrollTop = scrollContainer.scrollTop;
     totalItems = newTotal;
     pool = [];
+    rowOf.clear();
     currentStart = -1;
     currentEnd = -1;
     initialRender();
@@ -159,20 +183,26 @@ export function createVirtualScroller(options) {
     return { start: currentStart, end: currentEnd };
   }
 
+  /** Re-render every row (e.g. column widths changed). */
   function refresh() {
     cachedHeaderHeight = 0;
-    currentStart = -1;
-    currentEnd = -1;
-    onScroll();
+    const { start, end } = computeRange();
+    renderRange(start, end, true);
+    if (onRangeChange) { onRangeChange(start, end); }
   }
 
-  /** Update content of visible rows without rebuilding DOM (safe during editing) */
-  function softRefresh() {
+  /**
+   * Update the content of visible rows without rebuilding DOM (safe during
+   * editing). With `from`/`count`, only the rows in that range (a block that
+   * just arrived): the others haven't changed.
+   */
+  function softRefresh(from, count) {
     if (currentStart < 0 || pool.length === 0) { return; }
-    for (let i = 0; i < pool.length; i++) {
-      const rowIndex = currentStart + i;
+    const first = from === undefined ? currentStart : Math.max(currentStart, from);
+    const last = from === undefined ? currentStart + pool.length - 1 : Math.min(currentStart + pool.length - 1, from + count - 1);
+    for (let rowIndex = first; rowIndex <= last; rowIndex++) {
       if (rowIndex === lockedRow) { continue; }
-      recycleItem(pool[i], rowIndex);
+      recycleItem(pool[rowIndex - currentStart], rowIndex);
     }
   }
 

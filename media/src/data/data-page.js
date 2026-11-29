@@ -117,9 +117,9 @@ export function applyDataPage(data, { setOriginalHeaders = false, trackDirty = t
     fetchBlock: (offset, limit) => {
       sendMessage({ type: 'fetchPage', requestId: Date.now(), offset, limit });
     },
-    onDataReady: () => {
-      // Notify that new data arrived (renderer will softRefresh)
-      emit('data:ready');
+    onDataReady: (offset, count) => {
+      // Notify that new rows arrived (the visible ones among them are refreshed)
+      emit('data:ready', { offset, count });
     },
   });
 

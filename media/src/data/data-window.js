@@ -19,7 +19,7 @@ const DEFAULT_PREFETCH_THRESHOLD = 100;
  * @param {number} [options.maxBlocks=20] - max blocks in cache
  * @param {number} [options.prefetchThreshold=100] - rows from block edge to trigger prefetch
  * @param {function(offset: number, limit: number): void} options.fetchBlock - request data from backend
- * @param {function(): void} options.onDataReady - called when new data arrives (to refresh visible rows)
+ * @param {function(offset: number, count: number): void} options.onDataReady - called when new rows arrive (to refresh those visible)
  */
 export function createDataWindow(options) {
   const {
@@ -127,7 +127,7 @@ export function createDataWindow(options) {
 
     evictIfNeeded();
 
-    if (onDataReady) { onDataReady(); }
+    if (onDataReady) { onDataReady(offset, rows.length); }
   }
 
   /**

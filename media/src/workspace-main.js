@@ -179,7 +179,7 @@ on('data:mutated', ({ filteredRows }) => {
   const scroller = getScroller();
   if (scroller) { scroller.update(filteredRows); } else { renderRows(); }
 });
-on('data:ready', () => { const s = getScroller(); if (s) { s.softRefresh(); } });
+on('data:ready', (block) => { const s = getScroller(); if (s) { s.softRefresh(block?.offset, block?.count); } });
 on('selection:changed', () => { updateSelectionStats(); });
 
 window.addEventListener('message', (event) => handleExtensionMessage(event.data));
