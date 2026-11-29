@@ -15,6 +15,7 @@ import { sendMessage } from '../core/messaging.js';
 import { BLOCK_SIZE, MAX_BLOCKS, PREFETCH_THRESHOLD } from '../core/constants.js';
 import { setResultShown } from '../query/nested-queries.js';
 import { clearSavedStatus } from '../ui/save-status.js';
+import { finishQueryTimer, resultGone } from '../query/query-timer.js';
 
 /** @type {import('./row-data-source.js').IRowDataSource|null} */
 let dataWindow = null;
@@ -60,8 +61,11 @@ export function applyDataPage(data, { setOriginalHeaders = false, trackDirty = t
   if (data.isQueryResult) {
     setQueryActive(true);
     document.body.dataset.queryActive = 'true';
+    // The result of the query just run (a re-sort of it keeps the time)
+    finishQueryTimer(data.filteredRows);
   } else {
     delete document.body.dataset.queryActive;
+    resultGone();
   }
   clearSortingLock();
 

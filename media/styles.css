@@ -1444,3 +1444,29 @@ body.selecting {
 .nested-input-number { color: var(--vscode-debugTokenExpression-number, inherit); }
 .nested-edit-tree .nested-leaf { display: flex; align-items: center; gap: 2px; padding: 1px 0; }
 .nested-inspector-body[hidden] { display: none; }
+
+/* How long the query took (see query/query-timer.js) */
+.query-timer {
+    align-self: center;
+    font-size: 12px;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+    color: var(--fg-secondary);
+    padding: 0 2px;
+}
+.query-timer[hidden] { display: none; }
+.query-timer-running::before {
+    content: '';
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    margin-right: 6px;
+    border-radius: 50%;
+    background-color: var(--accent-color, #007fd4);
+    animation: queryTimerPulse 1s ease-in-out infinite;
+}
+@keyframes queryTimerPulse { 50% { opacity: 0.3; } }
+.query-timer-done { color: var(--vscode-testing-iconPassed, #73c991); }
+.query-timer-failed { color: var(--vscode-errorForeground, #f48771); }
+.query-timer-stopped { color: var(--vscode-editorWarning-foreground, #cca700); }
+@media (prefers-reduced-motion: reduce) { .query-timer-running::before { animation: none; } }

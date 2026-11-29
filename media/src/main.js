@@ -32,6 +32,7 @@ import { initSelectionStats, updateSelectionStats, onSelectionStatsResult } from
 import { inspectCell, isNestedCell, onCellValue } from './ui/nested-cells.js';
 import { openInfoPanel } from './ui/inspector.js';
 import { clearSavedStatus, showSaved, showSaveFailed, showSaving } from './ui/save-status.js';
+import { failQueryTimer } from './query/query-timer.js';
 
 // ─── Message Handler ─────────────────────────────────────────────────────────
 
@@ -62,6 +63,7 @@ function handleExtensionMessage(message) {
     case 'error': showError(message.message); clearSortingLock(); break;
     case 'queryError':
       setQueryRunning(false);
+      failQueryTimer();
       showQueryError(message.message);
       const qi = document.getElementById('queryInput');
       if (qi) { qi.focus(); }

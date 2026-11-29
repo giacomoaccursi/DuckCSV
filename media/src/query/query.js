@@ -16,6 +16,7 @@ import {
   setSystemLoading as _setSystemLoading,
   resetToReady,
 } from '../core/app-state.js';
+import { clearQueryTimer, startQueryTimer, stopQueryTimer } from './query-timer.js';
 
 // ─── Query State (delegated to app-state machine) ────────────────────────────
 
@@ -34,11 +35,12 @@ export function setSystemLoading(loading) {
 }
 
 export function setQueryRunning(running) {
-  if (running) { hideQueryError(); }
+  if (running) { hideQueryError(); startQueryTimer(); } else { stopQueryTimer(); }
   _setQueryRunning(running);
 }
 
 export function clearQuery() {
+  clearQueryTimer();
   _setQueryActive(false);
   delete document.body.dataset.queryActive;
   hideQueryError();

@@ -29,6 +29,7 @@ import { on } from './core/event-bus.js';
 import { renderHeader, renderRows, getScroller } from './ui/renderer.js';
 import { initSelectionStats, updateSelectionStats, onSelectionStatsResult } from './ui/selection-stats.js';
 import { inspectCell, isNestedCell, nestedCellMenuItems, onCellValue } from './ui/nested-cells.js';
+import { failQueryTimer } from './query/query-timer.js';
 
 let activeTableName = '';
 
@@ -46,7 +47,7 @@ function handleExtensionMessage(message) {
       else { hideLoading(); setSystemLoading(false); }
       break;
     case 'error': showError(message.message); clearSortingLock(); break;
-    case 'queryError': setQueryRunning(false); showQueryError(message.message); break;
+    case 'queryError': setQueryRunning(false); failQueryTimer(); showQueryError(message.message); break;
     case 'queryHistory': initHistory(message.history); break;
     case 'selectionStatsResult': onSelectionStatsResult(message.data); break;
   }
