@@ -69,7 +69,7 @@ describe('Save safety', () => {
     // Make everything removable again
     for (const f of readdirSync(tmp, { recursive: true }) as string[]) { try { chmodSync(join(tmp, f), 0o755); } catch { /* ignore */ } }
     chmodSync(tmp, 0o755);
-    rmSync(tmp, { recursive: true, force: true });
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 10 });
   });
 
   // ─── Helpers ─────────────────────────────────────────────────────────────

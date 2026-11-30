@@ -62,7 +62,7 @@ describe('File names with glob characters', () => {
     try { await flush(engine); } catch { /* ignore */ }
     engine.dispose();
     vi.restoreAllMocks();
-    rmSync(tmp, { recursive: true, force: true });
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 10 });
   });
 
   function file(rel: string, content: string): string {

@@ -45,7 +45,7 @@ describe('Parquet files', () => {
     engine.dispose();
     vi.restoreAllMocks();
     try { chmodSync(join(tmp, 'readonly.parquet'), 0o644); } catch { /* ignore */ }
-    rmSync(tmp, { recursive: true, force: true });
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 10 });
   });
 
   /** A Parquet file written like another tool would: SNAPPY, small row groups, metadata. */

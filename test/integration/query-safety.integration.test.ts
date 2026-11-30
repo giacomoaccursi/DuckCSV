@@ -47,7 +47,7 @@ describe('Queries can only read', () => {
     try { await flush(engine); } catch { /* ignore */ }
     engine.dispose();
     vi.restoreAllMocks();
-    rmSync(tmp, { recursive: true, force: true });
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 10 });
   });
 
   async function openPreview(): Promise<FakeWebviewPanel> {

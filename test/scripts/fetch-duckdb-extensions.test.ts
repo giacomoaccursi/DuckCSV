@@ -48,7 +48,7 @@ describe('fetch-duckdb-extensions', () => {
     writeManifest({ json: sha(CONTENT.json), parquet: sha(CONTENT.parquet) });
   });
 
-  afterEach(() => { rmSync(tmp, { recursive: true, force: true }); });
+  afterEach(() => { rmSync(tmp, { recursive: true, force: true, maxRetries: 10 }); });
 
   it('downloads every extension from the pinned URL and verifies it', async () => {
     const out = await run();

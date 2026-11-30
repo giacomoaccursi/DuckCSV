@@ -52,7 +52,7 @@ describe('Saving rows in their displayed order', () => {
     try { await flush(engine); } catch { /* ignore */ }
     engine.dispose();
     vi.restoreAllMocks();
-    rmSync(tmp, { recursive: true, force: true });
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 10 });
   });
 
   let watching = false;

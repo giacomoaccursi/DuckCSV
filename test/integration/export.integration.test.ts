@@ -35,7 +35,7 @@ describe('CSV export', () => {
   });
   afterAll(() => {
     engine.dispose();
-    rmSync(tmp, { recursive: true, force: true });
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 10 });
   });
 
   /** The previous writer, kept as the reference definition of the output. */

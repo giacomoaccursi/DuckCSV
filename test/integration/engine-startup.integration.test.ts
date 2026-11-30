@@ -33,7 +33,7 @@ describe('DuckDB starts with the panel', () => {
     try { await flush(engine); } catch { /* ignore */ }
     engine.dispose();
     vi.restoreAllMocks();
-    rmSync(tmp, { recursive: true, force: true });
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 10 });
   });
 
   it('opening a file starts DuckDB before the webview is ready; the file then opens as usual', async () => {

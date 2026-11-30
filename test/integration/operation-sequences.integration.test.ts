@@ -86,7 +86,7 @@ describe('Random sequences of operations', () => {
     try { await flush(engine); } catch { /* ignore */ }
     engine.dispose();
     vi.restoreAllMocks();
-    rmSync(tmp, { recursive: true, force: true });
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 10 });
   });
 
   // More seeds to hunt with: FUZZ_SEEDS=7,8,9 npx vitest run …

@@ -110,7 +110,7 @@ describe('Value serialization via real duckdb-worker', () => {
 
   afterAll(async () => {
     await engine?.dispose();
-    if (tmpDir) { rmSync(tmpDir, { recursive: true, force: true }); }
+    if (tmpDir) { rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10 }); }
   });
 
   /** Read all rows the way the grid does (getDataPage → worker formatValue). */

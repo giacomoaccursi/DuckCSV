@@ -39,7 +39,7 @@ describe('Editing cells of typed columns', () => {
   afterEach(() => {
     vi.restoreAllMocks();
     engine.dispose();
-    rmSync(tmp, { recursive: true, force: true });
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 10 });
   });
 
   const types = async () => (await engine.query(

@@ -47,7 +47,7 @@ describe('Page requests across a change of the view', () => {
     for (const c of created) { c.dispose(); }
     try { await flush(engine); } catch { /* ignore */ }
     engine.dispose();
-    rmSync(tmp, { recursive: true, force: true });
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 10 });
   });
 
   /** Ids of the rows at [offset, offset + limit) for a state, computed directly. */

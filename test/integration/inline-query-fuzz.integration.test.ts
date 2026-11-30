@@ -152,7 +152,7 @@ describe(`Inline query fuzz (seed ${SEED}, ${N} queries)`, () => {
     try { await flush(engine); } catch { /* ignore */ }
     engine.dispose();
     vi.restoreAllMocks();
-    rmSync(tmp, { recursive: true, force: true });
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 10 });
   });
 
   const readFile = () => readFileSync(path, 'utf8').trimEnd().split('\n').map(l => l.split(','));

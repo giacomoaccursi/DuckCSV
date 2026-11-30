@@ -75,7 +75,7 @@ describe('Row identity', () => {
     try { await flush(engine); } catch { /* ignore */ }
     engine.dispose();
     vi.restoreAllMocks();
-    rmSync(tmp, { recursive: true, force: true });
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 10 });
   });
 
   // ─── Helpers ─────────────────────────────────────────────────────────────

@@ -47,7 +47,7 @@ describe('Views kept for going back', () => {
     try { await flush(engine); } catch { /* ignore */ }
     engine.dispose();
     vi.restoreAllMocks();
-    rmSync(tmp, { recursive: true, force: true });
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 10 });
   });
 
   async function open(file = path): Promise<FakeWebviewPanel> {

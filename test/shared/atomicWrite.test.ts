@@ -45,7 +45,7 @@ describe('Saving over a file another program holds', () => {
     failing.calls = 0;
   });
 
-  afterEach(() => { rmSync(tmp, { recursive: true, force: true }); });
+  afterEach(() => { rmSync(tmp, { recursive: true, force: true, maxRetries: 10 }); });
 
   const save = () => writeFileAtomic(path, write => write('new\n'));
 

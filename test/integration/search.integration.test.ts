@@ -45,7 +45,7 @@ describe('Search', () => {
 
   afterAll(() => {
     engine.dispose();
-    rmSync(tmp, { recursive: true, force: true });
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 10 });
   });
 
   const ids = async (term: string) => (await tm.getDataPage('people', {

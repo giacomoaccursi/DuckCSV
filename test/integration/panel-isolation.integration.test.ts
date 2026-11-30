@@ -58,7 +58,7 @@ describe('Panels sharing one DuckDB engine', () => {
     try { await flush(engine); } catch { /* engine may be restarting */ }
     engine.dispose();
     vi.restoreAllMocks();
-    rmSync(tmp, { recursive: true, force: true });
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 10 });
   });
 
   // ─── Helpers ─────────────────────────────────────────────────────────────

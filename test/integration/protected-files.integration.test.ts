@@ -46,7 +46,7 @@ describe.skipIf(skip)('Files that can be read but not written', () => {
     engine.dispose();
     vi.restoreAllMocks();
     for (const f of readdirSync(tmp)) { try { chmodSync(join(tmp, f), 0o644); } catch { /* ignore */ } }
-    rmSync(tmp, { recursive: true, force: true });
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 10 });
   });
 
   async function open(name: string, content: string, mode: number): Promise<{ p: FakeWebviewPanel; path: string }> {

@@ -42,7 +42,7 @@ describe('Compacting tables in memory', () => {
     try { await flush(engine); } catch { /* ignore */ }
     engine.dispose();
     vi.restoreAllMocks();
-    rmSync(tmp, { recursive: true, force: true });
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 10 });
   });
 
   async function open(name: string, rows: number): Promise<{ p: FakeWebviewPanel; path: string }> {

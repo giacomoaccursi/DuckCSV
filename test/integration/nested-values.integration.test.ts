@@ -46,7 +46,7 @@ describe('Nested values', () => {
     for (const c of created) { c.dispose(); }
     try { await flush(engine); } catch { /* ignore */ }
     engine.dispose();
-    rmSync(tmp, { recursive: true, force: true });
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 10 });
   });
 
   async function open(e = engine): Promise<FakeWebviewPanel> {

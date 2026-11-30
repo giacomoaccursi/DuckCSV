@@ -137,7 +137,7 @@ describe('DuckDbEngine.dropFile (file cache)', () => {
   });
   afterEach(() => {
     engine.dispose();
-    rmSync(tmp, { recursive: true, force: true });
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 10 });
   });
 
   for (const name of ['plain.csv', 'with (parens) [and brackets] {braces}.csv', "quote's.csv"]) {
@@ -175,7 +175,7 @@ describe('TableManager name allocation across panels', () => {
   });
   afterEach(() => {
     engine.dispose();
-    rmSync(tmp, { recursive: true, force: true });
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 10 });
   });
 
   function csv(name: string, content: string) {

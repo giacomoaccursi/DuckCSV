@@ -142,7 +142,7 @@ describe('Bundled DuckDB extensions', () => {
         });
         expect(page.rows).toEqual([['1', 'Alice'], ['2', 'Bob']]);
       } finally {
-        rmSync(dir, { recursive: true, force: true });
+        rmSync(dir, { recursive: true, force: true, maxRetries: 10 });
       }
     });
   });

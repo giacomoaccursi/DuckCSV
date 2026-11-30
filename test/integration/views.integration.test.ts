@@ -44,7 +44,7 @@ describe('Materialized views', () => {
 
   afterEach(() => {
     engine.dispose();
-    rmSync(tmp, { recursive: true, force: true });
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 10 });
   });
 
   const params = (sort: SortState, filters: ColumnFilters = {}, searchTerm = '') => ({ sort, filters, searchTerm });

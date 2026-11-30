@@ -17,9 +17,15 @@ export function makeTempDir(prefix: string): string {
   return dir;
 }
 
-/** Remove now; still removed again after the test file (a worker shutting down may write late). */
+/**
+ * Remove now; still removed again after the test file (a worker shutting down may write late).
+ *
+ * Test folders are removed with `maxRetries`: engine.dispose() doesn't wait
+ * for the worker to exit, and on Windows a file it still has open can't be
+ * removed with its folder (ENOTEMPTY) until it has.
+ */
 export function removeTempDir(dir: string): void {
-  try { rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+  try { rmSync(dir, { recursive: true, force: true, maxRetries: 10 }); } catch { /* ignore */ }
 }
 
 export function removeAllTempDirs(): void {
