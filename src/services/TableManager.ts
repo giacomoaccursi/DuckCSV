@@ -857,6 +857,11 @@ export class TableManager {
     return after !== undefined;
   }
 
+  /** Bytes the table took in memory when loaded (uncompressed); 0 if unknown. */
+  loadedBytes(tableName: string): number {
+    return LOADED_TABLE_BYTES.get(tableName) ?? 0;
+  }
+
   private async memoryBytes(): Promise<number> {
     const result = await this.engine.query('SELECT sum(memory_usage_bytes) FROM duckdb_memory()');
     return Number(result.rows[0]?.[0] ?? 0) || 0;

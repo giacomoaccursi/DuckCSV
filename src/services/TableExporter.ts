@@ -17,6 +17,11 @@ import { SqlBuilder } from './SqlBuilder';
 /** Rows per batch of the JavaScript writer (fallback, see copyWritesSameBytes). */
 const JS_WRITER_BATCH_SIZE = 50_000;
 
+/** Tables taking this much (loaded, uncompressed) are sorted in pieces to save them (see inPositionOrder). */
+export const SORT_IN_PIECES_FROM_BYTES = 256 * 1024 * 1024;
+/** About how much of a table each piece sorts. */
+const SORT_PIECE_BYTES = 64 * 1024 * 1024;
+
 /** Files not loaded from a CSV (query results, Parquet) are written the usual way. */
 const DEFAULT_LAYOUT: CsvLayout = { newline: '\n', bom: false, header: true };
 
@@ -79,26 +84,29 @@ export class TableExporter {
     const columns = meta.headers
       .map((h, i) => (meta.columnTypes[i] === 'VARCHAR' ? `NULLIF(${q(h)}, '') AS ${q(h)}` : q(h)))
       .join(', ');
-    const order = meta.rowPosColumn ? ` ORDER BY ${q(meta.rowPosColumn)}` : '';
     const headerLine = this.ownHeaderLine(delimiter, layout);
     const prefix = (layout.bom ? BOM : '') + headerLine;
     const copyHeader = layout.header && !headerLine;
     const newline = { '\n': '\\n', '\r\n': '\\r\\n', '\r': '\\r' }[layout.newline];
-    const copyTo = async (path: string) => this.engine.query(
-      `COPY (SELECT ${columns} FROM ${q(meta.name)}${order}) TO ${literal(path.replace(/\\/g, '/'))} ` +
-      `(FORMAT CSV, HEADER ${copyHeader}, DELIMITER ${literal(delimiter)}, QUOTE '"', ESCAPE '"', NEW_LINE ${literal(newline)})`
+    const pieces = await this.inPositionOrder(meta, columns);
+    const copyTo = async (query: string, path: string, header: boolean) => this.engine.query(
+      `COPY (${query}) TO ${literal(path.replace(/\\/g, '/'))} ` +
+      `(FORMAT CSV, HEADER ${header}, DELIMITER ${literal(delimiter)}, QUOTE '"', ESCAPE '"', NEW_LINE ${literal(newline)})`
     );
-    if (!prefix) { await copyTo(tmp); return; }
+    if (!prefix && pieces.length === 1) { await copyTo(pieces[0], tmp, copyHeader); return; }
 
-    const rows = `${tmp}-rows.part`;
+    // A prefix of our own and/or several pieces: written one after the other
+    const parts = pieces.map((_, i) => `${tmp}-rows-${i}.part`);
     try {
-      await copyTo(rows);
+      for (let i = 0; i < pieces.length; i++) { await copyTo(pieces[i], parts[i], copyHeader && i === 0); }
       await writeFile(tmp, prefix, { flag: 'wx' });
-      await pipeline(createReadStream(rows), createWriteStream(tmp, { flags: 'a' }));
+      for (const part of parts) { await pipeline(createReadStream(part), createWriteStream(tmp, { flags: 'a' })); }
     } finally {
-      await rm(rows, { force: true }).catch(() => { /* best effort */ });
-      // DuckDB writes through its own "tmp_" sibling first
-      await rm(rows.replace(/([^/\\]+)$/, 'tmp_$1'), { force: true }).catch(() => { /* best effort */ });
+      for (const part of parts) {
+        await rm(part, { force: true }).catch(() => { /* best effort */ });
+        // DuckDB writes through its own "tmp_" sibling first
+        await rm(part.replace(/([^/\\]+)$/, 'tmp_$1'), { force: true }).catch(() => { /* best effort */ });
+      }
     }
   }
 
@@ -137,25 +145,48 @@ export class TableExporter {
     };
   }
 
+  /**
+   * Queries whose rows, one after the other, are the table's rows in their
+   * displayed order (`columns` of each):
+   *  - rows still in order (nothing inserted or moved since loading, the
+   *    usual case): the table as stored — one query, no sort;
+   *  - otherwise one sort by position, except for a very large table: there
+   *    sorting copied every column (with the user's 1 GB Parquet file it ran
+   *    out of memory), so each query sorts one range of positions of about
+   *    SORT_PIECE_BYTES. Consecutive ranges, each sorted: in order.
+   */
+  private async inPositionOrder(meta: TableMeta, columns: string): Promise<string[]> {
+    const q = SqlBuilder.quote;
+    const table = q(meta.name);
+    if (!meta.rowPosColumn || meta.inOrder !== false) { return [`SELECT ${columns} FROM ${table}`]; }
+    const pos = q(meta.rowPosColumn);
+    const bytes = this.tableManager.loadedBytes(meta.name);
+    const rows = Math.max(1, meta.rowCount);
+    const perPiece = Math.max(1, Math.floor((rows * SORT_PIECE_BYTES) / Math.max(1, bytes)));
+    if (bytes < SORT_IN_PIECES_FROM_BYTES || perPiece >= rows) { return [`SELECT ${columns} FROM ${table} ORDER BY ${pos}`]; }
+    const bounds = (await this.engine.query(
+      `SELECT ${pos} FROM (SELECT ${pos}, row_number() OVER (ORDER BY ${pos}) - 1 AS rn FROM ${table}) ` +
+      `WHERE rn > 0 AND rn % ${perPiece} = 0 ORDER BY 1`
+    )).rows.map(r => Number(r[0])).filter(Number.isFinite);
+    const edges: (number | undefined)[] = [undefined, ...bounds, undefined];
+    const pieces: string[] = [];
+    for (let i = 0; i < edges.length - 1; i++) {
+      const lo = edges[i] === undefined ? 'true' : `${pos} >= ${edges[i]}`;
+      const hi = edges[i + 1] === undefined ? 'true' : `${pos} < ${edges[i + 1]}`;
+      pieces.push(`SELECT ${columns} FROM ${table} WHERE ${lo} AND ${hi} ORDER BY ${pos}`);
+    }
+    return pieces;
+  }
+
   async exportAsParquet(tableName: string, outputPath: string): Promise<void> {
     const meta = this.tableManager.getTableMeta(tableName);
     if (!meta) { throw new Error(`Table "${tableName}" not found`); }
 
     // Only the visible columns, in the displayed order
-    const { headers } = meta;
-    const columns = headers.map(h => SqlBuilder.quote(h)).join(', ');
-    // Rows still in their displayed order (nothing inserted or moved since
-    // loading) are written as they are stored. Sorting copies every column:
-    // a Parquet file of large values (1 GB in memory) could not be saved at
-    // all ("Out of Memory", and the engine restart lost the edits).
-    const sort = !!meta.rowPosColumn && meta.inOrder === false;
-    if (sort) {
-      // Compacting the stored table first leaves room for the sort (972 → 511 MB for that file)
-      await this.engine.query('CHECKPOINT').catch(() => { /* only an optimization */ });
-    }
-    const order = sort ? ` ORDER BY ${SqlBuilder.quote(meta.rowPosColumn!)}` : '';
+    const columns = meta.headers.map(h => SqlBuilder.quote(h)).join(', ');
+    const pieces = await this.inPositionOrder(meta, columns);
     // The same compression, row groups and key-value metadata as the file loaded (if it was a Parquet file)
-    const buffer = await this.engine.exportParquet(`SELECT ${columns} FROM ${SqlBuilder.quote(tableName)}${order}`, meta.parquet ?? {});
+    const buffer = await this.engine.exportParquet(pieces[0], { ...(meta.parquet ?? {}), pieces: pieces.length > 1 ? pieces : undefined });
     await writeFileAtomic(outputPath, write => write(buffer));
   }
 

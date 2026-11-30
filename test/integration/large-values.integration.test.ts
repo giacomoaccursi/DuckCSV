@@ -161,7 +161,7 @@ describe('Cells with very large values', () => {
     expect(firstIds.rows.map(r => r[0])).toEqual(['0', '3', '4']);
   }, 180_000);
 
-  it('rows inserted in the middle are saved in their displayed order (sorted, after compacting)', async () => {
+  it('rows inserted in the middle are saved in their displayed order (sorted, without compacting)', async () => {
     const p = await open();
     const page = (await p.fetchPage(0, 10))!;
     await p.send({ type: 'addRowAt', rowid: page.rowids[0], position: 'below' });
@@ -173,7 +173,8 @@ describe('Cells with very large values', () => {
     vi.spyOn(engine, 'exportParquet').mockImplementation(async (q: string, o: any) => { exports.push(q); return exportParquet(q, o); });
     await p.send({ type: 'save' });
     expect(p.last('error')).toBeUndefined();
-    expect(queries).toContain('CHECKPOINT');
+    // never compacted to save (it could renumber rowids)
+    expect(queries).not.toContain('CHECKPOINT');
     expect(exports[0]).toMatch(/ORDER BY/);
     const firstIds = await engine.query(`SELECT id FROM read_parquet('${sqlPath(path)}') LIMIT 3`);
     expect(firstIds.rows.map(r => r[0])).toEqual(['0', '', '1']) // (the new row's id is NULL);

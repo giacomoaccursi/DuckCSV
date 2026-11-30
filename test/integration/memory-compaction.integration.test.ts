@@ -136,6 +136,20 @@ describe('Compacting tables in memory', () => {
     expect((await engine.compact(0, { tableBytes: { [table]: 1e6 }, maxRegroupBytes: MAX_REGROUP_BYTES })).after).toBeDefined();
   });
 
+  it('saving never compacts (compacting there could renumber the rowids of a table with deleted rows)', async () => {
+    const { p } = await open('a.csv', 5000);
+    const all = (await p.fetchPage(0, 5000))!;
+    await p.send({ type: 'deleteRows', rowids: all.rowids.filter((_, i) => i % 3 === 0) });
+    await p.send({ type: 'addRowAt', rowid: all.rowids[1], position: 'below' });
+    const compact = vi.spyOn(engine, 'compact');
+    const queries: string[] = [];
+    const query = engine.query.bind(engine);
+    vi.spyOn(engine, 'query').mockImplementation(async (sql: string, ...rest: any[]) => { queries.push(sql); return query(sql, ...rest); });
+    await p.send({ type: 'save' });
+    expect(compact).not.toHaveBeenCalled();
+    expect(queries.filter(q => /CHECKPOINT/i.test(q))).toEqual([]);
+  });
+
   it('a list updated in place (a row moved) counts as deleted rows too', async () => {
     const { p } = await open('a.csv', 100);
     const table = p.last('dataPage').data.tableName;

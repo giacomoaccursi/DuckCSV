@@ -7,7 +7,7 @@
 
 import { parentPort } from 'worker_threads';
 import { join } from 'path';
-import { mkdtempSync, rmSync } from 'fs';
+import { copyFileSync, linkSync, mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { bundledExtensionNames, seedExtensionCache } from './bundledExtensions';
 
@@ -57,6 +57,13 @@ interface ExportParquetRequest {
   compression: string;
   rowGroupSize?: number;
   keyValue?: [string, string][];
+  /**
+   * Instead of `query`: queries whose rows, one after the other, are the
+   * rows to write (each sorts a small part of a large table). Each is
+   * written to its own file first; the file is written from them, read in
+   * sequence (which keeps their order).
+   */
+  pieces?: string[];
 }
 
 const PARQUET_CODECS = new Set(['UNCOMPRESSED', 'SNAPPY', 'GZIP', 'ZSTD', 'LZ4', 'LZ4_RAW', 'BROTLI']);
@@ -362,7 +369,7 @@ function countStatements(msg: CountStatementsRequest): void {
 // ─── Parquet Export ──────────────────────────────────────────────────────────
 
 function exportParquet(msg: ExportParquetRequest): void {
-  const { id, query, rowGroupSize, keyValue } = msg;
+  const { id, rowGroupSize, keyValue, pieces } = msg;
   const str = (v: string) => `'${v.replace(/'/g, "''")}'`;
   const compression = PARQUET_CODECS.has(String(msg.compression).toUpperCase()) ? String(msg.compression).toUpperCase() : 'ZSTD';
   const options = [`FORMAT PARQUET`, `COMPRESSION ${compression}`];
@@ -376,14 +383,36 @@ function exportParquet(msg: ExportParquetRequest): void {
 
   let buffer: Uint8Array | null = null;
   let error: string | undefined;
+  // Forward slashes: DuckDB reads "\" in a path as an escape on Windows
+  const literal = (path: string) => `'${path.replace(/\\/g, '/').replace(/'/g, "''")}'`;
+  const pieceFiles: string[] = [];
   try {
-    // Forward slashes: DuckDB reads "\" in a path as an escape on Windows
-    conn.query(`COPY (${query}) TO '${file.replace(/\\/g, '/').replace(/'/g, "''")}' (${options.join(', ')})`);
+    let query = msg.query;
+    if (pieces && pieces.length > 0) {
+      const readAs: string[] = [];
+      pieces.forEach((piece, i) => {
+        const pieceFile = join(dir, `piece-${i}.parquet`);
+        pieceFiles.push(pieceFile);
+        conn.query(`COPY (${piece}) TO ${literal(pieceFile)} (FORMAT PARQUET, COMPRESSION UNCOMPRESSED)`);
+        try { db.dropFile(pieceFile); } catch { /* not registered */ }
+        // Read back under a name DuckDB-WASM has never seen: by the name it wrote
+        // it under, a piece (whole on disk) was read as an empty file — "too small
+        // to be a Parquet file" — its handle for the written file being stale
+        const fresh = join(dir, `read-${i}.parquet`);
+        try { linkSync(pieceFile, fresh); } catch { copyFileSync(pieceFile, fresh); } // no hard links on this disk
+        pieceFiles.push(fresh);
+        readAs.push(fresh);
+      });
+      query = `SELECT * FROM read_parquet([${readAs.map(literal).join(', ')}])`;
+    }
+    conn.query(`COPY (${query}) TO ${literal(file)} (${options.join(', ')})`);
     buffer = db.copyFileToBuffer(file);
   } catch (err: unknown) {
     error = err instanceof Error ? err.message : 'Parquet export failed';
   } finally {
-    try { db.dropFile(file); } catch { /* not registered */ }
+    for (const f of [file, ...pieceFiles]) {
+      try { db.dropFile(f); } catch { /* not registered */ }
+    }
     rmSync(dir, { recursive: true, force: true });
   }
   // Reply only after cleanup: once the export resolves, no temp file is left
