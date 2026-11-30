@@ -208,6 +208,7 @@ export class TableManager {
 
   private releaseTable(name: string): void {
     if (this.tables.delete(name)) { this.usedNames.delete(name); }
+    LOADED_TABLE_BYTES.delete(name);
     this.pageChunk.delete(name);
     this.pageSizes.delete(name);
   }
@@ -279,6 +280,8 @@ export class TableManager {
     // DuckDB caches file contents: forget them so we read the file as it is now
     await this.engine.dropFile?.(rawPath);
 
+    // What the table takes in memory (uncompressed), see compactMemory
+    const memoryBefore = await this.memoryBytes();
     // A file column named like one of ours is renamed by DuckDB and caught
     // by the schema check below (an error message can't tell: it repeats the SQL)
     if (isParquet) {
@@ -290,6 +293,7 @@ export class TableManager {
       // records which rows it skipped, so the user can be told about them.
       rejected = await this.loadCsvRecordingRejects(tableName, safeFilePath);
     }
+    LOADED_TABLE_BYTES.set(tableName, Math.max(0, (await this.memoryBytes()) - memoryBefore));
 
     // Get schema + row count in minimal queries
     const escaped = tableName.replace(/'/g, "''");
@@ -834,15 +838,28 @@ export class TableManager {
    * 971 MB (510 MB compacted, in 0.7 s), a 1M-row CSV 246 MB (74 MB).
    * Reading it is no slower. Without it, two such panels left so little of
    * DuckDB-WASM's ~3 GB that pages ran out of memory and had to be re-read.
-   * Skipped while any table has deleted rows (compacting renumbers rowids).
+   * Skipped while any table has deleted rows (compacting renumbers rowids),
+   * and when an insert would then decompress more than MAX_REGROUP_BYTES
+   * (a file of few, very large rows: one row group, the whole table).
    */
-  async compactMemory(): Promise<void> {
-    if (!this.engine.compact) { return; }
+  async compactMemory(minBytes = COMPACT_FROM_BYTES): Promise<boolean> {
+    if (!this.engine.compact) { return false; }
     const started = Date.now();
-    const { before, after } = await this.engine.compact(COMPACT_FROM_BYTES);
+    const { before, after, reason } = await this.engine.compact(minBytes, {
+      tableBytes: Object.fromEntries(LOADED_TABLE_BYTES),
+      maxRegroupBytes: MAX_REGROUP_BYTES,
+    });
     if (after !== undefined) {
       log(`compacted tables in memory: ${Math.round(before / 1e6)} → ${Math.round(after / 1e6)} MB in ${Date.now() - started} ms`);
+    } else if (reason && reason !== 'small') {
+      log(`tables in memory not compacted (${reason})`);
     }
+    return after !== undefined;
+  }
+
+  private async memoryBytes(): Promise<number> {
+    const result = await this.engine.query('SELECT sum(memory_usage_bytes) FROM duckdb_memory()');
+    return Number(result.rows[0]?.[0] ?? 0) || 0;
   }
 
   /** Rows per page query of tables whose pages didn't fit in memory at once. */
@@ -1787,3 +1804,16 @@ export function pageSizeFor(sampleMs: number, sampleRows: number): number {
 
 /** DuckDB memory from which loaded tables are compacted (see compactMemory). */
 export const COMPACT_FROM_BYTES = 512 * 1024 * 1024;
+
+/**
+ * Most an insert into a compacted table may decompress (its last row group,
+ * see compactMemory). A 1M-row CSV: ~6 MB; the user's Parquet file of 2,399
+ * very large rows: the whole table, 1.4 GB.
+ */
+export const MAX_REGROUP_BYTES = 64 * 1024 * 1024;
+
+/**
+ * Bytes each file table took in memory when loaded (uncompressed), by name —
+ * shared by all panels, since compacting acts on every table at once.
+ */
+const LOADED_TABLE_BYTES = new Map<string, number>();

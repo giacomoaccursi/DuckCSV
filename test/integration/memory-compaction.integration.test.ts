@@ -20,7 +20,7 @@ import { createRealEngine, flush } from '../helpers/realEngine';
 import { FakeWebviewPanel, fakeMemento, installFakePanels } from '../helpers/fakeWebview';
 import { DuckDbEngine } from '../../src/services/DuckDbEngine';
 import { QueryHistoryService } from '../../src/services/QueryHistoryService';
-import { COMPACT_FROM_BYTES } from '../../src/services/TableManager';
+import { COMPACT_FROM_BYTES, MAX_REGROUP_BYTES } from '../../src/services/TableManager';
 import { CsvPreviewPanel } from '../../src/panels/CsvPreviewPanel';
 
 const extUri = vscode.Uri.file('/fake-extension');
@@ -54,13 +54,13 @@ describe('Compacting tables in memory', () => {
     expect(p.last('error')).toBeUndefined();
     return { p, path };
   }
-  const rowids = async (table: string) => (await engine.query(`SELECT list(rowid ORDER BY rowid) FROM "${table}"`)).rows[0][0];
+  const rowids = async (table: string) => (await engine.query(`SELECT string_agg(CAST(rowid AS VARCHAR), ',' ORDER BY rowid) FROM "${table}"`)).rows[0][0];
 
   it('opening a file asks to compact (only above the size where it pays off)', async () => {
     const compact = vi.spyOn(engine, 'compact');
     await open('a.csv', 10);
     await flush(engine);
-    expect(compact).toHaveBeenCalledWith(COMPACT_FROM_BYTES);
+    expect(compact).toHaveBeenCalledWith(COMPACT_FROM_BYTES, expect.objectContaining({ maxRegroupBytes: MAX_REGROUP_BYTES }));
     expect(COMPACT_FROM_BYTES).toBe(512 * 1024 * 1024);
   });
 
@@ -112,6 +112,28 @@ describe('Compacting tables in memory', () => {
     expect((await engine.compact(0)).after).toBeDefined();
     expect(await rowids(table)).toEqual(before);
     expect((await p.fetchPage(0, 2))!.rows.map(r => r[0])).toEqual(['4998', '4997']);
+  });
+
+  it('opening a file records what its table takes in memory; compacting is asked with it', async () => {
+    const compact = vi.spyOn(engine, 'compact');
+    const { p } = await open('a.csv', 5000);
+    await flush(engine);
+    const table = p.last('dataPage').data.tableName;
+    const [, options] = compact.mock.calls[0] as any;
+    expect(options.maxRegroupBytes).toBe(MAX_REGROUP_BYTES);
+    expect(options.tableBytes[table]).toBeGreaterThan(0);
+  });
+
+  it('not when an insert would then decompress a large row group (few, very large rows: the whole table)', async () => {
+    // The user's Parquet file: 2,399 rows in one row group; after compacting,
+    // inserting one row took 1.4 GB and every next query ran out of memory
+    const { p } = await open('a.csv', 5000);
+    const table = p.last('dataPage').data.tableName;
+    const heavy = await engine.compact(0, { tableBytes: { [table]: 1e9 }, maxRegroupBytes: MAX_REGROUP_BYTES });
+    expect(heavy.after).toBeUndefined();
+    expect(heavy.reason).toBe(`${table}: large last row group`);
+    // the same rows taking little: compacted (an insert decompresses ~a few KB)
+    expect((await engine.compact(0, { tableBytes: { [table]: 1e6 }, maxRegroupBytes: MAX_REGROUP_BYTES })).after).toBeDefined();
   });
 
   it('a list updated in place (a row moved) counts as deleted rows too', async () => {

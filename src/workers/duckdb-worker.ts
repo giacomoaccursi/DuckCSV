@@ -78,7 +78,14 @@ interface CompactRequest {
   type: 'compact';
   /** Compact only when DuckDB holds at least this many bytes */
   minBytes: number;
+  /** Bytes each table took when loaded (uncompressed), by name */
+  tableBytes: Record<string, number>;
+  /** Don't compact if an insert into a table would then decompress more than this */
+  maxRegroupBytes: number;
 }
+
+/** Rows per row group (DuckDB's default; an insert decompresses the last one). */
+const ROW_GROUP_ROWS = 122880;
 
 type WorkerMessage = QueryRequest | InitRequest | ExportParquetRequest | DropFileRequest | CountStatementsRequest | CompactRequest;
 
@@ -278,31 +285,45 @@ function dropFile(msg: DropFileRequest): void {
 // ─── Compacting ──────────────────────────────────────────────────────────────
 
 /**
- * CHECKPOINT (compacts the tables in memory: ~half the memory for a loaded
- * file) — only when no table has rows deleted, since it then renumbers rowids
- * and views of other panels point at rows by rowid. Rows deleted or moved
- * leave a table with fewer rows than its highest rowid + 1. Temporary tables
- * (views, query results) are not renumbered. Checking and compacting run here
- * in one go: no other query (a delete) can run in between.
- * Replies with one row: [memory before, memory after] in bytes, or [before, ''] if not compacted.
+ * CHECKPOINT: compacts the tables in memory (~half the memory for a loaded
+ * file), unless that would do harm:
+ *  - a table with deleted (or moved) rows gets its rowids renumbered, and
+ *    views point at rows by rowid: no table may have them. Such a table has
+ *    fewer rows than its highest rowid + 1.
+ *  - an insert into a compacted table decompresses its last row group: for
+ *    a file of few, very large rows (one row group) that was the whole
+ *    table — 1.4 GB for the user's Parquet file, leaving no room for the
+ *    next queries. Not compacted when that would exceed `maxRegroupBytes`.
+ * Temporary tables (views, query results) are not affected. Checking and
+ * compacting run here in one go: no other query (a delete) runs in between.
+ * Replies with one row: [memory before, memory after or '', why not].
  */
 function compact(msg: CompactRequest): void {
-  const { id, minBytes } = msg;
+  const { id, minBytes, tableBytes, maxRegroupBytes } = msg;
   const reply = (rows: string[][], error?: string) =>
-    parentPort?.postMessage({ id, type: 'result', columns: ['before', 'after'], columnTypes: ['', ''], rows, numRows: rows.length, error });
+    parentPort?.postMessage({ id, type: 'result', columns: ['before', 'after', 'reason'], columnTypes: ['', '', ''], rows, numRows: rows.length, error });
   const memory = () => Number(conn.query('SELECT sum(memory_usage_bytes) FROM duckdb_memory()').getChildAt(0)?.get(0) ?? 0);
   try {
     const before = memory();
-    if (!(before >= minBytes)) { reply([[String(before), '']]); return; }
+    if (!(before >= minBytes)) { reply([[String(before), '', 'small']]); return; }
     const tables = conn.query("SELECT database_name, schema_name, table_name FROM duckdb_tables() WHERE NOT temporary");
     const q = (name: unknown) => `"${String(name).replace(/"/g, '""')}"`;
     for (let i = 0; i < tables.numRows; i++) {
+      const table = String(tables.getChildAt(2).get(i));
       const name = [0, 1, 2].map(c => q(tables.getChildAt(c).get(i))).join('.');
-      const whole = conn.query(`SELECT count(*) = coalesce(max(rowid) + 1, 0) FROM ${name}`).getChildAt(0)?.get(0);
-      if (whole !== true) { reply([[String(before), '']]); return; }
+      const counts = conn.query(`SELECT count(*), coalesce(max(rowid) + 1, 0) FROM ${name}`);
+      const rows = Number(counts.getChildAt(0)?.get(0));
+      const rowids = Number(counts.getChildAt(1)?.get(0));
+      if (rows !== rowids) { reply([[String(before), '', `${table}: deleted rows`]]); return; }
+      const bytes = tableBytes[table];
+      const lastGroup = rowids % ROW_GROUP_ROWS; // the group the next insert goes to (0: a new one)
+      if (bytes && rows > 0 && (bytes * lastGroup) / rows > maxRegroupBytes) {
+        reply([[String(before), '', `${table}: large last row group`]]);
+        return;
+      }
     }
     conn.query('CHECKPOINT');
-    reply([[String(before), String(memory())]]);
+    reply([[String(before), String(memory()), '']]);
   } catch (err: unknown) {
     reply([], err instanceof Error ? err.message : 'Could not compact');
   }

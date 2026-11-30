@@ -40,6 +40,21 @@ export interface DuckDbEngineOptions {
   extensionRepository?: string;
 }
 
+export interface CompactOptions {
+  /** Bytes each table took when loaded (uncompressed), by name */
+  tableBytes?: Record<string, number>;
+  /** Don't compact if an insert into a table would then decompress more than this */
+  maxRegroupBytes?: number;
+}
+
+export interface CompactResult {
+  before: number;
+  /** Memory after compacting; undefined when not compacted */
+  after?: number;
+  /** Why it was not compacted */
+  reason?: string;
+}
+
 export const QUERY_CANCELLED_MESSAGE = 'Query cancelled';
 export const WORKER_CRASHED_MESSAGE = 'DuckDB worker stopped unexpectedly';
 
@@ -99,14 +114,18 @@ export class DuckDbEngine implements vscode.Disposable, IQueryEngine {
   }
 
   /**
-   * Compact the tables in memory if DuckDB holds `minBytes` or more and it is
-   * safe (no table has deleted rows, see the worker). Memory in bytes before,
-   * and after (undefined when nothing was done).
+   * Compact the tables in memory if DuckDB holds `minBytes` or more and it
+   * does no harm (see the worker). Memory in bytes before, and after
+   * (undefined when nothing was done, with the reason).
    */
-  async compact(minBytes: number): Promise<{ before: number; after?: number }> {
-    const result = await this.send<QueryResponse>(this.pending, id => ({ type: 'compact', id, minBytes }));
-    const [before, after] = result.rows[0] ?? ['0', ''];
-    return { before: Number(before), after: after === '' ? undefined : Number(after) };
+  async compact(minBytes: number, options: CompactOptions = {}): Promise<CompactResult> {
+    const result = await this.send<QueryResponse>(this.pending, id => ({
+      type: 'compact', id, minBytes,
+      tableBytes: options.tableBytes ?? {},
+      maxRegroupBytes: options.maxRegroupBytes ?? Number.MAX_VALUE,
+    }));
+    const [before, after, reason] = result.rows[0] ?? ['0', '', ''];
+    return { before: Number(before), after: after === '' ? undefined : Number(after), reason: reason || undefined };
   }
 
   /**
