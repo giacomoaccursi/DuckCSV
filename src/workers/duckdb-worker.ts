@@ -282,11 +282,20 @@ function formatValue(val: any, isDate: boolean): string {
  * the current content on disk. Dropping a file that was never opened is a no-op.
  */
 function dropFile(msg: DropFileRequest): void {
-  const { id, path } = msg;
-  try {
-    db.dropFile(path);
-  } catch { /* not registered — nothing cached */ }
-  parentPort?.postMessage({ id, type: 'result', columns: [], columnTypes: [], rows: [], numRows: 0 });
+  forgetFile(msg.path);
+  parentPort?.postMessage({ id: msg.id, type: 'result', columns: [], columnTypes: [], rows: [], numRows: 0 });
+}
+
+/**
+ * DuckDB-WASM knows a file by the name a query used: on Windows "C:/a/b.csv"
+ * (SQL gets forward slashes), which "C:\a\b.csv" doesn't drop — the file
+ * stayed open (a later read saw its old content; its folder could not be
+ * removed). Both spellings are dropped.
+ */
+function forgetFile(path: string): void {
+  for (const name of new Set([path, path.replace(/\\/g, '/')])) {
+    try { db.dropFile(name); } catch { /* not registered — nothing cached */ }
+  }
 }
 
 // ─── Compacting ──────────────────────────────────────────────────────────────
@@ -394,7 +403,7 @@ function exportParquet(msg: ExportParquetRequest): void {
         const pieceFile = join(dir, `piece-${i}.parquet`);
         pieceFiles.push(pieceFile);
         conn.query(`COPY (${piece}) TO ${literal(pieceFile)} (FORMAT PARQUET, COMPRESSION UNCOMPRESSED)`);
-        try { db.dropFile(pieceFile); } catch { /* not registered */ }
+        forgetFile(pieceFile);
         // Read back under a name DuckDB-WASM has never seen: by the name it wrote
         // it under, a piece (whole on disk) was read as an empty file — "too small
         // to be a Parquet file" — its handle for the written file being stale
@@ -410,9 +419,7 @@ function exportParquet(msg: ExportParquetRequest): void {
   } catch (err: unknown) {
     error = err instanceof Error ? err.message : 'Parquet export failed';
   } finally {
-    for (const f of [file, ...pieceFiles]) {
-      try { db.dropFile(f); } catch { /* not registered */ }
-    }
+    for (const f of [file, ...pieceFiles]) { forgetFile(f); }
     rmSync(dir, { recursive: true, force: true });
   }
   // Reply only after cleanup: once the export resolves, no temp file is left

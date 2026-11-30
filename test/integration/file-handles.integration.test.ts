@@ -11,7 +11,7 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { join } from 'path';
-import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { mkdtempSync, renameSync, rmSync, writeFileSync } from 'fs';
 import { execSync } from 'child_process';
 import { tmpdir } from 'os';
 import * as vscode from 'vscode';
@@ -78,6 +78,27 @@ describe('Files read and saved by DuckCSV', () => {
     await engine.query(`COPY (SELECT 1 AS a) TO '${sqlPath(pq)}' (FORMAT PARQUET)`);
     await open(pq);
     expect(openFiles('kept.parquet')).toEqual([]);
+  });
+
+  // DuckDB-WASM knows a file by the name a query used — forward slashes on
+  // Windows: dropping it by its Windows name (backslashes) did nothing there.
+  // Elsewhere that name is simulated, "/" written "\".
+  it('a file dropped by its Windows name is closed, and read again as it is now', async () => {
+    const path = join(tmp, 'again.parquet');
+    const replaceWith = async (rows: number) => {
+      const next = join(tmp, `next-${rows}.parquet`);
+      await engine.query(`COPY (SELECT range AS i FROM range(${rows})) TO '${sqlPath(next)}' (FORMAT PARQUET)`);
+      renameSync(next, path);
+    };
+    const rows = async () => Number((await engine.query(`SELECT count(*) FROM read_parquet('${sqlPath(path)}')`)).rows[0][0]);
+    const windowsName = process.platform === 'win32' ? path : path.replace(/\//g, '\\');
+
+    await replaceWith(3);
+    expect(await rows()).toBe(3);
+    await engine.dropFile(windowsName);
+    if (hasLsof) { expect(openFiles('again.parquet')).toEqual([]); }
+    await replaceWith(5);
+    expect(await rows()).toBe(5);
   });
 
   it('a Parquet file saved by DuckCSV is read again by the same engine', async () => {
