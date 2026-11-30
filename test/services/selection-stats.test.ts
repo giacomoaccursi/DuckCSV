@@ -175,4 +175,24 @@ describe('Selection Stats', () => {
       expect(stats.hasNumeric).toBe(true);
     }
   });
+
+  it('a numeric column empty in the selection does not make the minimum or maximum 0', async () => {
+    // DuckDB's MIN/MAX of no value is NULL, read as '' — and Number('') is 0
+    writeFileSync(csvPath, 'name,a,b\nA,5,\nB,7,\nC,10,\nD,1,99\n');
+    await tm.loadTable({ fsPath: csvPath } as any, 'test');
+    expect(tm.getTableMeta('test')!.columnTypes.slice(1)).toEqual(['BIGINT', 'BIGINT']);
+    const both = await tm.getSelectionStats('test', [1, 2], 0, 2, {}, { columnIndex: -1, direction: 'none' }, '');
+    expect(both).toMatchObject({ hasNumeric: true, sum: 22, min: 5, max: 10 });
+    expect(both.avg).toBeCloseTo(22 / 3);
+    const empty = await tm.getSelectionStats('test', [2], 0, 2, {}, { columnIndex: -1, direction: 'none' }, '');
+    expect(empty).toMatchObject({ hasNumeric: true, min: undefined, max: undefined, avg: undefined });
+    expect(empty.sum === undefined || empty.sum === 0).toBe(true);
+  });
+
+  it('negative numbers: the maximum is not 0 either', async () => {
+    writeFileSync(csvPath, 'a,b\n-5,\n-7,\n-10,3\n');
+    await tm.loadTable({ fsPath: csvPath } as any, 'test');
+    const stats = await tm.getSelectionStats('test', [0, 1], 0, 1, {}, { columnIndex: -1, direction: 'none' }, '');
+    expect(stats).toMatchObject({ sum: -12, min: -7, max: -5 });
+  });
 });

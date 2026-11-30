@@ -1266,12 +1266,15 @@ export class TableManager {
     let totalMax = -Infinity;
     let totalNonNull = 0;
 
+    // A column with no value in the selection has NULL aggregates, read as '':
+    // not a number (Number('') is 0: the minimum of 5..10 showed 0)
+    const num = (v: string | undefined) => (v === undefined || v === '' ? NaN : Number(v));
     for (let i = 0; i < numericCols.length; i++) {
       const base = i * 4;
-      const sum = Number(row[base]);
-      const min = Number(row[base + 1]);
-      const max = Number(row[base + 2]);
-      const cnt = Number(row[base + 3]);
+      const sum = num(row[base]);
+      const min = num(row[base + 1]);
+      const max = num(row[base + 2]);
+      const cnt = num(row[base + 3]);
 
       if (!isNaN(sum)) { totalSum += sum; }
       if (!isNaN(min) && min < totalMin) { totalMin = min; }
