@@ -170,6 +170,9 @@ interface CachedView {
   search: ViewSearch | null;
 }
 
+/** Values of a column the filter dropdown gets at a time (it asks for more after a full page). */
+const UNIQUE_VALUES_PAGE = 100;
+
 /** Views kept at most (see TableManager.viewCache). */
 const VIEW_CACHE_SIZE = 4;
 /** Rows of the views kept, at most in all: ~24 bytes a row (3M: ~72 MB). */
@@ -1090,10 +1093,13 @@ export class TableManager {
       ? `${baseWhere} AND ${conditions.join(' AND ')}`
       : `WHERE ${conditions.join(' AND ')}`;
 
+    // The empty string is not listed: one more value read, so that a full page
+    // stays 100 values (the dropdown asks for more only after a full page; 99
+    // made it stop, and the values after the 100th could not be chosen)
     const result = await this.engine.query(
-      `SELECT DISTINCT CAST(${colName} AS VARCHAR) as val FROM ${this.q(tableName)} ${whereStr} ORDER BY ${colName} LIMIT 100`
+      `SELECT DISTINCT CAST(${colName} AS VARCHAR) as val FROM ${this.q(tableName)} ${whereStr} ORDER BY ${colName} LIMIT ${UNIQUE_VALUES_PAGE + 1}`
     );
-    return result.rows.map(row => row[0]).filter(v => v !== '');
+    return result.rows.map(row => row[0]).filter(v => v !== '').slice(0, UNIQUE_VALUES_PAGE);
   }
 
   /** Search unique values in a column matching a search term. Used by filter dropdown search. */
