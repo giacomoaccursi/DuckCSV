@@ -134,6 +134,20 @@ describe('Views kept for going back', () => {
     expect(undone.ids).toEqual(asc.ids);
   });
 
+  it('a view shown when a row was edited is not kept: going back after it builds again (found by the fuzzer)', async () => {
+    // Edits leave the current view as it is (rows stay where they are): it is
+    // no longer what its search computes. Kept, a later Backspace showed it:
+    // an empty grid where the edited row matches.
+    const p = await open();
+    const empty = await show(p, { type: 'search', term: 'zz' });
+    expect(empty.ids).toEqual([]);
+    await p.send({ type: 'editCell', rowid: 5, columnIndex: 1, value: 'zzz' }); // the row with id 5 (file order)
+    await show(p, { type: 'search', term: 'zzz' });
+    const back = await show(p, { type: 'search', term: 'zz' });
+    expect(back.built).toBe(true);
+    expect(back.ids).toEqual(['5']);
+  });
+
   it('a few views are kept, never more; none is left when the panel closes', async () => {
     const p = await open();
     for (let i = 0; i < 12; i++) { await show(p, sort(i % 3, i % 2 === 0 ? 'asc' : 'desc')); }

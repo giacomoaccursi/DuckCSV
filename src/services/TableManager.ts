@@ -216,6 +216,12 @@ export class TableManager {
    * Emptied by any change of the data (see clearViewCache).
    */
   private viewCache: CachedView[] = [];
+  /**
+   * The current view is still exactly what it was built for (no data change
+   * since): only then is it kept when replaced. An edit leaves it as it is,
+   * rows in place — kept anyway, going back to it showed a stale result.
+   */
+  private viewCacheable = false;
 
   /**
    * Table names in use on each engine, across every TableManager (i.e. every
@@ -1653,6 +1659,7 @@ export class TableManager {
    * may no longer hold the right rows in the right order.
    */
   private clearViewCache(): void {
+    this.viewCacheable = false;
     const dropped = this.viewCache;
     this.viewCache = [];
     for (const view of dropped) {
@@ -1668,7 +1675,7 @@ export class TableManager {
   private async retireCurrentView(): Promise<void> {
     const name = this.viewTable;
     if (!name) { return; }
-    if (this.viewFingerprint === '') {
+    if (this.viewFingerprint === '' || !this.viewCacheable) {
       await this.engine.query(`DROP TABLE IF EXISTS ${this.q(name)}`);
       return;
     }
@@ -1693,6 +1700,7 @@ export class TableManager {
     this.viewTotalRows = cached.totalRows;
     this.viewGaps = cached.gaps;
     this.viewSearch = cached.search;
+    this.viewCacheable = true;
     return { viewName: cached.name, totalRows: cached.totalRows };
   }
 
@@ -1764,6 +1772,7 @@ export class TableManager {
     this.viewFingerprint = fingerprint;
     this.viewGaps = [];
     this.viewSearch = search;
+    this.viewCacheable = true;
     const countResult = await this.engine.query(`SELECT COUNT(*) FROM ${this.q(viewName)}`);
     this.viewTotalRows = Number(countResult.rows[0][0]);
     return { viewName, totalRows: this.viewTotalRows };
@@ -1779,6 +1788,7 @@ export class TableManager {
     this.viewFingerprint = fingerprint;
     this.viewGaps = [];
     this.viewSearch = search ?? null;
+    this.viewCacheable = true;
 
     const meta = this.tables.get(tableName);
 
