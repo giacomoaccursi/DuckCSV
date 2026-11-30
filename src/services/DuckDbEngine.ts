@@ -197,6 +197,15 @@ export class DuckDbEngine implements vscode.Disposable, IQueryEngine {
     });
   }
 
+  /**
+   * Start DuckDB now (it starts on the first query otherwise): called when a
+   * panel opens, so its ~0.7 s start overlaps with the webview loading
+   * instead of following it. Failures surface on the first query.
+   */
+  start(): void {
+    this.ensureReady().catch(() => { /* reported by the first query */ });
+  }
+
   private ensureReady(): Promise<void> {
     if (this.disposed) { return Promise.reject(new Error('DuckDB engine disposed')); }
     if (!this.initPromise) {

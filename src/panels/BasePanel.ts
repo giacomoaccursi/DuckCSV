@@ -68,6 +68,8 @@ export abstract class BasePanel {
     );
 
     this.panel.webview.html = html;
+    // DuckDB starts while the webview loads (not after it says it is ready)
+    this.engine.start?.();
   }
 
   // ─── Abstract ────────────────────────────────────────────────────────────
