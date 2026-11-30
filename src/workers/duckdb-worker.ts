@@ -420,7 +420,9 @@ function exportParquet(msg: ExportParquetRequest): void {
     error = err instanceof Error ? err.message : 'Parquet export failed';
   } finally {
     for (const f of [file, ...pieceFiles]) { forgetFile(f); }
-    rmSync(dir, { recursive: true, force: true });
+    // Never let a leftover folder in the system's temp stop the worker (an
+    // error thrown here was unhandled: the engine stopped, the save failed)
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); } catch { /* best effort */ }
   }
   // Reply only after cleanup: once the export resolves, no temp file is left
   if (buffer) {
