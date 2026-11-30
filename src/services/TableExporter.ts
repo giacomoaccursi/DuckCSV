@@ -83,8 +83,11 @@ export class TableExporter {
     const q = SqlBuilder.quote;
     const literal = (v: string) => `'${v.replace(/'/g, "''")}'`;
     // COPY writes an empty string as "" (to tell it from NULL): NULLIF keeps it an empty field
+    // A cell whose file text was kept ("1.50") is written with it (see TableManager.keepOriginalText)
+    const textOf = this.tableManager.shownTextOf(meta);
     const columns = meta.headers
-      .map((h, i) => (meta.columnTypes[i] === 'VARCHAR' ? `NULLIF(${q(h)}, '') AS ${q(h)}` : q(h)))
+      .map((h, i) => (meta.columnTypes[i] === 'VARCHAR' ? `NULLIF(${q(h)}, '') AS ${q(h)}`
+        : meta.textColumns?.[i] && textOf ? `${textOf(i, '')} AS ${q(h)}` : q(h)))
       .join(', ');
     const headerLine = this.ownHeaderLine(delimiter, layout);
     const prefix = (layout.bom ? BOM : '') + headerLine;
@@ -118,7 +121,7 @@ export class TableExporter {
     const header = !layout.header ? '' : this.ownHeaderLine(delimiter, layout)
       || meta.headers.map(h => quoteCsvField(h, delimiter)).join(delimiter) + nl;
     await write((layout.bom ? BOM : '') + header);
-    const columns = SqlBuilder.selectAsText(meta.headers);
+    const columns = SqlBuilder.selectAsText(meta.headers, undefined, undefined, this.tableManager.shownTextOf(meta));
     // Batches must be read in the displayed (position) order
     const { source, cleanup } = await this.orderedSource(meta);
     try {

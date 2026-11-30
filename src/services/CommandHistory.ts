@@ -9,7 +9,7 @@
  * same id and position, so every other command in the history stays valid.
  */
 
-import { RowSnapshot, RowStash, TableManager } from './TableManager';
+import { CellSnapshot, RowSnapshot, RowStash, TableManager } from './TableManager';
 
 export interface Command {
   execute(): Promise<void>;
@@ -23,7 +23,10 @@ export interface Command {
 
 export class EditCellCommand implements Command {
   readonly description: string;
-  private previousValue: string = '';
+  /** The text to put back on undo, when given (setPreviousValue) */
+  private previousValue: string | null = null;
+  /** Otherwise the cell as it was, taken right before the first edit */
+  private previous: CellSnapshot | null = null;
 
   constructor(
     private readonly tableManager: TableManager,
@@ -42,11 +45,19 @@ export class EditCellCommand implements Command {
   }
 
   async execute(): Promise<void> {
+    if (this.previousValue === null && this.previous === null) {
+      this.previous = await this.tableManager.cellSnapshot(this.tableName, this.rowid, this.columnIndex);
+    }
     await this.tableManager.updateCell(this.tableName, this.rowid, this.columnIndex, this.newValue);
   }
 
   async undo(): Promise<void> {
-    await this.tableManager.updateCell(this.tableName, this.rowid, this.columnIndex, this.previousValue);
+    if (this.previous) {
+      // Exactly as it was: its value, and the file's text where kept ("31/12/2024")
+      await this.tableManager.restoreCell(this.tableName, this.rowid, this.columnIndex, this.previous);
+      return;
+    }
+    await this.tableManager.updateCell(this.tableName, this.rowid, this.columnIndex, this.previousValue ?? '');
   }
 }
 

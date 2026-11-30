@@ -22,7 +22,7 @@
  */
 
 import { IQueryEngine } from './IQueryEngine';
-import { SqlBuilder } from './SqlBuilder';
+import { SqlBuilder, TextOf } from './SqlBuilder';
 import { SortState, ColumnFilters, ColumnProfile, SelectionStatsPayload, NestedValues, FileInfo } from '../types';
 import * as vscode from 'vscode';
 import { basename, extname } from 'path';
@@ -64,6 +64,13 @@ export interface TableMeta {
   quoteSuspectCells?: number;
   /** Line of the first quoting problem, when it could be located. */
   quoteIssueLine?: number;
+  /**
+   * CSV only: columns whose cells are kept as the file writes them where
+   * DuckDB's form differs ("1.50", not 1.5), by column index: the hidden
+   * column holding that text (NULL where DuckDB's form is the same). See
+   * keepOriginalText.
+   */
+  textColumns?: Record<number, string>;
   /** CSV only: how the file is laid out, kept when saving. */
   layout?: CsvLayout;
   /** The file's format (files only). */
@@ -107,6 +114,14 @@ export interface RowSnapshot {
   id: number;
   pos: number;
   values: (string | null)[];
+}
+
+/** A cell as it was, to put it back (see TableManager.cellSnapshot). */
+export interface CellSnapshot {
+  /** Its value in DuckDB's form; null = NULL */
+  text: string | null;
+  /** The file's own text kept for it, if any */
+  kept: string | null;
 }
 
 /** Deleted rows kept with their types, to undo their delete (see TableManager.stashRows). */
@@ -429,8 +444,104 @@ export class TableManager {
       format: isParquet ? 'parquet' : 'csv',
       parquet,
     };
+    // The file's own text of the cells DuckDB would rewrite (rows read one to one only)
+    if (!isParquet && rejected.count === 0 && quoteSuspectCells === 0) {
+      await this.keepOriginalText(meta, safeFilePath, dialect);
+      if (meta.textColumns) { LOADED_TABLE_BYTES.set(tableName, Math.max(0, (await this.memoryBytes()) - memoryBefore)); }
+    }
     this.ownTable(meta);
     return meta;
+  }
+
+  /**
+   * The text shown of each column, for queries: the file's own text where it
+   * is kept (see keepOriginalText), DuckDB's form elsewhere. Undefined when
+   * no column keeps text (CAST AS VARCHAR everywhere, as before).
+   */
+  shownTextOf(meta: TableMeta | undefined): TextOf | undefined {
+    if (!meta?.textColumns || Object.keys(meta.textColumns).length === 0) { return undefined; }
+    return (index, prefix) => {
+      const cast = `CAST(${prefix}${this.q(meta.headers[index])} AS VARCHAR)`;
+      const kept = meta.textColumns?.[index];
+      return kept ? `coalesce(${prefix}${this.q(kept)}, ${cast})` : cast;
+    };
+  }
+
+  /** The text shown of one column (see shownTextOf). */
+  private cellTextSql(meta: TableMeta | undefined, headers: string[], index: number): string {
+    return this.shownTextOf(meta)?.(index, '') ?? `CAST(${this.q(headers[index])} AS VARCHAR)`;
+  }
+
+  /** The hidden column keeping the file's text of column `index`. */
+  private keptTextColumn(index: number): string {
+    return `${INTERNAL_PREFIX}text_${index}`;
+  }
+
+  /**
+   * Keep the text of the cells DuckDB would write differently: it reads
+   * "1.50" as 1.5 and writes "1.5", and some values don't even survive (a
+   * 20-digit id becomes 1.2345678901234567e+19, 0x1F becomes 31). Saving
+   * after a single edit rewrote every such cell. The typed columns are read
+   * again as text; where a cell's text differs from DuckDB's form, it is kept
+   * in a hidden column (only for those cells), shown, searched, filtered,
+   * copied and saved; the typed value still sorts, sums and answers queries.
+   * Only when the file's rows can be matched one to one (none skipped, quotes
+   * read as usual); otherwise cells are shown in DuckDB's form, as before.
+   */
+  private async keepOriginalText(
+    meta: TableMeta, safeFilePath: string, dialect: { delimiter: string; quote: string } | undefined
+  ): Promise<void> {
+    const typed = meta.headers.map((_, i) => i).filter(i => meta.columnTypes[i] !== 'VARCHAR' && !isNestedType(meta.columnTypes[i]));
+    if (typed.length === 0) { return; }
+    const textual = meta.headers.findIndex((_, i) => meta.columnTypes[i] === 'VARCHAR');
+    const read = uniqueTempName('__duckcsv_text_read_');
+    const lit = (v: string) => `'${v.replace(/'/g, "''")}'`;
+    const options = ['all_varchar = true', 'ignore_errors = true', `header = ${meta.layout?.header ?? true}`];
+    if (dialect?.delimiter) { options.push(`delim = ${lit(dialect.delimiter)}`); }
+    if (dialect) { options.push(`quote = ${lit(dialect.quote)}`); }
+    const table = this.q(meta.name);
+    const readQ = this.q(read);
+    const added: string[] = [];
+    try {
+      const columns = [...typed, ...(textual >= 0 ? [textual] : [])].map(i => this.q(meta.headers[i]));
+      // Only the typed columns (and one text column, to check the rows match): about half a full read
+      await this.engine.query(
+        `CREATE TEMP TABLE ${readQ} AS SELECT ${columns.join(', ')}, 1 AS __m FROM read_csv('${safeFilePath}', ${options.join(', ')})`
+      );
+      // One pass, row by row in file order: the same rows (as many, the text
+      // column read alike), and how many cells of each typed column differ
+      const differs = (i: number) => `CAST(t.${this.q(meta.headers[i])} AS VARCHAR) IS DISTINCT FROM r.${this.q(meta.headers[i])}`;
+      const sameRows = [`count(r.__m) = count(t.${this.q(ROW_ID_COLUMN)})`];
+      if (textual >= 0) {
+        const c = this.q(meta.headers[textual]);
+        sameRows.push(`count(*) FILTER (WHERE t.${c} IS DISTINCT FROM r.${c}) = 0`);
+      }
+      const check = await this.engine.query(
+        `SELECT ${sameRows.join(' AND ')}, ${typed.map(i => `count(*) FILTER (WHERE ${differs(i)})`).join(', ')} ` +
+        `FROM ${table} t POSITIONAL JOIN ${readQ} r`
+      );
+      const row = check.rows[0] ?? [];
+      if (row[0] !== 'true') { return; }
+      const keep = typed.filter((_, k) => Number(row[k + 1]) > 0);
+      if (keep.length === 0) { return; }
+      for (const i of keep) {
+        await this.engine.query(`ALTER TABLE ${table} ADD COLUMN ${this.q(this.keptTextColumn(i))} VARCHAR`);
+        added.push(this.keptTextColumn(i));
+      }
+      await this.engine.query(
+        `UPDATE ${table} t SET ${keep.map(i => `${this.q(this.keptTextColumn(i))} = CASE WHEN ${differs(i)} THEN r.${this.q(meta.headers[i])} END`).join(', ')} ` +
+        `FROM ${readQ} r WHERE t.rowid = r.rowid AND (${keep.map(differs).join(' OR ')})`
+      );
+      meta.textColumns = Object.fromEntries(keep.map(i => [i, this.keptTextColumn(i)]));
+    } catch {
+      // Can't be read alike: cells in DuckDB's form, as before (none half kept)
+      for (const kept of added) {
+        await this.engine.query(`ALTER TABLE ${table} DROP COLUMN IF EXISTS ${this.q(kept)}`).catch(() => { /* best effort */ });
+      }
+      meta.textColumns = undefined;
+    } finally {
+      await this.engine.query(`DROP TABLE IF EXISTS ${this.q(read)}`).catch(() => { /* best effort */ });
+    }
   }
 
   /** Internal columns created while reading a file: id and position in read order. */
@@ -784,7 +895,11 @@ export class TableManager {
     tableName: string, filters: ColumnFilters, searchTerm: string, headers: string[]
   ): Promise<(string | undefined)[] | undefined> {
     const filtering = Object.values(filters).some(values => values.length > 0);
-    return searchTerm || filtering ? this.currentTypes(tableName, headers) : undefined;
+    if (!searchTerm && !filtering) { return undefined; }
+    const types = await this.currentTypes(tableName, headers);
+    // A column showing the file's text is filtered and searched as that text
+    const kept = this.tables.get(tableName)?.textColumns;
+    return kept ? types.map((t, i) => (kept[i] ? 'VARCHAR' : t)) : types;
   }
 
   async getColumnTypes(tableName: string): Promise<string[]> {
@@ -819,7 +934,7 @@ export class TableManager {
   ): Promise<number> {
     const meta = this.tables.get(tableName);
     const headers = meta ? meta.headers : await this.getHeaders(tableName);
-    const whereStr = SqlBuilder.buildWhere(params.filters, params.searchTerm, headers, await this.whereTypes(tableName, params.filters, params.searchTerm, headers));
+    const whereStr = SqlBuilder.buildWhere(params.filters, params.searchTerm, headers, await this.whereTypes(tableName, params.filters, params.searchTerm, headers), undefined, this.shownTextOf(meta));
     if (!whereStr) { return meta ? meta.rowCount : this.getRowCount(tableName); }
     const result = await this.engine.query(`SELECT COUNT(*) FROM ${this.q(tableName)} ${whereStr}`);
     return Number(result.rows[0][0]);
@@ -840,16 +955,17 @@ export class TableManager {
     const meta = this.tables.get(tableName);
     const headers = meta ? meta.headers : await this.getHeaders(tableName);
     const whereTypes = await this.whereTypes(tableName, params.filters, params.searchTerm, headers);
-    const whereStr = SqlBuilder.buildWhere(params.filters, params.searchTerm, headers, whereTypes);
+    const textOf = this.shownTextOf(meta);
+    const whereStr = SqlBuilder.buildWhere(params.filters, params.searchTerm, headers, whereTypes, undefined, textOf);
     const orderClause = SqlBuilder.buildOrderBy(params.sort, headers);
     // What the view is a search for: a longer term can then search the previous result only
     const search: ViewSearch | undefined = params.searchTerm ? {
       table: tableName,
       term: params.searchTerm,
-      filters: SqlBuilder.buildWhere(params.filters, '', headers, whereTypes),
+      filters: SqlBuilder.buildWhere(params.filters, '', headers, whereTypes, undefined, textOf),
       order: orderClause,
       columns: SqlBuilder.searchedColumns(headers, whereTypes, params.searchTerm),
-      condition: SqlBuilder.buildWhere(params.filters, params.searchTerm, headers, whereTypes, 't').replace(/^WHERE /, ''),
+      condition: SqlBuilder.buildWhere(params.filters, params.searchTerm, headers, whereTypes, 't', textOf).replace(/^WHERE /, ''),
     } : undefined;
     const types = meta ? meta.columnTypes : await this.getColumnTypes(tableName);
     const nested = headers.map((_, i) => i).filter(i => isNestedType(types[i]));
@@ -860,7 +976,7 @@ export class TableManager {
       // Cell values are always read as DuckDB-formatted text (see SqlBuilder.selectAsText)
       const ridSource = this.ridExpr(meta);
       const result = await this.queryPage(tableName, nestedColumns, params.limit, (json, from, count) =>
-        `SELECT ${ridSource} as __rid, ${SqlBuilder.selectAsText(headers, undefined, CELL_TEXT_LIMIT)}${json(headers, '')} FROM ${this.q(tableName)} LIMIT ${count} OFFSET ${params.offset + from}`
+        `SELECT ${ridSource} as __rid, ${SqlBuilder.selectAsText(headers, undefined, CELL_TEXT_LIMIT, this.shownTextOf(meta))}${json(headers, '')} FROM ${this.q(tableName)} LIMIT ${count} OFFSET ${params.offset + from}`
       );
       const totalRows = meta ? meta.rowCount : await this.getRowCount(tableName);
 
@@ -879,7 +995,7 @@ export class TableManager {
 
     const viewName = view.viewName;
     const result = await this.queryPage(tableName, nestedColumns, params.limit, (json, from, count) =>
-      `SELECT v.__rid, ${SqlBuilder.selectAsText(headers, 't', CELL_TEXT_LIMIT)}${json(headers, 't')} ` +
+      `SELECT v.__rid, ${SqlBuilder.selectAsText(headers, 't', CELL_TEXT_LIMIT, this.shownTextOf(meta))}${json(headers, 't')} ` +
       `FROM ${this.viewRange(viewName, params.offset + from, params.offset + from + count)} ` +
       `JOIN ${this.q(tableName)} t ON t.rowid = v.__key ORDER BY v.__pos`
     );
@@ -963,7 +1079,7 @@ export class TableManager {
     const nestedColumns = nested.length > 0 && await this.jsonUsable() ? nested : [];
     const started = Date.now();
     const sample = await this.queryPage(tableName, nestedColumns, PAGE_SAMPLE_ROWS, (json, from, count) =>
-      `SELECT ${this.ridExpr(meta)} as __rid, ${SqlBuilder.selectAsText(headers, undefined, CELL_TEXT_LIMIT)}${json(headers, '')} ` +
+      `SELECT ${this.ridExpr(meta)} as __rid, ${SqlBuilder.selectAsText(headers, undefined, CELL_TEXT_LIMIT, this.shownTextOf(meta))}${json(headers, '')} ` +
       `FROM ${this.q(tableName)} LIMIT ${count} OFFSET ${from}`
     );
     const size = pageSizeFor(Date.now() - started, sample.rows.length);
@@ -1080,14 +1196,19 @@ export class TableManager {
       const colIdx = parseInt(idx, 10);
       if (colIdx !== columnIndex) { otherFilters[colIdx] = values; }
     }
-    const baseWhere = SqlBuilder.buildWhere(otherFilters, searchTerm, headers, await this.whereTypes(tableName, otherFilters, searchTerm, headers));
+    const baseWhere = SqlBuilder.buildWhere(otherFilters, searchTerm, headers, await this.whereTypes(tableName, otherFilters, searchTerm, headers), undefined, this.shownTextOf(meta));
     const notNull = `${colName} IS NOT NULL`;
     const conditions = [notNull];
 
+    // The values as shown: a column showing the file's text ("31/12/2024") is
+    // listed, ordered and paged by that text; others by value
+    const kept = !!meta?.textColumns?.[columnIndex];
+    const shown = kept ? this.shownTextOf(meta)!(columnIndex, '') : `CAST(${colName} AS VARCHAR)`;
+    const order = kept ? shown : colName;
     // Cursor-based pagination: compare on native column type (DuckDB auto-casts the string)
     if (afterValue !== undefined) {
       const escaped = afterValue.replace(/'/g, "''");
-      conditions.push(`${colName} > '${escaped}'`);
+      conditions.push(`${order} > '${escaped}'`);
     }
 
     const whereStr = baseWhere
@@ -1098,7 +1219,7 @@ export class TableManager {
     // stays 100 values (the dropdown asks for more only after a full page; 99
     // made it stop, and the values after the 100th could not be chosen)
     const result = await this.engine.query(
-      `SELECT DISTINCT CAST(${colName} AS VARCHAR) as val FROM ${this.q(tableName)} ${whereStr} ORDER BY ${colName} LIMIT ${UNIQUE_VALUES_PAGE + 1}`
+      `SELECT DISTINCT ${shown} as val FROM ${this.q(tableName)} ${whereStr} ORDER BY ${order} LIMIT ${UNIQUE_VALUES_PAGE + 1}`
     );
     return result.rows.map(row => row[0]).filter(v => v !== '').slice(0, UNIQUE_VALUES_PAGE);
   }
@@ -1116,18 +1237,20 @@ export class TableManager {
       const colIdx = parseInt(idx, 10);
       if (colIdx !== columnIndex) { otherFilters[colIdx] = values; }
     }
-    const baseWhere = SqlBuilder.buildWhere(otherFilters, searchTerm, headers, await this.whereTypes(tableName, otherFilters, searchTerm, headers));
+    const baseWhere = SqlBuilder.buildWhere(otherFilters, searchTerm, headers, await this.whereTypes(tableName, otherFilters, searchTerm, headers), undefined, this.shownTextOf(meta));
     // A column whose text can't contain the term has no matching value
-    const [columnType] = await this.currentTypes(tableName, [headers[columnIndex]]);
+    const kept = !!meta?.textColumns?.[columnIndex];
+    const [columnType] = kept ? ['VARCHAR'] : await this.currentTypes(tableName, [headers[columnIndex]]);
     if (!SqlBuilder.canContain(columnType, valueTerm)) { return []; }
+    const shown = kept ? this.shownTextOf(meta)!(columnIndex, '') : `CAST(${colName} AS VARCHAR)`;
     const notNull = `${colName} IS NOT NULL`;
-    const conditions = [notNull, SqlBuilder.containsText(colName, valueTerm)];
+    const conditions = [notNull, SqlBuilder.textContains(shown, valueTerm)];
     const whereStr = baseWhere
       ? `${baseWhere} AND ${conditions.join(' AND ')}`
       : `WHERE ${conditions.join(' AND ')}`;
 
     const result = await this.engine.query(
-      `SELECT DISTINCT CAST(${colName} AS VARCHAR) as val FROM ${this.q(tableName)} ${whereStr} ORDER BY ${colName} LIMIT 100`
+      `SELECT DISTINCT ${shown} as val FROM ${this.q(tableName)} ${whereStr} ORDER BY ${kept ? shown : colName} LIMIT 100`
     );
     return result.rows.map(row => row[0]).filter(v => v !== '');
   }
@@ -1229,7 +1352,7 @@ export class TableManager {
     // Select exactly the rows displayed at positions startRow..endRow: the same
     // source the grid pages come from (materialized view, or the table in
     // position order on the fast path), so ties in the sort can't differ.
-    const whereStr = SqlBuilder.buildWhere(filters, searchTerm, headers, await this.whereTypes(tableName, filters, searchTerm, headers));
+    const whereStr = SqlBuilder.buildWhere(filters, searchTerm, headers, await this.whereTypes(tableName, filters, searchTerm, headers), undefined, this.shownTextOf(meta));
     const orderClause = SqlBuilder.buildOrderBy(sort, headers);
     const n = endRow - startRow + 1;
     let source: string;
@@ -1335,18 +1458,23 @@ export class TableManager {
       );
     }
     if (needsTypeChange) {
-      await this.engine.query(`ALTER TABLE ${quoted} ALTER COLUMN ${colName} TYPE VARCHAR`);
+      await this.widenToText(meta, quoted, colName, columnIndex);
       typeWidened = true;
     }
     // An empty cell of a typed column is NULL ('' is no number or date: storing
     // it would widen the column to text and back, rewriting it twice)
     const typed = !typeWidened && types[columnIndex] !== undefined && types[columnIndex] !== 'VARCHAR';
     const sqlValue = value === '' && typed ? 'NULL' : `'${escapedValue}'`;
+    // A CSV keeps the text typed where DuckDB would write it otherwise ("2.50", not 2.5)
+    const keep = typed && value !== '' && meta?.format === 'csv' && await this.writesDifferently(`'${escapedValue}'`, types[columnIndex]!);
+    if (keep && meta) { await this.ensureKeptText(meta, quoted, columnIndex); }
+    const kept = meta?.textColumns?.[columnIndex];
+    const keptSet = kept && typed ? `, ${this.q(kept)} = ${keep ? `'${escapedValue}'` : 'NULL'}` : '';
     try {
-      await this.engine.query(`UPDATE ${quoted} SET ${colName} = ${sqlValue} WHERE ${idCol} = ${rowid}`);
+      await this.engine.query(`UPDATE ${quoted} SET ${colName} = ${sqlValue}${keptSet} WHERE ${idCol} = ${rowid}`);
     } catch (err) {
       if (meta?.format === 'parquet') { throw err; } // never change a Parquet column's type
-      await this.engine.query(`ALTER TABLE ${quoted} ALTER COLUMN ${colName} TYPE VARCHAR`);
+      await this.widenToText(meta, quoted, colName, columnIndex);
       await this.engine.query(`UPDATE ${quoted} SET ${colName} = '${escapedValue}' WHERE ${idCol} = ${rowid}`);
       typeWidened = true;
     }
@@ -1420,7 +1548,7 @@ export class TableManager {
     const col = this.q(headers[columnIndex]);
     const withJson = isNestedType(types[columnIndex]) && await this.jsonUsable();
     const r = await this.engine.query(
-      `SELECT CAST(${col} AS VARCHAR), ${col} IS NULL${withJson ? `, CAST(to_json(${col}) AS VARCHAR)` : ''} ` +
+      `SELECT ${this.cellTextSql(meta, headers, columnIndex)}, ${col} IS NULL${withJson ? `, CAST(to_json(${col}) AS VARCHAR)` : ''} ` +
       `FROM ${this.q(tableName)} WHERE ${this.ridExpr(meta)} = ${rowid}`
     );
     if (r.rows.length === 0) { throw new Error('This row no longer exists.'); }
@@ -1441,7 +1569,7 @@ export class TableManager {
     if (rowids.length === 0 || cols.length === 0) { return ''; }
     const rid = this.ridExpr(meta);
     const r = await this.engine.query(
-      `SELECT ${rid}, ${cols.map(c => `coalesce(CAST(${this.q(headers[c])} AS VARCHAR), '')`).join(', ')} ` +
+      `SELECT ${rid}, ${cols.map(c => `coalesce(${this.cellTextSql(meta, headers, c)}, '')`).join(', ')} ` +
       `FROM ${this.q(tableName)} WHERE ${SqlBuilder.idsIn(rid, rowids)}`
     );
     const byId = new Map(r.rows.map(row => [Number(row[0]), row.slice(1)]));
@@ -1475,7 +1603,7 @@ export class TableManager {
     const headers = meta ? meta.headers : await this.getHeaders(tableName);
     if (columnIndex < 0 || columnIndex >= headers.length) { return ''; }
     const result = await this.engine.query(
-      `SELECT CAST(${this.q(headers[columnIndex])} AS VARCHAR) FROM ${this.q(tableName)} WHERE ${this.idColumn(meta)} = ${rowid}`
+      `SELECT ${this.cellTextSql(meta, headers, columnIndex)} FROM ${this.q(tableName)} WHERE ${this.idColumn(meta)} = ${rowid}`
     );
     return result.rows[0]?.[0] ?? '';
   }
@@ -1543,9 +1671,32 @@ export class TableManager {
   /** Put back rows kept by stashRows, with their id, position and values (undo of a delete). */
   async restoreStash(tableName: string, stash: RowStash): Promise<void> {
     const meta = this.requireEditable(tableName);
-    // By name: a column whose type changed since takes the values as they convert
-    const cols = [...meta.headers, meta.rowIdColumn!, meta.rowPosColumn!].map(h => this.q(h)).join(', ');
-    await this.engine.query(`INSERT INTO ${this.q(tableName)} (${cols}) SELECT ${cols} FROM ${this.q(stash.table)}`);
+    const stashed = new Set((await this.engine.query(
+      `SELECT column_name FROM information_schema.columns WHERE table_name = '${stash.table.replace(/'/g, "''")}'`
+    )).rows.map(r => r[0]));
+    // By name: a column whose type changed since takes the values as they convert;
+    // the file's text kept for a cell comes back with it
+    const targets: string[] = [];
+    const values: string[] = [];
+    meta.headers.forEach((h, i) => {
+      const kept = this.keptTextColumn(i);
+      if (meta.columnTypes[i] === 'VARCHAR' && stashed.has(kept)) {
+        targets.push(this.q(h));
+        values.push(`coalesce(${this.q(kept)}, CAST(${this.q(h)} AS VARCHAR))`);
+        return;
+      }
+      targets.push(this.q(h));
+      values.push(this.q(h));
+      if (meta.textColumns?.[i] && stashed.has(kept)) {
+        targets.push(this.q(kept));
+        values.push(this.q(kept));
+      }
+    });
+    for (const internal of [meta.rowIdColumn!, meta.rowPosColumn!]) {
+      targets.push(this.q(internal));
+      values.push(this.q(internal));
+    }
+    await this.engine.query(`INSERT INTO ${this.q(tableName)} (${targets.join(', ')}) SELECT ${values.join(', ')} FROM ${this.q(stash.table)}`);
     meta.rowCount += stash.count;
     meta.inOrder = false;
     this.invalidateView();
@@ -1881,6 +2032,74 @@ export class TableManager {
    * - It was originally a different type (was widened during editing)
    * - The new value is compatible with the original type (there's a chance to tighten)
    */
+  /** Whether DuckDB writes `literal`, stored as `type`, as other text ("2.50" → 2.5). */
+  private async writesDifferently(literal: string, type: string): Promise<boolean> {
+    try {
+      const r = await this.engine.query(`SELECT CAST(CAST(${literal} AS ${type}) AS VARCHAR) IS DISTINCT FROM ${literal}`);
+      return r.rows[0]?.[0] === 'true';
+    } catch {
+      return false;
+    }
+  }
+
+  /** The hidden column keeping the file's text of column `index`, added if needed. */
+  private async ensureKeptText(meta: TableMeta, quoted: string, index: number): Promise<void> {
+    if (meta.textColumns?.[index]) { return; }
+    const kept = this.keptTextColumn(index);
+    await this.engine.query(`ALTER TABLE ${quoted} ADD COLUMN IF NOT EXISTS ${this.q(kept)} VARCHAR`);
+    meta.textColumns = { ...meta.textColumns, [index]: kept };
+  }
+
+  /**
+   * A column becomes text (a value typed that isn't of its type): its cells
+   * become the text shown — the file's own where it was kept, which then
+   * needs no hidden column.
+   */
+  private async widenToText(meta: TableMeta | undefined, quoted: string, colName: string, index: number): Promise<void> {
+    await this.engine.query(`ALTER TABLE ${quoted} ALTER COLUMN ${colName} TYPE VARCHAR`);
+    const kept = meta?.textColumns?.[index];
+    if (!meta || !kept) { return; }
+    await this.engine.query(`UPDATE ${quoted} SET ${colName} = ${this.q(kept)} WHERE ${this.q(kept)} IS NOT NULL`);
+    await this.engine.query(`ALTER TABLE ${quoted} DROP COLUMN ${this.q(kept)}`);
+    const rest = { ...meta.textColumns };
+    delete rest[index];
+    meta.textColumns = Object.keys(rest).length > 0 ? rest : undefined;
+  }
+
+  /**
+   * A cell as it is, to put it back exactly (undo of an edit): its value in
+   * DuckDB's form and, where kept, the file's text. Re-typing the text shown
+   * ("31/12/2024") would not even fit a DATE column again.
+   */
+  async cellSnapshot(tableName: string, rowid: number, columnIndex: number): Promise<CellSnapshot> {
+    const meta = this.tables.get(tableName);
+    const headers = meta ? meta.headers : await this.getHeaders(tableName);
+    const col = this.q(headers[columnIndex]);
+    const kept = meta?.textColumns?.[columnIndex];
+    const r = await this.engine.query(
+      `SELECT CAST(${col} AS VARCHAR), ${col} IS NULL${kept ? `, ${this.q(kept)}` : ''} FROM ${this.q(tableName)} WHERE ${this.idColumn(meta)} = ${rowid}`
+    );
+    const row = r.rows[0];
+    if (!row) { return { text: null, kept: null }; }
+    return { text: row[1] === 'true' ? null : row[0], kept: kept && row[2] ? row[2] : null };
+  }
+
+  /** Put a cell back as cellSnapshot found it. */
+  async restoreCell(tableName: string, rowid: number, columnIndex: number, snapshot: CellSnapshot): Promise<void> {
+    await this.updateCell(tableName, rowid, columnIndex, snapshot.text ?? '');
+    const meta = this.tables.get(tableName);
+    if (snapshot.kept === null || !meta) { return; }
+    const quoted = this.q(tableName);
+    const id = this.idColumn(meta);
+    const text = `'${snapshot.kept.replace(/'/g, "''")}'`;
+    if (meta.columnTypes[columnIndex] === 'VARCHAR') {
+      await this.engine.query(`UPDATE ${quoted} SET ${this.q(meta.headers[columnIndex])} = ${text} WHERE ${id} = ${rowid}`);
+      return;
+    }
+    await this.ensureKeptText(meta, quoted, columnIndex);
+    await this.engine.query(`UPDATE ${quoted} SET ${this.q(meta.textColumns![columnIndex])} = ${text} WHERE ${id} = ${rowid}`);
+  }
+
   private async tryTightenColumnType(tableName: string, columnIndex: number, newValue: string): Promise<boolean> {
     const meta = this.tables.get(tableName);
     if (!meta) { return false; }
@@ -1912,11 +2131,40 @@ export class TableManager {
       if (check.rows[0][0] === 'true') {
         // Convert empty strings to NULL before tightening (ALTER fails on '')
         await this.engine.query(`UPDATE ${quoted} SET ${colName} = NULL WHERE ${colName} = ''`);
-        await this.engine.query(`ALTER TABLE ${quoted} ALTER COLUMN ${colName} TYPE ${originalType}`);
+        // The text DuckDB would write otherwise ("1.50") is kept, as when the file was read
+        let keptAdded = false;
+        if (meta.format === 'csv') {
+          const differs = `${colName} IS NOT NULL AND CAST(TRY_CAST(${colName} AS ${originalType}) AS VARCHAR) IS DISTINCT FROM ${colName}`;
+          const count = await this.engine.query(`SELECT count(*) FROM ${quoted} WHERE ${differs}`);
+          if (Number(count.rows[0][0]) > 0) {
+            keptAdded = !meta.textColumns?.[columnIndex];
+            await this.ensureKeptText(meta, quoted, columnIndex);
+            await this.engine.query(`UPDATE ${quoted} SET ${this.q(meta.textColumns![columnIndex])} = ${colName} WHERE ${differs}`);
+          }
+        }
+        try {
+          await this.engine.query(`ALTER TABLE ${quoted} ALTER COLUMN ${colName} TYPE ${originalType}`);
+        } catch (err) {
+          // (e.g. a value of another type left in a deleted row: DuckDB converts those too)
+          // Still text: the column itself holds its text, nothing kept beside it
+          // (kept, it showed over the cell's value: "yes" where "maybe" was typed)
+          if (keptAdded) { await this.dropKeptText(meta, quoted, columnIndex); }
+          throw err;
+        }
         return true;
       }
     } catch { /* can't tighten */ }
     return false;
+  }
+
+  /** The column no longer keeps the file's text beside it. */
+  private async dropKeptText(meta: TableMeta, quoted: string, index: number): Promise<void> {
+    const kept = meta.textColumns?.[index];
+    if (!kept) { return; }
+    await this.engine.query(`ALTER TABLE ${quoted} DROP COLUMN IF EXISTS ${this.q(kept)}`);
+    const rest = { ...meta.textColumns };
+    delete rest[index];
+    meta.textColumns = Object.keys(rest).length > 0 ? rest : undefined;
   }
 
   // ─── SQL Helpers ─────────────────────────────────────────────────────────

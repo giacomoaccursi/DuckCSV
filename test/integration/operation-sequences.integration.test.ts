@@ -110,6 +110,7 @@ describe('Random sequences of operations', () => {
       const p = created[created.length - 1];
       await p.send({ type: 'ready' });
       const table = p.last('dataPage').data.tableName as string;
+      const manager = () => [...(CsvPreviewPanel as any).panels.values()][0].tableManager;
 
       const undo: Row[][] = [];
       let redo: Row[][] = [];
@@ -135,18 +136,21 @@ describe('Random sequences of operations', () => {
         const q = (h: string) => `"${h}"`;
         const lit = (v: string) => `'${v.replace(/'/g, "''")}'`;
         const where: string[] = [];
-        // Filter values compare as the column's current type (7 matches 7.0 once the column holds 3.5), text as text
+        // Filter values compare as the column's current type (7 matches 7.0 once the column holds 3.5), text as text;
+        // a column showing the file's own text ("42" in a DOUBLE column) compares and is searched as that text
         const types = new Map((await engine.query(`DESCRIBE "${table}"`)).rows.map(r => [r[0], r[1]]));
+        const meta = manager().getTableMeta(table);
+        const text = (c: number) => manager().shownTextOf(meta)?.(c, '') ?? `CAST(${q(HEADER[c])} AS VARCHAR)`;
         for (const [c, values] of Object.entries(view.filters)) {
           if (!values.length) { continue; }
           const col = q(HEADER[Number(c)]);
-          const type = types.get(HEADER[Number(c)]);
+          const type = meta?.textColumns?.[Number(c)] ? 'VARCHAR' : types.get(HEADER[Number(c)]);
           where.push(type && type !== 'VARCHAR'
             ? `${col} IN (${values.map(v => `TRY_CAST(${lit(v)} AS ${type})`).join(', ')})`
-            : `CAST(${col} AS VARCHAR) IN (${values.map(lit).join(', ')})`);
+            : `${text(Number(c))} IN (${values.map(lit).join(', ')})`);
         }
         if (view.search) {
-          where.push(`(${HEADER.map(h => `contains(lower(CAST(${q(h)} AS VARCHAR)), lower(${lit(view.search)}))`).join(' OR ')})`);
+          where.push(`(${HEADER.map((_, c) => `contains(lower(${text(c)}), lower(${lit(view.search)}))`).join(' OR ')})`);
         }
         const order = view.sort.direction === 'none' ? '' : `${q(HEADER[view.sort.columnIndex])} ${view.sort.direction.toUpperCase()} NULLS LAST, `;
         const r = await engine.query(
@@ -288,8 +292,10 @@ describe('Random sequences of operations', () => {
         } else if (r < 0.87) {
           const col = Math.floor(rand() * HEADER.length);
           // As the filter dropdown offers them: the values as DuckDB shows them
+          // As the filter dropdown offers them: the values as shown
+          const shown = manager().shownTextOf(manager().getTableMeta(table))?.(col, '') ?? `CAST("${HEADER[col]}" AS VARCHAR)`;
           const present = (await engine.query(
-            `SELECT DISTINCT CAST("${HEADER[col]}" AS VARCHAR) AS v FROM "${table}" WHERE "${HEADER[col]}" IS NOT NULL ORDER BY v`
+            `SELECT DISTINCT ${shown} AS v FROM "${table}" WHERE "${HEADER[col]}" IS NOT NULL ORDER BY v`
           )).rows.map(row => row[0]).filter(v => v !== '');
           const values = rand() < 0.25 || present.length === 0 ? [] : [...new Set([pick(present), pick(present)])];
           label = `filter ${HEADER[col]} in ${JSON.stringify(values)}`;

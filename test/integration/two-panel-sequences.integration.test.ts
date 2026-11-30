@@ -106,6 +106,7 @@ describe('Random operations on two panels sharing one engine', () => {
         };
       }
       const panels = [await openPanel('left'), await openPanel('right')];
+      const managerOf = (x: Panel) => [...(CsvPreviewPanel as any).panels.values()].find((panel: any) => panel.tableName === x.table).tableManager;
       expect(panels[0].table).not.toBe(panels[1].table);
 
       async function grid(x: Panel): Promise<{ rows: string[][]; rowids: number[] }> {
@@ -124,16 +125,19 @@ describe('Random operations on two panels sharing one engine', () => {
         const q = (h: string) => `"${h}"`;
         const lit = (v: string) => `'${v.replace(/'/g, "''")}'`;
         const types = new Map((await engine.query(`DESCRIBE "${x.table}"`)).rows.map(r => [r[0], r[1]]));
+        // A column showing the file's own text compares and is searched as that text
+        const meta = managerOf(x).getTableMeta(x.table);
+        const text = (c: number) => managerOf(x).shownTextOf(meta)?.(c, '') ?? `CAST(${q(HEADER[c])} AS VARCHAR)`;
         const where: string[] = [];
         for (const [c, values] of Object.entries(x.view.filters)) {
           if (!values.length) { continue; }
-          const type = types.get(HEADER[Number(c)]);
+          const type = meta?.textColumns?.[Number(c)] ? 'VARCHAR' : types.get(HEADER[Number(c)]);
           where.push(type && type !== 'VARCHAR'
             ? `${q(HEADER[Number(c)])} IN (${values.map(v => `TRY_CAST(${lit(v)} AS ${type})`).join(', ')})`
-            : `CAST(${q(HEADER[Number(c)])} AS VARCHAR) IN (${values.map(lit).join(', ')})`);
+            : `${text(Number(c))} IN (${values.map(lit).join(', ')})`);
         }
         if (x.view.search) {
-          where.push(`(${HEADER.map(h => `contains(lower(CAST(${q(h)} AS VARCHAR)), lower(${lit(x.view.search)}))`).join(' OR ')})`);
+          where.push(`(${HEADER.map((_, c) => `contains(lower(${text(c)}), lower(${lit(x.view.search)}))`).join(' OR ')})`);
         }
         const order = x.view.sort.direction === 'none' ? '' : `${q(HEADER[x.view.sort.columnIndex])} ${x.view.sort.direction.toUpperCase()} NULLS LAST, `;
         const r = await engine.query(
@@ -238,8 +242,9 @@ describe('Random operations on two panels sharing one engine', () => {
           viewChanged = true;
         } else if (r < 0.77) {
           const col = Math.floor(rand() * HEADER.length);
+          const shown = managerOf(x).shownTextOf(managerOf(x).getTableMeta(x.table))?.(col, '') ?? `CAST("${HEADER[col]}" AS VARCHAR)`;
           const present = (await engine.query(
-            `SELECT DISTINCT CAST("${HEADER[col]}" AS VARCHAR) AS v FROM "${x.table}" WHERE "${HEADER[col]}" IS NOT NULL ORDER BY v`
+            `SELECT DISTINCT ${shown} AS v FROM "${x.table}" WHERE "${HEADER[col]}" IS NOT NULL ORDER BY v`
           )).rows.map(row => row[0]).filter(v => v !== '');
           const values = rand() < 0.3 || present.length === 0 ? [] : [pick(present)];
           label = `${x.name}: filter ${HEADER[col]} in ${JSON.stringify(values)}`;

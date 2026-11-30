@@ -26,6 +26,12 @@ function textCharsOf(type: string): string | undefined {
   return /^DECIMAL\(\d+,\d+\)$/.test(type) ? '0123456789-.' : TEXT_CHARS[type];
 }
 
+/**
+ * The text of column `index` as shown, for a query (`prefix`: the table's
+ * alias and a dot, or ''). By default CAST(column AS VARCHAR).
+ */
+export type TextOf = (index: number, prefix: string) => string;
+
 export class SqlBuilder {
   /** Quote a SQL identifier (double-quote escaping). */
   static quote(name: string): string {
@@ -37,12 +43,12 @@ export class SqlBuilder {
    * Use this wherever cell values are read for display or export: it avoids
    * lossy JS conversions (BIGINT > 2^53, DECIMAL scale, DATE/TIMESTAMP).
    */
-  static selectAsText(headers: string[], qualifier?: string, limit?: number): string {
+  static selectAsText(headers: string[], qualifier?: string, limit?: number, textOf?: TextOf): string {
     const prefix = qualifier ? `${qualifier}.` : '';
     // With a limit (pages for the grid): at most limit + 1 characters, the extra one meaning "there is more"
-    const text = (h: string) => `CAST(${prefix}${SqlBuilder.quote(h)} AS VARCHAR)`;
+    const text = (h: string, i: number) => (textOf ? textOf(i, prefix) : `CAST(${prefix}${SqlBuilder.quote(h)} AS VARCHAR)`);
     return headers
-      .map(h => `${limit ? `left(${text(h)}, ${limit + 1})` : text(h)} AS ${SqlBuilder.quote(h)}`)
+      .map((h, i) => `${limit ? `left(${text(h, i)}, ${limit + 1})` : text(h, i)} AS ${SqlBuilder.quote(h)}`)
       .join(', ');
   }
 
@@ -52,7 +58,12 @@ export class SqlBuilder {
    * the same results (lower() folds non-ASCII letters too).
    */
   static containsText(column: string, term: string): string {
-    return `contains(lower(CAST(${column} AS VARCHAR)), lower('${term.replace(/'/g, "''")}'))`;
+    return SqlBuilder.textContains(`CAST(${column} AS VARCHAR)`, term);
+  }
+
+  /** containsText on an expression that is already text. */
+  static textContains(text: string, term: string): string {
+    return `contains(lower(${text}), lower('${term.replace(/'/g, "''")}'))`;
   }
 
   /**
@@ -78,10 +89,13 @@ export class SqlBuilder {
    * most of the search's cost). `qualifier`: the table's alias in the query.
    */
   static buildWhere(
-    filters: ColumnFilters, searchTerm: string, headers: string[], types?: (string | undefined)[], qualifier?: string
+    filters: ColumnFilters, searchTerm: string, headers: string[], types?: (string | undefined)[], qualifier?: string, textOf?: TextOf
   ): string {
     const clauses: string[] = [];
-    const column = (h: string) => `${qualifier ? `${qualifier}.` : ''}${SqlBuilder.quote(h)}`;
+    const prefix = qualifier ? `${qualifier}.` : '';
+    const column = (h: string) => `${prefix}${SqlBuilder.quote(h)}`;
+    // The text shown (a CSV's own text where it is kept, see TableManager.keepOriginalText)
+    const text = (h: string) => (textOf ? textOf(headers.indexOf(h), prefix) : `CAST(${column(h)} AS VARCHAR)`);
 
     for (const [colIdx, values] of Object.entries(filters)) {
       if (values.length === 0) { continue; }
@@ -95,12 +109,12 @@ export class SqlBuilder {
       // unknown types compare as text.
       clauses.push(type && type !== 'VARCHAR'
         ? `${colName} IN (${literals.map(l => `TRY_CAST(${l} AS ${type})`).join(', ')})`
-        : `CAST(${colName} AS VARCHAR) IN (${literals.join(', ')})`);
+        : `${text(headers[index])} IN (${literals.join(', ')})`);
     }
 
     if (searchTerm) {
       const searchClauses = SqlBuilder.searchedColumns(headers, types, searchTerm)
-        .map(h => SqlBuilder.containsText(column(h), searchTerm));
+        .map(h => SqlBuilder.textContains(text(h), searchTerm));
       clauses.push(searchClauses.length > 0 ? `(${searchClauses.join(' OR ')})` : 'false');
     }
 

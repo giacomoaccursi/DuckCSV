@@ -378,8 +378,8 @@ export class CsvPreviewPanel extends BasePanel {
     let previousValue = '';
     try {
       previousValue = await this.tableManager.getCellText(this.tableName, rowid, columnIndex);
+      // (the command keeps the cell as it was, for undo)
       const cmd = new EditCellCommand(this.tableManager, this.tableName, rowid, columnIndex, value);
-      cmd.setPreviousValue(previousValue);
       await this.commandHistory.execute(cmd);
 
       this.markDirty();
@@ -411,7 +411,6 @@ export class CsvPreviewPanel extends BasePanel {
       }
 
       const cmd = new EditCellCommand(this.tableManager, target.baseTable, rowid, target.baseColumnIndex, value);
-      cmd.setPreviousValue(current ?? '');
       await this.commandHistory.execute(cmd);
       this.reportStaleColumns(await this.inlineQuery.syncRowsFromBase([rowid]));
       if (await this.rerunIfResultRowsMoved()) { return; }

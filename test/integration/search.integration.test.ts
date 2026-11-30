@@ -229,8 +229,10 @@ describe('Search', () => {
     for (let k = 0; k < 150; k++) {
       const term = word(1 + Math.floor(rand() * 3));
       const escaped = term.replace(/'/g, "''").replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_');
+      // In the text shown: the file's own where kept ("-123.10", which DuckDB writes -123.1)
+      const shown = (i: number) => tm.shownTextOf(meta)?.(i, '') ?? `CAST("${meta.headers[i]}" AS VARCHAR)`;
       const reference = await engine.query(
-        `SELECT CAST(id AS VARCHAR) FROM random WHERE ${meta.headers.map(h => `CAST("${h}" AS VARCHAR) ILIKE '%${escaped}%' ESCAPE '\\'`).join(' OR ')} ORDER BY "__duckcsv_row_pos"`
+        `SELECT CAST(id AS VARCHAR) FROM random WHERE ${meta.headers.map((_, i) => `${shown(i)} ILIKE '%${escaped}%' ESCAPE '\\'`).join(' OR ')} ORDER BY "__duckcsv_row_pos"`
       );
       const actual = (await tm.getDataPage('random', {
         filters: {}, sort: { columnIndex: -1, direction: 'none' }, searchTerm: term, offset: 0, limit: 1000,
