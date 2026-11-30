@@ -161,6 +161,20 @@ function isAccessError(err: unknown): boolean {
 /** Beyond this many rows deleted from a view, its positions are rebuilt. */
 const MAX_VIEW_GAPS = 10_000;
 
+/** A view kept for going back to it (see TableManager.viewCache). */
+interface CachedView {
+  name: string;
+  fingerprint: string;
+  totalRows: number;
+  gaps: number[];
+  search: ViewSearch | null;
+}
+
+/** Views kept at most (see TableManager.viewCache). */
+const VIEW_CACHE_SIZE = 4;
+/** Rows of the views kept, at most in all: ~24 bytes a row (3M: ~72 MB). */
+const VIEW_CACHE_ROWS = 3_000_000;
+
 /** A search a view was built for (see TableManager.canNarrow). */
 interface ViewSearch {
   table: string;
@@ -195,6 +209,13 @@ export class TableManager {
    * searches these rows (see narrowView).
    */
   private viewSearch: ViewSearch | null = null;
+  /**
+   * Views replaced by another sort / filter / search, most recent last: going
+   * back to one (asc ↔ desc, a column sorted before, a search term shortened
+   * again) takes it instead of building it again (300–400 ms on 1M rows).
+   * Emptied by any change of the data (see clearViewCache).
+   */
+  private viewCache: CachedView[] = [];
 
   /**
    * Table names in use on each engine, across every TableManager (i.e. every
@@ -685,6 +706,7 @@ export class TableManager {
     this.viewTable = null;
     this.viewFingerprint = '';
     this.viewSearch = null;
+    this.viewCache = []; // the engine restarted: its tables are gone
     this.viewTotalRows = 0;
     this.viewGaps = [];
     this.viewBuildPromise = null;
@@ -1259,8 +1281,10 @@ export class TableManager {
   // ─── Mutations ───────────────────────────────────────────────────────────
 
   async updateCell(tableName: string, rowid: number, columnIndex: number, value: string): Promise<void> {
-    // A row edited may now match a search it didn't: the next one searches the whole table
+    // A row edited may now match a search it didn't: the next one searches the whole table,
+    // and a view kept for later may have it in the wrong place
     this.viewSearch = null;
+    this.clearViewCache();
     const meta = this.tables.get(tableName);
     const headers = meta ? meta.headers : await this.getHeaders(tableName);
     if (columnIndex < 0 || columnIndex >= headers.length) { return; }
@@ -1517,6 +1541,7 @@ export class TableManager {
 
   async deleteRows(tableName: string, rowids: number[]): Promise<void> {
     if (rowids.length === 0) { return; }
+    this.clearViewCache(); // (the current view is kept in step below)
     const meta = this.tables.get(tableName);
     // DuckDB answers a DELETE with the number of rows deleted
     const deleted = await this.engine.query(
@@ -1573,6 +1598,7 @@ export class TableManager {
   }
 
   private async insertRows(meta: TableMeta, rows: RowSnapshot[]): Promise<void> {
+    this.clearViewCache();
     const cols = [...meta.headers, meta.rowIdColumn!, meta.rowPosColumn!].map(h => this.q(h)).join(', ');
     const literal = (v: string | null) => (v === null ? 'NULL' : `'${v.replace(/'/g, "''")}'`);
     const tuples = rows.map(r => `(${[...r.values.map(literal), String(r.id), String(r.pos)].join(', ')})`);
@@ -1619,6 +1645,55 @@ export class TableManager {
   invalidateView(): void {
     this.viewFingerprint = '';
     this.viewSearch = null;
+    this.clearViewCache();
+  }
+
+  /**
+   * The data changed (a cell, rows deleted or added): views kept for later
+   * may no longer hold the right rows in the right order.
+   */
+  private clearViewCache(): void {
+    const dropped = this.viewCache;
+    this.viewCache = [];
+    for (const view of dropped) {
+      this.engine.query(`DROP TABLE IF EXISTS ${this.q(view.name)}`).catch(() => { /* best effort */ });
+    }
+  }
+
+  /**
+   * The current view is being replaced: keep it for later if it is still
+   * right (see viewCache), within VIEW_CACHE_SIZE views and
+   * VIEW_CACHE_ROWS rows in all; otherwise drop it.
+   */
+  private async retireCurrentView(): Promise<void> {
+    const name = this.viewTable;
+    if (!name) { return; }
+    if (this.viewFingerprint === '') {
+      await this.engine.query(`DROP TABLE IF EXISTS ${this.q(name)}`);
+      return;
+    }
+    this.viewCache.push({
+      name, fingerprint: this.viewFingerprint, totalRows: this.viewTotalRows, gaps: this.viewGaps, search: this.viewSearch,
+    });
+    const rows = () => this.viewCache.reduce((n, v) => n + v.totalRows + v.gaps.length, 0);
+    while (this.viewCache.length > VIEW_CACHE_SIZE || (this.viewCache.length > 0 && rows() > VIEW_CACHE_ROWS)) {
+      const oldest = this.viewCache.shift()!;
+      await this.engine.query(`DROP TABLE IF EXISTS ${this.q(oldest.name)}`);
+    }
+  }
+
+  /** A view kept for `fingerprint` becomes the current one again (the current one is kept instead). */
+  private async reuseCachedView(fingerprint: string): Promise<{ viewName: string; totalRows: number } | null> {
+    const index = this.viewCache.findIndex(v => v.fingerprint === fingerprint);
+    if (index < 0) { return null; }
+    const [cached] = this.viewCache.splice(index, 1);
+    await this.retireCurrentView();
+    this.viewTable = cached.name;
+    this.viewFingerprint = cached.fingerprint;
+    this.viewTotalRows = cached.totalRows;
+    this.viewGaps = cached.gaps;
+    this.viewSearch = cached.search;
+    return { viewName: cached.name, totalRows: cached.totalRows };
   }
 
   /** The view for this state, built if needed; null if no longer wanted when a build is needed. */
@@ -1641,9 +1716,11 @@ export class TableManager {
 
     // Checked right before building (no await in between)
     if (stillWanted && !stillWanted()) { return null; }
-    this.viewBuildPromise = this.canNarrow(search)
-      ? this.narrowView(tableName, search!, fingerprint)
-      : this.buildView(tableName, whereStr, orderClause, fingerprint, search);
+    this.viewBuildPromise = (async () =>
+      await this.reuseCachedView(fingerprint) ?? (this.canNarrow(search)
+        ? this.narrowView(tableName, search!, fingerprint)
+        : this.buildView(tableName, whereStr, orderClause, fingerprint, search))
+    )();
     try {
       return await this.viewBuildPromise;
     } finally {
@@ -1682,7 +1759,7 @@ export class TableManager {
       `FROM ${previous} v JOIN ${this.q(tableName)} t ON t.rowid = v.__key ` +
       `WHERE CASE WHEN v.__pos IS NOT NULL THEN (${search.condition}) ELSE false END`
     );
-    await this.engine.query(`DROP TABLE IF EXISTS ${previous}`);
+    await this.retireCurrentView(); // the shorter term's result: back to it with Backspace
     this.viewTable = viewName;
     this.viewFingerprint = fingerprint;
     this.viewGaps = [];
@@ -1695,9 +1772,7 @@ export class TableManager {
   private async buildView(
     tableName: string, whereStr: string, orderClause: string, fingerprint: string, search?: ViewSearch
   ): Promise<{ viewName: string; totalRows: number }> {
-    if (this.viewTable) {
-      await this.engine.query(`DROP TABLE IF EXISTS ${this.q(this.viewTable)}`);
-    }
+    await this.retireCurrentView();
 
     const viewName = uniqueTempName('__view_');
     this.viewTable = viewName;
@@ -1840,6 +1915,7 @@ export class TableManager {
 
   /** Drop the materialized view if it was built for `tableName`. */
   private dropViewFor(tableName: string): void {
+    this.clearViewCache();
     if (!this.viewTable || !this.viewFingerprint.startsWith(`${tableName}|`)) { return; }
     const view = this.viewTable;
     this.viewTable = null;
