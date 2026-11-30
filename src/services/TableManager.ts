@@ -778,24 +778,49 @@ export class TableManager {
   private async loadCsvRecordingRejects(
     tableName: string, safeFilePath: string
   ): Promise<{ count: number; samples: { line: number; error: string }[] }> {
-    const rejectsTable = uniqueTempName('__duckcsv_rejects_');
-    const rejectsScan = uniqueTempName('__duckcsv_rejects_scan_');
-    try {
-      await this.engine.query(
-        `CREATE TABLE ${this.q(tableName)} AS SELECT *, ${this.internalColumnsSelect()} FROM read_csv_auto('${safeFilePath}', ignore_errors=true, ` +
-        `store_rejects=true, rejects_table='${rejectsTable}', rejects_scan='${rejectsScan}')`
-      );
-      const count = await this.engine.query(`SELECT count(DISTINCT line) FROM ${this.q(rejectsTable)}`);
-      const samples = await this.engine.query(
-        `SELECT line, first(error_message) FROM ${this.q(rejectsTable)} GROUP BY line ORDER BY line LIMIT 3`
-      );
-      return {
-        count: Number(count.rows[0][0]),
-        samples: samples.rows.map(r => ({ line: Number(r[0]), error: r[1] })),
-      };
-    } finally {
-      await this.engine.query(`DROP TABLE IF EXISTS ${this.q(rejectsTable)}`).catch(() => { /* best effort */ });
-      await this.engine.query(`DROP TABLE IF EXISTS ${this.q(rejectsScan)}`).catch(() => { /* best effort */ });
+    // DuckDB guesses each column's type from a sample: a row whose value
+    // doesn't fit it (text far down a column of numbers) was skipped — and
+    // lost on save. Such columns are read as text instead (their text is what
+    // the grid shows anyway), and the file read again: only rows that can't
+    // be read at all (a wrong number of fields…) are skipped.
+    let asText: string[] = [];
+    for (let attempt = 0; ; attempt++) {
+      const rejectsTable = uniqueTempName('__duckcsv_rejects_');
+      const rejectsScan = uniqueTempName('__duckcsv_rejects_scan_');
+      const types = asText.length > 0 ? `, types={${asText.map(c => `'${c.replace(/'/g, "''")}': 'VARCHAR'`).join(', ')}}` : '';
+      try {
+        await this.engine.query(`DROP TABLE IF EXISTS ${this.q(tableName)}`);
+        try {
+          await this.engine.query(
+            `CREATE TABLE ${this.q(tableName)} AS SELECT *, ${this.internalColumnsSelect()} FROM read_csv_auto('${safeFilePath}', ignore_errors=true, ` +
+            `store_rejects=true, rejects_table='${rejectsTable}', rejects_scan='${rejectsScan}'${types})`
+          );
+        } catch (error) {
+          if (asText.length === 0) { throw error; }
+          // Never worse than before: read it as DuckDB guessed (those rows reported)
+          asText = [];
+          attempt = 3;
+          continue;
+        }
+        const casts = (await this.engine.query(
+          `SELECT DISTINCT column_name FROM ${this.q(rejectsTable)} WHERE error_type = 'CAST' AND column_name IS NOT NULL`
+        )).rows.map(r => r[0]).filter(c => !asText.includes(c));
+        if (casts.length > 0 && attempt < 3) {
+          asText.push(...casts);
+          continue;
+        }
+        const count = await this.engine.query(`SELECT count(DISTINCT line) FROM ${this.q(rejectsTable)}`);
+        const samples = await this.engine.query(
+          `SELECT line, first(error_message) FROM ${this.q(rejectsTable)} GROUP BY line ORDER BY line LIMIT 3`
+        );
+        return {
+          count: Number(count.rows[0][0]),
+          samples: samples.rows.map(r => ({ line: Number(r[0]), error: r[1] })),
+        };
+      } finally {
+        await this.engine.query(`DROP TABLE IF EXISTS ${this.q(rejectsTable)}`).catch(() => { /* best effort */ });
+        await this.engine.query(`DROP TABLE IF EXISTS ${this.q(rejectsScan)}`).catch(() => { /* best effort */ });
+      }
     }
   }
 

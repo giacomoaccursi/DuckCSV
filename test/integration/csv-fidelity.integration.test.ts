@@ -196,4 +196,71 @@ describe('A CSV keeps its text', () => {
     const columns = (await engine.query(`SELECT column_name FROM information_schema.columns WHERE table_name = '${p.last('dataPage').data.tableName}'`)).rows.map(r => r[0]);
     expect(columns.filter(c => c.startsWith('__duckcsv_text'))).toEqual([]);
   });
+
+  describe('a value that does not fit the type DuckDB guessed for its column', () => {
+    // DuckDB guesses a column's type from a sample; a row whose value did not
+    // fit it could not be read at all (skipped, and lost on save): such a
+    // column is read as text instead, every row kept
+    let warnings: string[];
+    beforeEach(() => {
+      warnings = [];
+      vi.mocked(vscode.window.showWarningMessage as any).mockImplementation(async (m: string) => { warnings.push(m); return undefined; });
+    });
+
+    it('a date written another way: every row read, the column as text, saved as it was', async () => {
+      const mixed = join(tmp, 'mixed.csv');
+      const text = 'id,day\n' + Array.from({ length: 40 }, (_, i) => `${i},${String(1 + (i % 28)).padStart(2, '0')}/03/2024`).join('\n') + '\n40,2024-03-31\n';
+      writeFileSync(mixed, text);
+      const p = await open(mixed);
+      expect(warnings.filter(m => /could not be read/i.test(m))).toEqual([]);
+      expect(p.last('dataPage').data.totalRows).toBe(41);
+      expect((await p.fetchPage(40, 1))!.rows[0]).toEqual(['40', '2024-03-31']);
+      await p.send({ type: 'editCell', rowid: 0, columnIndex: 0, value: '0' });
+      await p.send({ type: 'save' });
+      expect(readFileSync(mixed, 'utf8')).toBe(text);
+    });
+
+    it('text far down a column of numbers (past the rows DuckDB looks at)', async () => {
+      const late = join(tmp, 'late.csv');
+      const text = 'id,amount\n' + Array.from({ length: 25_000 }, (_, i) => `${i},${i % 100}`).join('\n') + '\n25000,n/a\n';
+      writeFileSync(late, text);
+      const p = await open(late);
+      expect(warnings.filter(m => /could not be read/i.test(m))).toEqual([]);
+      expect(p.last('dataPage').data.totalRows).toBe(25_001);
+      expect((await p.fetchPage(25_000, 1))!.rows[0]).toEqual(['25000', 'n/a']);
+      await p.send({ type: 'editCell', rowid: 0, columnIndex: 0, value: '0' });
+      await p.send({ type: 'save' });
+      expect(readFileSync(late, 'utf8')).toBe(text);
+    });
+
+    // DuckDB renames some columns (a repeated name, an empty one, no header
+    // line at all): the column must still be found by the name it reads
+    for (const [name, header, expectedHeaders] of [
+      ['a name used twice', 'n,n', ['n', 'n_1']],
+      ['an empty name', 'id,', ['id', 'column1']],
+      ['no header line', null, ['column0', 'column1']],
+    ] as const) {
+      it(`text far down such a column, with ${name}`, async () => {
+        const late = join(tmp, 'renamed.csv');
+        const body = Array.from({ length: 25_000 }, (_, i) => `${i + 1000},${i % 100}`).join('\n') + '\n26000,n/a\n';
+        const text = (header === null ? '' : header + '\n') + body;
+        writeFileSync(late, text);
+        const p = await open(late);
+        expect(warnings.filter(m => /could not be read/i.test(m))).toEqual([]);
+        expect(p.last('dataPage').data.headers).toEqual(expectedHeaders);
+        expect(p.last('dataPage').data.totalRows).toBe(25_001);
+        expect((await p.fetchPage(25_000, 1))!.rows[0]).toEqual(['26000', 'n/a']);
+        await p.send({ type: 'editCell', rowid: 0, columnIndex: 0, value: '1000' });
+        await p.send({ type: 'save' });
+        expect(readFileSync(late, 'utf8')).toBe(text);
+      });
+    }
+
+    it('a row with too many fields is still reported (that is not a type)', async () => {
+      const bad = join(tmp, 'bad.csv');
+      writeFileSync(bad, 'id,name\n1,a\n2,b,extra\n3,c\n');
+      await open(bad);
+      expect(warnings.some(m => /could not be read/i.test(m))).toBe(true);
+    });
+  });
 });
