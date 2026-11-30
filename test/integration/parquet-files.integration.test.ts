@@ -160,6 +160,20 @@ describe('Parquet files', () => {
     expect(p.last('fileInfo').data.sections[0].rows[0]).toEqual(['Rows', '5,000']);
   });
 
+  it('file info after a save shows the file as saved (not what DuckDB read of it before)', async () => {
+    const p = await open(await parquet());
+    p.clearMessages();
+    await p.send({ type: 'fileInfo' });
+    expect(p.last('fileInfo').data.sections[0].rows[0]).toEqual(['Rows', '5,000']);
+    const page = (await p.fetchPage(0, 10))!;
+    await p.send({ type: 'deleteRows', rowids: page.rowids.slice(0, 3) });
+    await p.send({ type: 'save' });
+    p.clearMessages();
+    await p.send({ type: 'fileInfo' });
+    expect(p.last('error')).toBeUndefined();
+    expect(p.last('fileInfo').data.sections[0].rows[0]).toEqual(['Rows', '4,997']);
+  });
+
   it('file info of a CSV: how it is written', async () => {
     const path = join(tmp, 'win.csv');
     writeFileSync(path, '﻿id;name\r\n1;Ann\r\n2;Bob\r\n');
