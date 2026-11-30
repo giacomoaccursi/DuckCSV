@@ -42,6 +42,27 @@ function sameContent(a: string, b: string): boolean {
   return hash(a) === hash(b);
 }
 
+const RENAME_RETRY_DELAYS_MS = [20, 50, 100, 200, 400];
+
+/**
+ * rename(tmp, target), for a target other windows may be writing or reading
+ * at the same moment: Windows refuses to replace it then (EPERM) — and that
+ * window fell back to downloading the extensions (failing offline). Done if
+ * the target meanwhile holds the right content, otherwise tried again.
+ */
+function replaceSharedFile(tmp: string, target: string, source: string): void {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      renameSync(tmp, target);
+      return;
+    } catch (err) {
+      try { if (sameContent(source, target)) { return; } } catch { /* being replaced */ }
+      if (attempt >= RENAME_RETRY_DELAYS_MS.length) { throw err; }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, RENAME_RETRY_DELAYS_MS[attempt]);
+    }
+  }
+}
+
 /** Names of the bundled extensions (e.g. "json") found in `bundledDir`. */
 export function bundledExtensionNames(bundledDir: string): string[] {
   if (!existsSync(bundledDir)) { return []; }
@@ -81,7 +102,7 @@ export function seedExtensionCache({ bundledDir, cacheHome, repository = DEFAULT
           const tmp = `${target}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
           try {
             copyFileSync(source, tmp);
-            renameSync(tmp, target); // atomic: readers see the old or the new file, never a partial one
+            replaceSharedFile(tmp, target, source); // atomic: readers see the old or the new file, never a partial one
           } finally {
             rmSync(tmp, { force: true });
           }
