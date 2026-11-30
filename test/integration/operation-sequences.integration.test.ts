@@ -91,8 +91,8 @@ describe('Random sequences of operations', () => {
 
   // More seeds to hunt with: FUZZ_SEEDS=7,8,9 npx vitest run …
   const seeds = process.env.FUZZ_SEEDS ? process.env.FUZZ_SEEDS.split(',').map(Number) : [1, 2, 3, 4, 5, 6];
-  for (const seed of seeds) {
-    it(`seed ${seed}: the file, the table and the grid always agree with the model`, async () => {
+  for (const [seed, compactEveryStep] of [...seeds.map(s => [s, false] as const), ...seeds.slice(0, 3).map(s => [s, true] as const)]) {
+    it(`seed ${seed}${compactEveryStep ? ', compacting after every step' : ''}: the file, the table and the grid always agree with the model`, async () => {
       let s = seed * 7919;
       const rand = () => ((s = (s * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
       const pick = <T>(xs: T[]): T => xs[Math.floor(rand() * xs.length)];
@@ -135,8 +135,15 @@ describe('Random sequences of operations', () => {
         const q = (h: string) => `"${h}"`;
         const lit = (v: string) => `'${v.replace(/'/g, "''")}'`;
         const where: string[] = [];
+        // Filter values compare as the column's current type (7 matches 7.0 once the column holds 3.5), text as text
+        const types = new Map((await engine.query(`DESCRIBE "${table}"`)).rows.map(r => [r[0], r[1]]));
         for (const [c, values] of Object.entries(view.filters)) {
-          if (values.length) { where.push(`CAST(${q(HEADER[Number(c)])} AS VARCHAR) IN (${values.map(lit).join(', ')})`); }
+          if (!values.length) { continue; }
+          const col = q(HEADER[Number(c)]);
+          const type = types.get(HEADER[Number(c)]);
+          where.push(type && type !== 'VARCHAR'
+            ? `${col} IN (${values.map(v => `TRY_CAST(${lit(v)} AS ${type})`).join(', ')})`
+            : `CAST(${col} AS VARCHAR) IN (${values.map(lit).join(', ')})`);
         }
         if (view.search) {
           where.push(`(${HEADER.map(h => `contains(lower(CAST(${q(h)} AS VARCHAR)), lower(${lit(view.search)}))`).join(' OR ')})`);
@@ -324,6 +331,10 @@ describe('Random sequences of operations', () => {
           const file = parseCsv(readFileSync(path, 'utf8'));
           expect(canonRows(file), `save: file\n${log.join('\n')}`).toEqual(canonRows([HEADER, ...model.map(x => x.values)]));
           saved = model.map(x => [...x.values]);
+        }
+        if (compactEveryStep) {
+          // As after opening a large file — whenever its rules allow (never with deleted rows)
+          await [...(CsvPreviewPanel as any).panels.values()][0].tableManager.compactMemory(0);
         }
         const rebuilt = label === 'stop' || JSON.stringify(view) !== viewBefore;
         if (label) { await check(`step ${step} (${label})`, viewChanged && rebuilt); }
