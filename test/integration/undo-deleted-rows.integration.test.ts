@@ -108,6 +108,29 @@ describe('Undoing a delete', () => {
     expect(await everything(table)).toEqual(before);
   });
 
+  it('a large selection (blocks and single rows) is deleted by ranges of ids, and comes back', async () => {
+    const path = join(tmp, 'many.csv');
+    writeFileSync(path, 'id,name\n' + Array.from({ length: 200_000 }, (_, i) => `${i},name ${i}`).join('\n') + '\n');
+    const { p, table } = await open(path);
+    await p.send({ type: 'sort', columnIndex: 0, direction: 'desc' }); // a view to keep in step too
+    const before = await everything(table);
+    // ids are the row numbers here (file order): rows 0..149999 and every 1000th after
+    const doomed = [...Array.from({ length: 150_000 }, (_, i) => i), ...Array.from({ length: 50 }, (_, i) => 150_000 + i * 1000)];
+    queries.length = 0;
+    await p.send({ type: 'deleteRows', rowids: doomed });
+    expect(p.last('error')).toBeUndefined();
+    const deletes = queries.filter(q => q.startsWith('DELETE FROM'));
+    expect(deletes.every(q => q.length < 2000)).toBe(true); // ranges, not 150,000 ids
+    expect(deletes.length).toBe(2); // the table, the view
+    expect(deletes.every(q => q.includes('BETWEEN 0 AND 150000'))).toBe(true); // 150000 is also every 1000th
+    const left = await everything(table);
+    expect(left.length).toBe(200_000 - doomed.length);
+    const shown = (await p.fetchPage(0, 3))!.rows.map(r => r[0]);
+    expect(shown).toEqual(['199999', '199998', '199997']);
+    await p.send({ type: 'undo' });
+    expect(await everything(table)).toEqual(before);
+  });
+
   it('redo deletes them again, undo puts them back again', async () => {
     const path = join(tmp, 'a.csv');
     writeFileSync(path, 'id,name\n' + Array.from({ length: 50 }, (_, i) => `${i},n${i}`).join('\n') + '\n');

@@ -107,6 +107,30 @@ export class SqlBuilder {
     return clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
   }
 
+  /**
+   * SQL condition: `column` is one of `ids` (integers). Runs of consecutive
+   * ids — a selection is mostly blocks — are ranges: an IN list of 500,000
+   * ids took seconds for DuckDB to read (deleting a selection took 10 s).
+   */
+  static idsIn(column: string, ids: number[]): string {
+    const sorted = [...new Set(ids.filter(Number.isFinite))].sort((a, b) => a - b);
+    if (sorted.length === 0) { return 'false'; }
+    const ranges: string[] = [];
+    const singles: number[] = [];
+    for (let i = 0; i < sorted.length;) {
+      let j = i;
+      while (j + 1 < sorted.length && sorted[j + 1] === sorted[j] + 1) { j++; }
+      if (j - i >= 2) {
+        ranges.push(`${column} BETWEEN ${sorted[i]} AND ${sorted[j]}`);
+      } else {
+        singles.push(...sorted.slice(i, j + 1));
+      }
+      i = j + 1;
+    }
+    const parts = singles.length > 0 ? [...ranges, `${column} IN (${singles.join(', ')})`] : ranges;
+    return parts.length === 1 ? parts[0] : `(${parts.join(' OR ')})`;
+  }
+
   /** The columns a search for `term` looks in (those whose text can contain it). */
   static searchedColumns(headers: string[], types: (string | undefined)[] | undefined, term: string): string[] {
     return headers.filter((_, i) => SqlBuilder.canContain(types?.[i], term));

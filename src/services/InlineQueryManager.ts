@@ -236,7 +236,8 @@ export class InlineQueryManager {
     const q = SqlBuilder.quote;
     const temp = q(this.inlineTable);
     const rid = `${temp}.${q(ORIG_RID_COLUMN)}`;
-    const ids = rowids.join(', ');
+    const inIds = SqlBuilder.idsIn(rid, rowids);
+    const inRefreshed = SqlBuilder.idsIn('__rid', rowids);
     const stale: string[] = [];
 
     for (let i = 0; i < inlineMeta.headers.length; i++) {
@@ -246,9 +247,9 @@ export class InlineQueryManager {
       let update: string | null = null;
       if (baseIndex !== null && baseIndex !== undefined) {
         update = `UPDATE ${temp} SET ${resultCol} = t.${q(baseMeta.headers[baseIndex])} FROM ${q(this.editBase)} t ` +
-          `WHERE t.${q(baseMeta.rowIdColumn)} = ${rid} AND ${rid} IN (${ids})`;
+          `WHERE t.${q(baseMeta.rowIdColumn)} = ${rid} AND ${inIds}`;
       } else if (refresh.kind === 'computed') {
-        update = `UPDATE ${temp} SET ${resultCol} = r.__v FROM (SELECT * FROM (${refresh.sql}) WHERE __rid IN (${ids})) r ` +
+        update = `UPDATE ${temp} SET ${resultCol} = r.__v FROM (SELECT * FROM (${refresh.sql}) WHERE ${inRefreshed}) r ` +
           `WHERE r.__rid = ${rid}`;
       }
       if (update === null) {

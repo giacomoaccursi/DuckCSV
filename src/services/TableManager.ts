@@ -1402,7 +1402,7 @@ export class TableManager {
     const rid = this.ridExpr(meta);
     const r = await this.engine.query(
       `SELECT ${rid}, ${cols.map(c => `coalesce(CAST(${this.q(headers[c])} AS VARCHAR), '')`).join(', ')} ` +
-      `FROM ${this.q(tableName)} WHERE ${rid} IN (${rowids.join(', ')})`
+      `FROM ${this.q(tableName)} WHERE ${SqlBuilder.idsIn(rid, rowids)}`
     );
     const byId = new Map(r.rows.map(row => [Number(row[0]), row.slice(1)]));
     if (rowids.length === 1 && cols.length === 1) { return byId.get(rowids[0])?.[0] ?? ''; }
@@ -1493,7 +1493,7 @@ export class TableManager {
     const table = uniqueTempName('__stash_');
     await this.engine.query(
       `CREATE TEMP TABLE ${this.q(table)} AS SELECT * FROM ${this.q(tableName)} ` +
-      `WHERE ${this.q(meta.rowIdColumn!)} IN (${rowids.length > 0 ? rowids.join(', ') : 'NULL'})`
+      `WHERE ${SqlBuilder.idsIn(this.q(meta.rowIdColumn!), rowids)}`
     );
     const count = Number((await this.engine.query(`SELECT count(*) FROM ${this.q(table)}`)).rows[0][0]);
     return { table, count };
@@ -1518,16 +1518,23 @@ export class TableManager {
   async deleteRows(tableName: string, rowids: number[]): Promise<void> {
     if (rowids.length === 0) { return; }
     const meta = this.tables.get(tableName);
-    const idList = rowids.join(', ');
+    // DuckDB answers a DELETE with the number of rows deleted
     const deleted = await this.engine.query(
-      `DELETE FROM ${this.q(tableName)} WHERE ${this.idColumn(meta)} IN (${idList}) RETURNING 1`
+      `DELETE FROM ${this.q(tableName)} WHERE ${SqlBuilder.idsIn(this.idColumn(meta), rowids)}`
     );
-    if (meta) { meta.rowCount -= deleted.rows.length; }
+    if (meta) { meta.rowCount -= Number(deleted.rows[0]?.[0] ?? 0); }
 
     if (this.viewTable && this.viewFingerprint) {
-      const fromView = await this.engine.query(
-        `DELETE FROM ${this.q(this.viewTable)} WHERE __rid IN (${idList}) RETURNING __pos`
-      );
+      const view = this.q(this.viewTable);
+      const inView = SqlBuilder.idsIn('__rid', rowids);
+      if (rowids.length + this.viewGaps.length > MAX_VIEW_GAPS) {
+        // Too many gaps to keep: the positions are renumbered anyway, no need to read them
+        const fromView = await this.engine.query(`DELETE FROM ${view} WHERE ${inView}`);
+        this.viewTotalRows -= Number(fromView.rows[0]?.[0] ?? 0);
+        await this.renumberView();
+        return;
+      }
+      const fromView = await this.engine.query(`DELETE FROM ${view} WHERE ${inView} RETURNING __pos`);
       this.viewTotalRows -= fromView.rows.length;
       await this.addViewGaps(fromView.rows.map(r => Number(r[0])));
     }
@@ -1541,6 +1548,12 @@ export class TableManager {
     if (removed.length === 0 || !this.viewTable) { return; }
     this.viewGaps = [...this.viewGaps, ...removed].sort((a, b) => a - b);
     if (this.viewGaps.length <= MAX_VIEW_GAPS) { return; }
+    await this.renumberView();
+  }
+
+  /** Positions 0..n-1 again, in the same order (no gaps left). */
+  private async renumberView(): Promise<void> {
+    if (!this.viewTable) { return; }
     const view = this.q(this.viewTable);
     const compacted = uniqueTempName('__view_');
     await this.engine.query(
