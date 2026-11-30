@@ -3,9 +3,11 @@
  * checked against a model of what the file should contain.
  *
  * Operations: edit (awkward values, text into numbers), append, insert
- * above/below, delete one or several rows, undo, redo, sort, filter, search,
- * clearing them, Save, Stop (the engine restarts: the file is reloaded as
- * last saved, unsaved edits are lost). After every step:
+ * above/below, delete one or several rows or a block of them, undo, redo,
+ * sort, filter, search — also typed one letter at a time and shortened with
+ * Backspace (a longer term searches the previous result, a shorter one takes
+ * the view kept for it) —, clearing them, Save, Stop (the engine restarts: the
+ * file is reloaded as last saved, unsaved edits are lost). After every step:
  *  1. the table, in file order, equals the model;
  *  2. every row the grid shows is a live row, once, with its current values;
  *  3. right after the sort / filter / search changed, the grid is exactly
@@ -87,7 +89,9 @@ describe('Random sequences of operations', () => {
     rmSync(tmp, { recursive: true, force: true });
   });
 
-  for (const seed of [1, 2, 3]) {
+  // More seeds to hunt with: FUZZ_SEEDS=7,8,9 npx vitest run …
+  const seeds = process.env.FUZZ_SEEDS ? process.env.FUZZ_SEEDS.split(',').map(Number) : [1, 2, 3, 4, 5, 6];
+  for (const seed of seeds) {
     it(`seed ${seed}: the file, the table and the grid always agree with the model`, async () => {
       let s = seed * 7919;
       const rand = () => ((s = (s * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
@@ -191,7 +195,34 @@ describe('Random sequences of operations', () => {
         let label = '';
         const g = await displayed();
 
-        if (r < 0.30 && g.rowids.length > 0) {
+        const extra = rand();
+        if (extra < 0.10 && model.length > 0) {
+          // Typing one more letter: taken from a value containing the term, so it often still matches
+          const containing = model.flatMap(x => x.values).filter(v => v.toLowerCase().includes(view.search.toLowerCase()) && v.length > 0);
+          const source = containing.length > 0 ? pick(containing) : pick(pick(model).values);
+          const at = source.toLowerCase().indexOf(view.search.toLowerCase());
+          const next = at >= 0 && at + view.search.length < source.length ? source[at + view.search.length] : pick(['a', 'e', '1', ' ']);
+          const term = view.search + next;
+          label = `type ${JSON.stringify(term)}`;
+          log.push(label);
+          view.search = term;
+          await p.send({ type: 'search', term });
+          viewChanged = true;
+        } else if (extra < 0.15 && view.search.length > 0) {
+          const term = view.search.slice(0, -1);
+          label = `backspace ${JSON.stringify(term)}`;
+          log.push(label);
+          view.search = term;
+          await p.send({ type: 'search', term });
+          viewChanged = true;
+        } else if (extra < 0.20 && g.rowids.length > 2) {
+          // A block of rows as shown (shift-click): consecutive in the grid
+          const from = Math.floor(rand() * g.rowids.length);
+          const ids = g.rowids.slice(from, from + 2 + Math.floor(rand() * 6));
+          label = `delete block ${ids.join(',')}`;
+          log.push(label);
+          await mutate(label, { type: 'deleteRows', rowids: ids }, () => { model = model.filter(x => !ids.includes(x.id)); });
+        } else if (r < 0.30 && g.rowids.length > 0) {
           const i = Math.floor(rand() * g.rowids.length);
           const col = Math.floor(rand() * HEADER.length);
           const value = pick(VALUES);
