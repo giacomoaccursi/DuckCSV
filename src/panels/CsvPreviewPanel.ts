@@ -202,6 +202,8 @@ export class CsvPreviewPanel extends BasePanel {
   }
 
   protected onDispose(): void {
+    // Rows kept for undoing deletes go with the history
+    this.commandHistory.clear();
     // Only our own entry: after Save As another preview may own this key
     if (CsvPreviewPanel.panels.get(this.currentUri.toString()) === this) {
       CsvPreviewPanel.panels.delete(this.currentUri.toString());

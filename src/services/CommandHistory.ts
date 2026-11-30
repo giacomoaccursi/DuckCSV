@@ -9,7 +9,7 @@
  * same id and position, so every other command in the history stays valid.
  */
 
-import { RowSnapshot, TableManager } from './TableManager';
+import { RowSnapshot, RowStash, TableManager } from './TableManager';
 
 export interface Command {
   execute(): Promise<void>;
@@ -17,6 +17,8 @@ export interface Command {
   readonly description: string;
   /** Ids of the rows this command changes (to refresh what is displayed). */
   readonly rowids: number[];
+  /** It left the history (it can't be undone or redone any more): free what it keeps. */
+  dispose?(): Promise<void>;
 }
 
 export class EditCellCommand implements Command {
@@ -82,7 +84,8 @@ export class InsertRowCommand implements Command {
 /** Delete one or more rows; undo restores them with their id, position and values. */
 export class DeleteRowsCommand implements Command {
   readonly description: string;
-  private deleted: RowSnapshot[] = [];
+  /** The rows deleted, kept with their types (see TableManager.stashRows) */
+  private stash: RowStash | null = null;
 
   constructor(
     private readonly tableManager: TableManager,
@@ -93,12 +96,20 @@ export class DeleteRowsCommand implements Command {
   }
 
   async execute(): Promise<void> {
-    this.deleted = await this.tableManager.snapshotRows(this.tableName, this.rowids);
+    // A redo keeps the rows as they are now
+    await this.dispose();
+    this.stash = await this.tableManager.stashRows(this.tableName, this.rowids);
     await this.tableManager.deleteRows(this.tableName, this.rowids);
   }
 
   async undo(): Promise<void> {
-    await this.tableManager.restoreRows(this.tableName, this.deleted);
+    if (this.stash) { await this.tableManager.restoreStash(this.tableName, this.stash); }
+  }
+
+  async dispose(): Promise<void> {
+    const stash = this.stash;
+    this.stash = null;
+    if (stash) { await this.tableManager.dropStash(stash); }
   }
 }
 
@@ -117,9 +128,11 @@ export class CommandHistory {
   async execute(command: Command): Promise<void> {
     await command.execute();
     this.undoStack.push(command);
-    this.redoStack = []; // Clear redo on new action
+    // A new action: what was undone can't be redone any more
+    this.discard(this.redoStack);
+    this.redoStack = [];
     if (this.undoStack.length > this.maxSize) {
-      this.undoStack.shift();
+      this.discard([this.undoStack.shift()!]);
     }
   }
 
@@ -141,5 +154,16 @@ export class CommandHistory {
 
   canUndo(): boolean { return this.undoStack.length > 0; }
   canRedo(): boolean { return this.redoStack.length > 0; }
-  clear(): void { this.undoStack = []; this.redoStack = []; }
+  clear(): void {
+    this.discard([...this.undoStack, ...this.redoStack]);
+    this.undoStack = [];
+    this.redoStack = [];
+  }
+
+  /** Commands that left the history free what they keep (best effort: e.g. after an engine restart nothing is left) */
+  private discard(commands: Command[]): void {
+    for (const command of commands) {
+      command.dispose?.().catch(() => { /* best effort */ });
+    }
+  }
 }

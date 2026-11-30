@@ -17,7 +17,8 @@
  * - addRow (append): INSERT at the last position + append to the view
  * - addRowAt (positional): INSERT at the midpoint position + view rebuilt on next read
  * - deleteRows: DELETE from the table and the view (the view keeps a gap, see viewGaps)
- * - restoreRows (undo of delete / redo of insert): INSERT with the same id and position
+ * - restoreRows (redo of insert): INSERT with the same id and position
+ * - stashRows / restoreStash (delete and its undo): the rows kept in a temporary table, put back as they were
  */
 
 import { IQueryEngine } from './IQueryEngine';
@@ -105,6 +106,13 @@ export interface RowSnapshot {
   id: number;
   pos: number;
   values: (string | null)[];
+}
+
+/** Deleted rows kept with their types, to undo their delete (see TableManager.stashRows). */
+export interface RowStash {
+  /** The temporary table holding them */
+  table: string;
+  count: number;
 }
 
 /**
@@ -1474,20 +1482,37 @@ export class TableManager {
     this.invalidateView();
   }
 
-  /** Capture rows (values + id + position) before deleting them, for undo. */
-  async snapshotRows(tableName: string, rowids: number[]): Promise<RowSnapshot[]> {
-    if (rowids.length === 0) { return []; }
+  /**
+   * Keep rows (every column, with its type: id and position included) in a
+   * temporary table, to put them back if their delete is undone. Kept as
+   * text before: 1 s to put back 40 rows of the user's Parquet file (text →
+   * nested values), and the whole text of every deleted row in memory.
+   */
+  async stashRows(tableName: string, rowids: number[]): Promise<RowStash> {
     const meta = this.requireEditable(tableName);
-    const cols = meta.headers.map(h => `CAST(${this.q(h)} AS VARCHAR), ${this.q(h)} IS NULL`).join(', ');
-    const result = await this.engine.query(
-      `SELECT ${this.q(meta.rowIdColumn!)}, ${this.q(meta.rowPosColumn!)}, ${cols} FROM ${this.q(tableName)} ` +
-      `WHERE ${this.q(meta.rowIdColumn!)} IN (${rowids.join(', ')}) ORDER BY ${this.q(meta.rowPosColumn!)}`
+    const table = uniqueTempName('__stash_');
+    await this.engine.query(
+      `CREATE TEMP TABLE ${this.q(table)} AS SELECT * FROM ${this.q(tableName)} ` +
+      `WHERE ${this.q(meta.rowIdColumn!)} IN (${rowids.length > 0 ? rowids.join(', ') : 'NULL'})`
     );
-    return result.rows.map(r => ({
-      id: Number(r[0]),
-      pos: Number(r[1]),
-      values: meta.headers.map((_, i) => (r[3 + i * 2] === 'true' ? null : r[2 + i * 2])),
-    }));
+    const count = Number((await this.engine.query(`SELECT count(*) FROM ${this.q(table)}`)).rows[0][0]);
+    return { table, count };
+  }
+
+  /** Put back rows kept by stashRows, with their id, position and values (undo of a delete). */
+  async restoreStash(tableName: string, stash: RowStash): Promise<void> {
+    const meta = this.requireEditable(tableName);
+    // By name: a column whose type changed since takes the values as they convert
+    const cols = [...meta.headers, meta.rowIdColumn!, meta.rowPosColumn!].map(h => this.q(h)).join(', ');
+    await this.engine.query(`INSERT INTO ${this.q(tableName)} (${cols}) SELECT ${cols} FROM ${this.q(stash.table)}`);
+    meta.rowCount += stash.count;
+    meta.inOrder = false;
+    this.invalidateView();
+  }
+
+  /** The rows kept by stashRows are no longer needed. */
+  async dropStash(stash: RowStash): Promise<void> {
+    await this.engine.query(`DROP TABLE IF EXISTS ${this.q(stash.table)}`);
   }
 
   async deleteRows(tableName: string, rowids: number[]): Promise<void> {
