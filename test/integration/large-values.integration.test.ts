@@ -212,6 +212,14 @@ describe('Cells with very large values', () => {
     expect(clipboard.at(-1)).toBe(`id,name,note\n0,name 0,${'n'.repeat(BIG)}0\n1,name 1,${'n'.repeat(BIG)}1`);
   }, 60_000);
 
+  it('copied whole, a value with a line break of any kind (\\r alone too) is quoted like a CSV field', async () => {
+    const p = await open();
+    const page = (await p.fetchPage(0, 10))!;
+    await p.send({ type: 'editCell', rowid: page.rowids[0], columnIndex: 1, value: 'a\rb' });
+    await p.send({ type: 'copyCells', rowids: page.rowids.slice(0, 2), columns: [0, 1], header: false, delimiter: '\t' });
+    expect(clipboard.at(-1)).toBe('0\t"a\rb"\n1\tname 1');
+  }, 60_000);
+
   it('an edit of a long cell keeps the whole new value, and Save writes it', async () => {
     const p = await open();
     const page = (await p.fetchPage(0, 10))!;

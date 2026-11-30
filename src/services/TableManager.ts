@@ -31,6 +31,7 @@ import { needsSafeAlias, withSafeSourcePath } from '../shared/safeSourcePath';
 import { BLOCK_SIZE, CELL_TEXT_LIMIT, NESTED_JSON_LIMIT } from '../shared/constants';
 import { isInternalColumn, INTERNAL_PREFIX, ROW_ID_COLUMN, ROW_POS_COLUMN } from '../shared/internalColumns';
 import { log } from '../shared/log';
+import { quoteCsvField } from '../shared/csvUtils';
 
 export interface TableMeta {
   name: string;
@@ -1442,7 +1443,8 @@ export class TableManager {
     );
     const byId = new Map(r.rows.map(row => [Number(row[0]), row.slice(1)]));
     if (rowids.length === 1 && cols.length === 1) { return byId.get(rowids[0])?.[0] ?? ''; }
-    const quote = (v: string) => (v.includes(delimiter) || v.includes('"') || v.includes('\n') ? `"${v.replace(/"/g, '""')}"` : v);
+    // Quoted like a CSV field (a line break alone, \r, too: pasted, it split the row)
+    const quote = (v: string) => quoteCsvField(v, delimiter);
     const lines = header ? [cols.map(c => quote(headers[c])).join(delimiter)] : [];
     for (const id of rowids) {
       const row = byId.get(id);

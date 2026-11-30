@@ -375,7 +375,8 @@ function getSelectionText() {
 }
 
 function quoteIfNeeded(val, delimiter) {
-  if (val.includes(delimiter) || val.includes('"') || val.includes('\n')) {
+  // As a CSV field is quoted (src/shared/csvUtils.ts): a line break alone (\r) too
+  if (val.includes(delimiter) || val.includes('"') || val.includes('\n') || val.includes('\r')) {
     return '"' + val.replace(/"/g, '""') + '"';
   }
   return val;

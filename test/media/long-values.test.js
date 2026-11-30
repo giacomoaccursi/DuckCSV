@@ -165,6 +165,13 @@ describe('Long values in the grid', () => {
     expect(copy(0, 0, 1, 2)).toEqual({ type: 'copyCells', rowids: [10, 11], columns: [0, 1, 2], header: true, delimiter: ';' });
   });
 
+  it('a value with a line break of any kind is quoted when copied (pasted, it would split the row)', () => {
+    show({ rows: [['1', 'a\rb', ''], ['2', 'c\r\nd', ''], ['3', 'plain', '']], rowids: [10, 11, 12], nested: { 2: ['', '', ''] }, totalRows: 3, filteredRows: 3 });
+    const m = copy(0, 1, 2, 1);
+    expect(m.type).toBe('copyToClipboard');
+    expect(m.text).toBe('note\n"a\rb"\n"c\r\nd"\nplain');
+  });
+
   it('copying short cells is done here, as before', () => {
     show();
     const m = copy(1, 1, 1, 1);
