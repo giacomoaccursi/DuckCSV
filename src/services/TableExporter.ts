@@ -19,8 +19,10 @@ const JS_WRITER_BATCH_SIZE = 50_000;
 
 /** Tables taking this much (loaded, uncompressed) are sorted in pieces to save them (see inPositionOrder). */
 export const SORT_IN_PIECES_FROM_BYTES = 256 * 1024 * 1024;
-/** About how much of a table each piece sorts. */
+/** About how much of a table each piece sorts (or writes, see CSV_IN_PIECES_FROM_BYTES). */
 const SORT_PIECE_BYTES = 64 * 1024 * 1024;
+/** Tables taking this much are written to CSV in pieces even when in order (see inPositionOrder). */
+export const CSV_IN_PIECES_FROM_BYTES = 256 * 1024 * 1024;
 
 /** Files not loaded from a CSV (query results, Parquet) are written the usual way. */
 const DEFAULT_LAYOUT: CsvLayout = { newline: '\n', bom: false, header: true };
@@ -88,7 +90,7 @@ export class TableExporter {
     const prefix = (layout.bom ? BOM : '') + headerLine;
     const copyHeader = layout.header && !headerLine;
     const newline = { '\n': '\\n', '\r\n': '\\r\\n', '\r': '\\r' }[layout.newline];
-    const pieces = await this.inPositionOrder(meta, columns);
+    const pieces = await this.inPositionOrder(meta, columns, CSV_IN_PIECES_FROM_BYTES);
     const copyTo = async (query: string, path: string, header: boolean) => this.engine.query(
       `COPY (${query}) TO ${literal(path.replace(/\\/g, '/'))} ` +
       `(FORMAT CSV, HEADER ${header}, DELIMITER ${literal(delimiter)}, QUOTE '"', ESCAPE '"', NEW_LINE ${literal(newline)})`
@@ -149,19 +151,32 @@ export class TableExporter {
    * Queries whose rows, one after the other, are the table's rows in their
    * displayed order (`columns` of each):
    *  - rows still in order (nothing inserted or moved since loading, the
-   *    usual case): the table as stored — one query, no sort;
+   *    usual case): the table as stored — one query, no sort. With
+   *    `splitFromBytes` (CSV), a table that large is written in ranges of
+   *    rowids (the stored order): DuckDB-WASM holds a whole CSV file in
+   *    memory while writing it, and the user's 1 GB Parquet file could not
+   *    be saved as CSV ("failed to re-allocate block of 1073741824 bytes");
    *  - otherwise one sort by position, except for a very large table: there
    *    sorting copied every column (with the user's 1 GB Parquet file it ran
    *    out of memory), so each query sorts one range of positions of about
    *    SORT_PIECE_BYTES. Consecutive ranges, each sorted: in order.
    */
-  private async inPositionOrder(meta: TableMeta, columns: string): Promise<string[]> {
+  private async inPositionOrder(meta: TableMeta, columns: string, splitFromBytes?: number): Promise<string[]> {
     const q = SqlBuilder.quote;
     const table = q(meta.name);
-    if (!meta.rowPosColumn || meta.inOrder !== false) { return [`SELECT ${columns} FROM ${table}`]; }
-    const pos = q(meta.rowPosColumn);
     const bytes = this.tableManager.loadedBytes(meta.name);
     const rows = Math.max(1, meta.rowCount);
+    if (!meta.rowPosColumn || meta.inOrder !== false) {
+      if (splitFromBytes === undefined || bytes < splitFromBytes) { return [`SELECT ${columns} FROM ${table}`]; }
+      const end = Number((await this.engine.query(`SELECT coalesce(max(rowid), -1) + 1 FROM ${table}`)).rows[0][0]);
+      const perPiece = Math.max(1, Math.floor((end * SORT_PIECE_BYTES) / bytes));
+      const pieces: string[] = [];
+      for (let from = 0; from < end; from += perPiece) {
+        pieces.push(`SELECT ${columns} FROM ${table} WHERE rowid >= ${from} AND rowid < ${from + perPiece}`);
+      }
+      return pieces.length > 0 ? pieces : [`SELECT ${columns} FROM ${table}`];
+    }
+    const pos = q(meta.rowPosColumn);
     const perPiece = Math.max(1, Math.floor((rows * SORT_PIECE_BYTES) / Math.max(1, bytes)));
     if (bytes < SORT_IN_PIECES_FROM_BYTES || perPiece >= rows) { return [`SELECT ${columns} FROM ${table} ORDER BY ${pos}`]; }
     const bounds = (await this.engine.query(

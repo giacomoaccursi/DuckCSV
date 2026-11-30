@@ -26,7 +26,7 @@ import { FakeWebviewPanel, fakeMemento, installFakePanels } from '../helpers/fak
 import { DuckDbEngine } from '../../src/services/DuckDbEngine';
 import { QueryHistoryService } from '../../src/services/QueryHistoryService';
 import { TableManager } from '../../src/services/TableManager';
-import { SORT_IN_PIECES_FROM_BYTES } from '../../src/services/TableExporter';
+import { CSV_IN_PIECES_FROM_BYTES, SORT_IN_PIECES_FROM_BYTES } from '../../src/services/TableExporter';
 import { CsvPreviewPanel } from '../../src/panels/CsvPreviewPanel';
 
 const extUri = vscode.Uri.file('/fake-extension');
@@ -129,6 +129,28 @@ describe('Saving rows in their displayed order', () => {
     expect(exports).toHaveLength(1);
     expect(exports[0].query).not.toMatch(/ORDER BY/);
     expect(exports[0].pieces).toBeUndefined();
+  });
+
+  it('a very large table in order is written to CSV in pieces of rows, as stored (no sort)', async () => {
+    // DuckDB-WASM holds a whole CSV file in memory while writing it: the user's
+    // 1 GB Parquet file could not be saved as CSV ("failed to re-allocate block of 1073741824 bytes")
+    const path = csvFile(true);
+    const p = await open(path);
+    const all = (await p.fetchPage(0, ROWS))!;
+    await p.send({ type: 'deleteRows', rowids: all.rowids.filter((_, i) => i % 3 === 2) });
+    await p.send({ type: 'editCell', rowid: all.rowids[0], columnIndex: 1, value: 'edited' });
+    vi.spyOn(TableManager.prototype, 'loadedBytes').mockReturnValue(20 * CSV_IN_PIECES_FROM_BYTES);
+    watch();
+    await p.send({ type: 'save' });
+    expect(p.last('error')).toBeUndefined();
+    const copies = queries.filter(q => q.startsWith('COPY'));
+    expect(copies.length).toBeGreaterThan(3);
+    expect(copies.every(q => /WHERE rowid >= \d+ AND rowid < \d+\)/.test(q) && !/ORDER BY/.test(q))).toBe(true);
+    const text = readFileSync(path, 'utf8');
+    expect(text.startsWith('﻿id,name\n0,edited\n')).toBe(true);
+    expect(text.match(/id,name/g)).toHaveLength(1);
+    expect(csvIds(path)).toEqual(expectedIds().filter(id => id !== ''));
+    expect(readdirSync(tmp).filter(f => f.includes('.part'))).toEqual([]);
   });
 
   it('rows inserted in the middle of a table of ordinary size: one sort', async () => {
