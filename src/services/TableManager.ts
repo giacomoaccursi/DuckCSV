@@ -153,6 +153,19 @@ function isAccessError(err: unknown): boolean {
 /** Beyond this many rows deleted from a view, its positions are rebuilt. */
 const MAX_VIEW_GAPS = 10_000;
 
+/** A search a view was built for (see TableManager.canNarrow). */
+interface ViewSearch {
+  table: string;
+  term: string;
+  /** The filters' WHERE clause (no search) */
+  filters: string;
+  order: string;
+  /** The columns searched */
+  columns: string[];
+  /** Filters and search as a condition on the table aliased `t` */
+  condition: string;
+}
+
 export class TableManager {
   private tables = new Map<string, TableMeta>();
 
@@ -168,6 +181,12 @@ export class TableManager {
    */
   private viewGaps: number[] = [];
   private viewBuildPromise: Promise<{ viewName: string; totalRows: number }> | null = null;
+  /**
+   * The search the current view holds the result of, while its rows are
+   * still exactly that result (no edit since): a longer term then only
+   * searches these rows (see narrowView).
+   */
+  private viewSearch: ViewSearch | null = null;
 
   /**
    * Table names in use on each engine, across every TableManager (i.e. every
@@ -657,6 +676,7 @@ export class TableManager {
   resetViewState(): void {
     this.viewTable = null;
     this.viewFingerprint = '';
+    this.viewSearch = null;
     this.viewTotalRows = 0;
     this.viewGaps = [];
     this.viewBuildPromise = null;
@@ -779,8 +799,18 @@ export class TableManager {
   ): Promise<DataPage> {
     const meta = this.tables.get(tableName);
     const headers = meta ? meta.headers : await this.getHeaders(tableName);
-    const whereStr = SqlBuilder.buildWhere(params.filters, params.searchTerm, headers, await this.whereTypes(tableName, params.filters, params.searchTerm, headers));
+    const whereTypes = await this.whereTypes(tableName, params.filters, params.searchTerm, headers);
+    const whereStr = SqlBuilder.buildWhere(params.filters, params.searchTerm, headers, whereTypes);
     const orderClause = SqlBuilder.buildOrderBy(params.sort, headers);
+    // What the view is a search for: a longer term can then search the previous result only
+    const search: ViewSearch | undefined = params.searchTerm ? {
+      table: tableName,
+      term: params.searchTerm,
+      filters: SqlBuilder.buildWhere(params.filters, '', headers, whereTypes),
+      order: orderClause,
+      columns: SqlBuilder.searchedColumns(headers, whereTypes, params.searchTerm),
+      condition: SqlBuilder.buildWhere(params.filters, params.searchTerm, headers, whereTypes, 't').replace(/^WHERE /, ''),
+    } : undefined;
     const types = meta ? meta.columnTypes : await this.getColumnTypes(tableName);
     const nested = headers.map((_, i) => i).filter(i => isNestedType(types[i]));
     const nestedColumns = nested.length > 0 && await this.jsonUsable() ? nested : [];
@@ -800,10 +830,10 @@ export class TableManager {
       return { ...this.splitPage(result.rows, headers.length, result.nestedColumns), filteredCount: totalRows };
     }
 
-    let view = await this.ensureView(tableName, whereStr, orderClause, stillWanted);
+    let view = await this.ensureView(tableName, whereStr, orderClause, stillWanted, search);
     // Guard: if the view was replaced by a concurrent buildView, retry once
     if (view && this.viewTable !== view.viewName) {
-      view = await this.ensureView(tableName, whereStr, orderClause, stillWanted);
+      view = await this.ensureView(tableName, whereStr, orderClause, stillWanted, search);
     }
     if (!view) { return { rows: [], rowids: [], filteredCount: 0 }; } // superseded
 
@@ -1221,6 +1251,8 @@ export class TableManager {
   // ─── Mutations ───────────────────────────────────────────────────────────
 
   async updateCell(tableName: string, rowid: number, columnIndex: number, value: string): Promise<void> {
+    // A row edited may now match a search it didn't: the next one searches the whole table
+    this.viewSearch = null;
     const meta = this.tables.get(tableName);
     const headers = meta ? meta.headers : await this.getHeaders(tableName);
     if (columnIndex < 0 || columnIndex >= headers.length) { return; }
@@ -1548,11 +1580,12 @@ export class TableManager {
 
   invalidateView(): void {
     this.viewFingerprint = '';
+    this.viewSearch = null;
   }
 
   /** The view for this state, built if needed; null if no longer wanted when a build is needed. */
   private async ensureView(
-    tableName: string, whereStr: string, orderClause: string, stillWanted?: StillWanted
+    tableName: string, whereStr: string, orderClause: string, stillWanted?: StillWanted, search?: ViewSearch
   ): Promise<{ viewName: string; totalRows: number } | null> {
     const fingerprint = `${tableName}|${whereStr}|${orderClause}`;
 
@@ -1570,7 +1603,9 @@ export class TableManager {
 
     // Checked right before building (no await in between)
     if (stillWanted && !stillWanted()) { return null; }
-    this.viewBuildPromise = this.buildView(tableName, whereStr, orderClause, fingerprint);
+    this.viewBuildPromise = this.canNarrow(search)
+      ? this.narrowView(tableName, search!, fingerprint)
+      : this.buildView(tableName, whereStr, orderClause, fingerprint, search);
     try {
       return await this.viewBuildPromise;
     } finally {
@@ -1578,8 +1613,49 @@ export class TableManager {
     }
   }
 
+  /**
+   * Whether `search` can look in the current view's rows only: they are the
+   * result of a search for part of its term, with the same filters and sort,
+   * and nothing was edited since. Every row containing the longer term
+   * contains the shorter one (lower() works letter by letter), in columns
+   * the shorter one searched too. Typing a word made each step search the
+   * whole table again (400 ms on 1M rows); the previous result is usually
+   * far smaller.
+   */
+  private canNarrow(search?: ViewSearch): boolean {
+    const previous = this.viewSearch;
+    return !!search && !!previous && !!this.viewTable && this.viewFingerprint !== '' &&
+      previous.table === search.table && previous.order === search.order && previous.filters === search.filters &&
+      previous.term !== '' && search.term !== previous.term && search.term.includes(previous.term) &&
+      search.columns.every(c => previous.columns.includes(c));
+  }
+
+  /** The view for a longer search term, from the current view's rows (see canNarrow). */
+  private async narrowView(
+    tableName: string, search: ViewSearch, fingerprint: string
+  ): Promise<{ viewName: string; totalRows: number }> {
+    const previous = this.q(this.viewTable!);
+    const viewName = uniqueTempName('__view_');
+    // The condition must be evaluated on the joined rows only: referring to
+    // the view keeps DuckDB from evaluating it on the whole table first
+    await this.engine.query(
+      `CREATE TEMP TABLE ${this.q(viewName)} AS ` +
+      `SELECT (ROW_NUMBER() OVER (ORDER BY v.__pos) - 1) AS __pos, v.__rid, v.__key ` +
+      `FROM ${previous} v JOIN ${this.q(tableName)} t ON t.rowid = v.__key ` +
+      `WHERE CASE WHEN v.__pos IS NOT NULL THEN (${search.condition}) ELSE false END`
+    );
+    await this.engine.query(`DROP TABLE IF EXISTS ${previous}`);
+    this.viewTable = viewName;
+    this.viewFingerprint = fingerprint;
+    this.viewGaps = [];
+    this.viewSearch = search;
+    const countResult = await this.engine.query(`SELECT COUNT(*) FROM ${this.q(viewName)}`);
+    this.viewTotalRows = Number(countResult.rows[0][0]);
+    return { viewName, totalRows: this.viewTotalRows };
+  }
+
   private async buildView(
-    tableName: string, whereStr: string, orderClause: string, fingerprint: string
+    tableName: string, whereStr: string, orderClause: string, fingerprint: string, search?: ViewSearch
   ): Promise<{ viewName: string; totalRows: number }> {
     if (this.viewTable) {
       await this.engine.query(`DROP TABLE IF EXISTS ${this.q(this.viewTable)}`);
@@ -1589,6 +1665,7 @@ export class TableManager {
     this.viewTable = viewName;
     this.viewFingerprint = fingerprint;
     this.viewGaps = [];
+    this.viewSearch = search ?? null;
 
     const meta = this.tables.get(tableName);
 
@@ -1729,6 +1806,7 @@ export class TableManager {
     const view = this.viewTable;
     this.viewTable = null;
     this.viewFingerprint = '';
+    this.viewSearch = null;
     this.viewTotalRows = 0;
     this.viewGaps = [];
     this.engine.query(`DROP TABLE IF EXISTS ${this.q(view)}`).catch(() => { /* best effort */ });

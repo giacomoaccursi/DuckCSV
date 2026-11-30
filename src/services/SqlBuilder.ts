@@ -75,15 +75,18 @@ export class SqlBuilder {
    * the columns' current types (needed whenever there is a filter or a
    * search): filter values are converted to them, and the search skips
    * columns that can't contain the term (converting every value to text is
-   * most of the search's cost).
+   * most of the search's cost). `qualifier`: the table's alias in the query.
    */
-  static buildWhere(filters: ColumnFilters, searchTerm: string, headers: string[], types?: (string | undefined)[]): string {
+  static buildWhere(
+    filters: ColumnFilters, searchTerm: string, headers: string[], types?: (string | undefined)[], qualifier?: string
+  ): string {
     const clauses: string[] = [];
+    const column = (h: string) => `${qualifier ? `${qualifier}.` : ''}${SqlBuilder.quote(h)}`;
 
     for (const [colIdx, values] of Object.entries(filters)) {
       if (values.length === 0) { continue; }
       const index = parseInt(colIdx, 10);
-      const colName = SqlBuilder.quote(headers[index]);
+      const colName = column(headers[index]);
       const type = types?.[index];
       const literals = values.map(v => `'${v.replace(/'/g, "''")}'`);
       // Values are the text shown (getUniqueValues). A value that no longer
@@ -96,13 +99,17 @@ export class SqlBuilder {
     }
 
     if (searchTerm) {
-      const searchClauses = headers
-        .filter((_, i) => SqlBuilder.canContain(types?.[i], searchTerm))
-        .map(h => SqlBuilder.containsText(SqlBuilder.quote(h), searchTerm));
+      const searchClauses = SqlBuilder.searchedColumns(headers, types, searchTerm)
+        .map(h => SqlBuilder.containsText(column(h), searchTerm));
       clauses.push(searchClauses.length > 0 ? `(${searchClauses.join(' OR ')})` : 'false');
     }
 
     return clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+  }
+
+  /** The columns a search for `term` looks in (those whose text can contain it). */
+  static searchedColumns(headers: string[], types: (string | undefined)[] | undefined, term: string): string[] {
+    return headers.filter((_, i) => SqlBuilder.canContain(types?.[i], term));
   }
 
   /** Build an ORDER BY clause from sort state. */
