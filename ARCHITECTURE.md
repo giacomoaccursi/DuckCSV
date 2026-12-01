@@ -2,7 +2,7 @@
 
 ## Panoramica
 
-DuckCSV è un'estensione VS Code che trasforma file CSV/TSV in tabelle interattive con DuckDB WASM come motore SQL. L'architettura è divisa in due mondi: il **backend TypeScript** (extension host + worker thread) e il **frontend JavaScript** (webview vanilla JS con virtual scrolling).
+DuckCSV è un'estensione VS Code che trasforma file CSV/TSV/Parquet in tabelle interattive con DuckDB come motore SQL: DuckDB nativo in un processo figlio dove la VSIX della piattaforma ha la libreria, DuckDB WASM in un worker thread altrove (o con `duckcsv.engine: wasm`). L'architettura è divisa in due mondi: il **backend TypeScript** (extension host + processo/worker DuckDB) e il **frontend JavaScript** (webview vanilla JS con virtual scrolling).
 
 ---
 
@@ -16,9 +16,10 @@ DuckCSV è un'estensione VS Code che trasforma file CSV/TSV in tabelle interatti
 | `panels/BasePanel.ts` | 297 | Classe astratta: routing messaggi, handler comuni (sort/search/filter/query/export/clipboard) |
 | `panels/CsvPreviewPanel.ts` | 294 | Viewer singolo file: editing, save/saveAs, dirty tracking |
 | `panels/CsvWorkspacePanel.ts` | 228 | Multi-tabella: add/remove/switch tabelle, JOIN |
+| `workers/duckdb-native.ts` | — | Processo figlio: DuckDB nativo (@duckdb/node-api), stesso protocollo del worker |
 | `workers/duckdb-worker.ts` | 199 | Worker thread: DuckDB WASM, esecuzione query, export Parquet |
 | `panels/QueryResultPanel.ts` | 178 | Side panel per risultati SQL |
-| `services/DuckDbEngine.ts` | 171 | Proxy al worker: lifecycle, message passing, cancellazione |
+| `services/DuckDbEngine.ts` | 171 | Proxy al processo nativo o al worker WASM ('auto': nativo, WASM se non parte): lifecycle, message passing, cancellazione |
 | `services/CommandHistory.ts` | 149 | Pattern Command per undo/redo (non ancora integrato) |
 | `services/InlineQueryManager.ts` | 112 | Lifecycle query inline: temp table con __orig_rid |
 | `panels/htmlBuilder.ts` | 116 | Generatore HTML shell con CSP |
@@ -81,7 +82,7 @@ BasePanel (abstract)
 └── ViewState (creato internamente)
 
 TableManager → IQueryEngine (interfaccia)
-DuckDbEngine implements IQueryEngine → Worker thread
+DuckDbEngine implements IQueryEngine → processo DuckDB nativo | worker thread DuckDB WASM
 ```
 
 ---
@@ -89,13 +90,13 @@ DuckDbEngine implements IQueryEngine → Worker thread
 ## Punti di Forza
 
 1. **Separazione backend/frontend pulita** — comunicazione solo via postMessage tipizzato
-2. **Worker thread** — l'extension host non si blocca mai, cancellazione via terminate+respawn
+2. **Processo / worker thread separato** — l'extension host non si blocca mai (un crash nativo non lo tocca), cancellazione via stop+respawn
 3. **View materializzata con fingerprint** — paginazione istantanea, rebuild solo quando necessario
 4. **Virtual scrolling + DataWindow** — gestisce milioni di righe con ~60 DOM nodes
 5. **BasePanel abstract** — elimina duplicazione tra 3 tipi di panel
 6. **IQueryEngine interface** — TableManager testabile con mock
 7. **SqlBuilder estratto** — logica SQL isolata e riusabile
-8. **Export Parquet nativo** — COPY TO nel VFS + copyFileToBuffer, zero dipendenze esterne
+8. **Export Parquet nativo** — COPY TO direttamente sul file temporaneo (nativo) o via buffer (WASM), poi rename atomico
 
 ---
 
@@ -147,7 +148,7 @@ Questi moduli sono infrastruttura pronta per l'integrazione futura, ma attualmen
 | File TypeScript | 28 |
 | File JavaScript (frontend) | 25 |
 | Test | 159 (11 file) |
-| Dipendenze runtime | 1 (@duckdb/duckdb-wasm) |
+| Dipendenze runtime | 2 (@duckdb/node-api, @duckdb/duckdb-wasm) |
 | Bundle extension (dev) | ~5 MB (dominato da DuckDB WASM) |
 | Bundle webview (preview) | 79 KB |
 | Bundle webview (workspace) | 72 KB |

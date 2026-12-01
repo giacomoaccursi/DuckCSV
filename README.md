@@ -85,7 +85,15 @@ shown above the query bar.
 ## Requirements
 
 - VS Code 1.106.0+
-- No external tools needed — DuckDB WASM is bundled
+- No external tools needed — DuckDB is bundled: native DuckDB on Windows, macOS
+  and Linux (x64 and arm64), DuckDB-WASM on other platforms
+
+## Settings
+
+- `duckcsv.engine` — `auto` (default): native DuckDB, which uses every core but
+  one, has no memory cap and spills to disk; DuckDB-WASM where it isn't
+  available. `wasm`: always DuckDB-WASM (one core, at most 4 GB of memory).
+  Takes effect after reloading the window.
 
 ## License
 

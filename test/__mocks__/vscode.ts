@@ -27,8 +27,17 @@ export class Range {
   }
 }
 
+/** Settings seen by getConfiguration ("section.key" → value); tests set and clear them. */
+export const configuration = new Map<string, unknown>();
+
 export const workspace = {
   openTextDocument: async (uri: Uri) => ({ uri }),
+  getConfiguration: (section?: string) => ({
+    get: <T>(key: string, defaultValue?: T): T | undefined => {
+      const name = section ? `${section}.${key}` : key;
+      return configuration.has(name) ? configuration.get(name) as T : defaultValue;
+    },
+  }),
   fs: {
     stat: async (uri: Uri) => {
       const stats = statSync(uri.fsPath);

@@ -18,9 +18,14 @@ export function activate(context: vscode.ExtensionContext): void {
   const output = vscode.window.createOutputChannel('DuckCSV');
   context.subscriptions.push(output, { dispose: () => setLogSink(undefined) });
   setLogSink(line => output.appendLine(line));
-  // Bundled DuckDB extensions are served from the extension's private storage:
-  // no downloads at runtime, nothing written to the user's ~/.duckdb.
-  const engine = new DuckDbEngine({ cacheDir: join(context.globalStorageUri.fsPath, 'duckdb') });
+  // Native DuckDB where this platform's VSIX has it, DuckDB-WASM otherwise (or
+  // when chosen). WASM's bundled extensions are served from the extension's
+  // private storage: no downloads at runtime, nothing written to ~/.duckdb.
+  const setting = vscode.workspace.getConfiguration('duckcsv').get<string>('engine', 'auto');
+  const engine = new DuckDbEngine({
+    kind: setting === 'wasm' ? 'wasm' : 'auto',
+    cacheDir: join(context.globalStorageUri.fsPath, 'duckdb'),
+  });
   const queryHistory = new QueryHistoryService(context.globalState);
 
   const services: Services = { engine, queryHistory };

@@ -110,7 +110,18 @@
         ],
         "configuration": {
             "title": "DuckCSV",
-            "properties": {}
+            "properties": {
+                "duckcsv.engine": {
+                    "type": "string",
+                    "enum": ["auto", "wasm"],
+                    "enumDescriptions": [
+                        "Native DuckDB (every core but one, no memory cap, spills to disk) where this platform has it; DuckDB-WASM otherwise or if it can't start.",
+                        "Always DuckDB-WASM (one core, at most 4 GB of memory)."
+                    ],
+                    "default": "auto",
+                    "markdownDescription": "Which DuckDB runs the queries. Takes effect after reloading the window."
+                }
+            }
         }
     },
     "scripts": {

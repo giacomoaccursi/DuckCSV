@@ -43,6 +43,26 @@ describe('activate()', () => {
     engine.dispose();
   });
 
+  it('native DuckDB where it starts (DuckDB-WASM otherwise), unless DuckDB-WASM is chosen', () => {
+    const { context } = fakeContext();
+    activate(context as any);
+    const auto = context.subscriptions.find(s => s instanceof DuckDbEngine) as DuckDbEngine;
+    expect((auto as any).requestedKind).toBe('auto');
+    expect((auto as any).nativePath.endsWith('duckdb-native.js')).toBe(true);
+    auto.dispose();
+
+    (vscode as any).configuration.set('duckcsv.engine', 'wasm');
+    try {
+      const other = fakeContext();
+      activate(other.context as any);
+      const wasm = other.context.subscriptions.find(s => s instanceof DuckDbEngine) as DuckDbEngine;
+      expect((wasm as any).requestedKind).toBe('wasm');
+      wasm.dispose();
+    } finally {
+      (vscode as any).configuration.clear();
+    }
+  });
+
   it('does not start DuckDB at activation', () => {
     const { context } = fakeContext();
     activate(context as any);
