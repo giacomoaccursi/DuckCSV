@@ -8,8 +8,10 @@ permissions:
   contents: write
 
 jobs:
-  publish:
+  version:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.bump.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -25,8 +27,11 @@ jobs:
       - run: npm run lint
 
       - run: npm test
+        env:
+          DUCKCSV_TEST_ENGINE: native
 
       - name: Bump patch version
+        id: bump
         run: |
           git config user.name "github-actions"
           git config user.email "github-actions@github.com"
@@ -37,27 +42,79 @@ jobs:
           git tag "v$VERSION"
           git push
           git push origin "v$VERSION"
-          echo "VERSION=$VERSION" >> $GITHUB_ENV
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
+
+  # One VSIX per platform with its native DuckDB library, and a universal one
+  # (DuckDB-WASM only) for every other platform
+  package:
+    needs: version
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: true
+      matrix:
+        target: [darwin-arm64, darwin-x64, linux-arm64, linux-x64, win32-arm64, win32-x64, universal]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: v${{ needs.version.outputs.version }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - run: npm ci
 
       - run: npm run package
 
+      - run: node scripts/prepare-native-binding.js ${{ matrix.target }}
+
       - name: Package VSIX
-        run: npx @vscode/vsce package -o duckcsv.vsix
+        run: |
+          if [ "${{ matrix.target }}" = "universal" ]; then
+            npx @vscode/vsce package -o duckcsv-universal.vsix
+          else
+            npx @vscode/vsce package --target ${{ matrix.target }} -o duckcsv-${{ matrix.target }}.vsix
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vsix-${{ matrix.target }}
+          path: duckcsv-${{ matrix.target }}.vsix
+
+  publish:
+    needs: [version, package]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: v${{ needs.version.outputs.version }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: vsix-*
+          merge-multiple: true
 
       - name: Publish to VS Code Marketplace
-        run: npx @vscode/vsce publish || true
+        run: npx @vscode/vsce publish --packagePath duckcsv-*.vsix || true
         env:
           VSCE_PAT: ${{ secrets.VSCE_PAT }}
 
       - name: Publish to Open VSX
-        run: npx ovsx publish duckcsv.vsix -p ${{ secrets.OVSX_TOKEN }} || true
+        run: for f in duckcsv-*.vsix; do npx ovsx publish "$f" -p ${{ secrets.OVSX_TOKEN }} || true; done
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v${{ env.VERSION }}
-          files: duckcsv.vsix
+          tag_name: v${{ needs.version.outputs.version }}
+          files: duckcsv-*.vsix
           generate_release_notes: true
 
       - name: Sync develop branch
-        run: git push origin main:develop --force-with-lease || true
+        run: |
+          git fetch origin main develop
+          git push origin refs/remotes/origin/main:refs/heads/develop --force-with-lease=develop:refs/remotes/origin/develop || true

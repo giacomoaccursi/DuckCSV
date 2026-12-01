@@ -9,11 +9,15 @@ on:
 jobs:
   build-and-test:
     # Windows and macOS too: paths, line endings, file locking and links differ
+    # Both engines: native DuckDB (where the extension has its library) and
+    # DuckDB-WASM (the fallback), see test/helpers/realEngine.ts
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
+        engine: [native, wasm]
     runs-on: ${{ matrix.os }}
+    name: test (${{ matrix.os }}, ${{ matrix.engine }})
     steps:
       - uses: actions/checkout@v4
 
@@ -29,3 +33,5 @@ jobs:
       - run: npm run compile
 
       - run: npm test
+        env:
+          DUCKCSV_TEST_ENGINE: ${{ matrix.engine }}
