@@ -97,6 +97,8 @@ export interface CsvLayout {
   headerNames?: string[];
   /** The file was empty (DuckDB still makes one column, "column0"). */
   empty?: boolean;
+  /** The last line has no line break after it (written back the same way). */
+  noFinalNewline?: boolean;
 }
 
 /** How a Parquet file was written: saving writes it the same way. */
@@ -690,6 +692,7 @@ export class TableManager {
   ): Promise<CsvLayout> {
     let start = Buffer.alloc(0);
     let size = 0;
+    let last = -1;
     try {
       const fh = await open(filePath, 'r');
       try {
@@ -697,6 +700,11 @@ export class TableManager {
         const buf = Buffer.alloc(Math.min(size, 65536));
         const { bytesRead } = await fh.read(buf, 0, buf.length, 0);
         start = buf.subarray(0, bytesRead);
+        if (size > 0) {
+          const end = Buffer.alloc(1);
+          await fh.read(end, 0, 1, size - 1);
+          last = end[0];
+        }
       } finally { await fh.close(); }
     } catch { /* unreadable here: DuckDB read it, keep the defaults */ }
 
@@ -706,6 +714,7 @@ export class TableManager {
     const newline: CsvLayout['newline'] = dialect?.newline
       ?? (lf > 0 && text[lf - 1] === '\r' ? '\r\n' : lf < 0 && text.includes('\r') ? '\r' : '\n');
     const layout: CsvLayout = { newline, bom, header: dialect?.header ?? true, empty: size === 0 || undefined };
+    if (size > 0 && last !== 0x0a && last !== 0x0d) { layout.noFinalNewline = true; }
     if (!layout.header || layout.empty || !dialect) { return layout; }
 
     // The first record as written (quotes resolved): DuckDB renames duplicate and empty names

@@ -6,7 +6,7 @@
  */
 
 import { createReadStream, createWriteStream } from 'fs';
-import { rm, writeFile } from 'fs/promises';
+import { open, rm, writeFile } from 'fs/promises';
 import { pipeline } from 'stream/promises';
 import { DuckDbEngine } from './DuckDbEngine';
 import { CsvLayout, TableManager, TableMeta, uniqueTempName } from './TableManager';
@@ -48,7 +48,10 @@ export class TableExporter {
       // An empty file: DuckDB's "column0" isn't part of it
       await writeFileAtomic(outputPath, async () => { /* nothing to write */ });
     } else if (await this.copyWritesSameBytes(meta)) {
-      await replaceFileAtomic(outputPath, tmp => this.writeWithCopy(meta, tmp, delimiter, layout));
+      await replaceFileAtomic(outputPath, async tmp => {
+        await this.writeWithCopy(meta, tmp, delimiter, layout);
+        if (layout.noFinalNewline) { await dropFinalNewline(tmp, layout.newline); }
+      });
     } else {
       await writeFileAtomic(outputPath, write => this.writeWithJs(meta, write, delimiter, layout));
     }
@@ -120,7 +123,11 @@ export class TableExporter {
     const nl = layout.newline;
     const header = !layout.header ? '' : this.ownHeaderLine(delimiter, layout)
       || meta.headers.map(h => quoteCsvField(h, delimiter)).join(delimiter) + nl;
-    await write((layout.bom ? BOM : '') + header);
+    // Each line break is written with what follows it: the last one only if the file had it
+    let owed = '';
+    const lines = async (text: string) => { await write(owed + text.slice(0, -nl.length)); owed = nl; };
+    if (layout.bom) { await write(BOM); }
+    if (header) { await lines(header); }
     const columns = SqlBuilder.selectAsText(meta.headers, undefined, undefined, this.tableManager.shownTextOf(meta));
     // Batches must be read in the displayed (position) order
     const { source, cleanup } = await this.orderedSource(meta);
@@ -128,12 +135,13 @@ export class TableExporter {
       for (let offset = 0; ; offset += JS_WRITER_BATCH_SIZE) {
         const result = await this.engine.query(`SELECT ${columns} FROM ${source} LIMIT ${JS_WRITER_BATCH_SIZE} OFFSET ${offset}`);
         if (result.rows.length === 0) { break; }
-        await write(result.rows.map(row => row.map(cell => quoteCsvField(cell, delimiter)).join(delimiter)).join(nl) + nl);
+        await lines(result.rows.map(row => row.map(cell => quoteCsvField(cell, delimiter)).join(delimiter)).join(nl) + nl);
         if (result.rows.length < JS_WRITER_BATCH_SIZE) { break; }
       }
     } finally {
       await cleanup();
     }
+    if (!layout.noFinalNewline) { await write(owed); }
   }
 
   /** Table (or temp copy) whose physical order is the displayed row order. */
@@ -230,5 +238,20 @@ export class TableExporter {
     if (lower.endsWith('.tsv')) { return '\t'; }
     if (lower.endsWith('.csv') && current === '\t') { return ','; }
     return current;
+  }
+}
+
+/** Remove the line break the file ends with, if it does (COPY always writes one). */
+async function dropFinalNewline(path: string, newline: string): Promise<void> {
+  const handle = await open(path, 'r+');
+  try {
+    const size = (await handle.stat()).size;
+    const length = Buffer.byteLength(newline);
+    if (size < length) { return; }
+    const end = Buffer.alloc(length);
+    await handle.read(end, 0, length, size - length);
+    if (end.toString('latin1') === newline) { await handle.truncate(size - length); }
+  } finally {
+    await handle.close();
   }
 }

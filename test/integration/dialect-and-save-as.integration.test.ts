@@ -243,6 +243,20 @@ describe('Save As and CSV dialect', () => {
       await same('bom-hash.csv', '﻿id,città\n1,#Roma\n');
     });
 
+    // Saving added one: the file changed ("No newline at end of file" in a diff)
+    it('a file without a line break at the end gets none (both writers, CRLF, a header only)', async () => {
+      await same('no-final.csv', 'id,name\n1,Ann\n2,Bob');
+      await same('no-final-hash.csv', 'id,name\n1,#Ann\n2,Bob');
+      await same('no-final-crlf.csv', 'id,name\r\n1,Ann\r\n2,"Bob\r\njr"');
+      await same('no-final-empty-field.csv', 'id,name\n1,Ann\n2,');
+      await same('no-final-header.csv', 'id,name');
+    });
+
+    it('a file ending with a line break still does', async () => {
+      await same('final.csv', 'id,name\n1,Ann\n');
+      await same('final-hash.csv', 'id,name\n1,#Ann\n');
+    });
+
     it('an Excel-style file (BOM, CRLF, semicolons) is written back byte for byte', async () => {
       await same('excel.csv', '﻿id;città;importo\r\n1;Roma;10,5\r\n2;"Milano; centro";3\r\n');
     });
