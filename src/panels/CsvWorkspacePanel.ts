@@ -197,15 +197,22 @@ export class CsvWorkspacePanel extends BasePanel {
 
     this.clearInlineQuery();
     this.postMessage({ type: 'loading', loading: true });
+    const looking = this.activeTable;
     try {
       for (const uri of uris) {
-        const meta = await this.tableManager.loadTable(uri);
-        this.warnAboutRejectedRows(uri, meta);
-        if (!this.activeTable) { this.activeTable = meta.name; }
+        // One that can't be read doesn't stop the others (they were loaded but not listed)
+        try {
+          const meta = await this.tableManager.loadTable(uri);
+          this.warnAboutRejectedRows(uri, meta);
+          if (!this.activeTable) { this.activeTable = meta.name; }
+        } catch (error: unknown) {
+          this.postError(error);
+        }
       }
-      this.viewState.reset();
+      // The table looked at keeps its sort, filters and search
+      if (this.activeTable !== looking) { this.viewState.reset(); }
       this.sendTableList();
-      await this.sendCurrentPage();
+      if (this.activeTable) { await this.sendCurrentPage(); }
       this.compactAfterLoad();
     } catch (error: unknown) {
       this.postError(error);
