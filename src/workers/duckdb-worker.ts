@@ -10,6 +10,7 @@ import { join } from 'path';
 import { copyFileSync, linkSync, mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { bundledExtensionNames, seedExtensionCache } from './bundledExtensions';
+import { fixOpenFileAbove2GB } from './duckdbWasmPatches';
 
 const duckdb = require('@duckdb/duckdb-wasm/dist/duckdb-node-blocking.cjs');
 
@@ -153,6 +154,8 @@ async function initialize(msg: InitRequest): Promise<string[]> {
   const logger = new duckdb.ConsoleLogger();
   db = await duckdb.createDuckDB(DUCKDB_BUNDLES, logger, duckdb.NODE_RUNTIME);
   await db.instantiate();
+  // The runtime the WASM module calls is set up by instantiate()
+  fixOpenFileAbove2GB((globalThis as any).DUCKDB_RUNTIME);
   db.open({ query: { castBigIntToDouble: true } });
   conn = db.connect();
 
