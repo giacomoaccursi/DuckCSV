@@ -78,4 +78,24 @@ const workerConfig = {
   devtool: 'nosources-source-map',
 };
 
-module.exports = [extensionConfig, workerConfig];
+/**
+ * Native DuckDB, run in a child process (see src/workers/duckdb-native.ts).
+ * @duckdb/node-api is not bundled: it loads the platform's native library
+ * from node_modules, which a platform-specific VSIX ships (see
+ * scripts/prepare-native-binding.js).
+ * @type WebpackConfig
+ */
+const nativeConfig = {
+  ...workerConfig,
+  entry: './src/workers/duckdb-native.ts',
+  output: {
+    path: path.resolve(__dirname, 'dist'),
+    filename: 'duckdb-native.js',
+    libraryTarget: 'commonjs2'
+  },
+  externals: {
+    '@duckdb/node-api': 'commonjs @duckdb/node-api',
+  },
+};
+
+module.exports = [extensionConfig, workerConfig, nativeConfig];

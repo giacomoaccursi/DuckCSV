@@ -16,6 +16,11 @@ test/**
 
 # Development files
 node_modules/**
+# …except native DuckDB, which dist/duckdb-native.js loads from node_modules
+# (one platform's library per VSIX, see scripts/prepare-native-binding.js)
+!node_modules/@duckdb/node-api/**
+!node_modules/@duckdb/node-bindings/**
+!node_modules/@duckdb/node-bindings-*/**
 .vscode/**
 .vscode-test/**
 *.ts
