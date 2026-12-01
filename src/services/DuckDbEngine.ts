@@ -77,6 +77,8 @@ type Pending = { resolve: (r: any) => void; reject: (e: Error) => void };
 
 /** A worker thread or a child process, seen the same way. */
 interface Host {
+  /** The process's id (native) */
+  pid?: number;
   post(msg: object): void;
   onMessage(listener: (msg: any) => void): void;
   onError(listener: (err: Error) => void): void;
@@ -104,6 +106,7 @@ function processHost(path: string): Host {
     stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
   });
   return {
+    pid: child.pid,
     post: msg => { if (child.connected) { child.send(msg); } },
     onMessage: l => { child.on('message', l); },
     onError: l => { child.on('error', l); },
@@ -112,7 +115,7 @@ function processHost(path: string): Host {
     // kill on Windows ends it without running anything); killed if it doesn't
     stop: () => {
       if (child.connected) { child.disconnect(); }
-      const timer = setTimeout(() => { if (child.exitCode === null && child.signalCode === null) { child.kill(); } }, 2000);
+      const timer = setTimeout(() => { if (child.exitCode === null && child.signalCode === null) { child.kill('SIGKILL'); } }, 2000);
       timer.unref();
       child.once('exit', () => clearTimeout(timer));
     },

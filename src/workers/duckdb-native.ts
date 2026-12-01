@@ -47,14 +47,22 @@ const failure = (id: number, err: unknown, fallback: string) =>
 // One request at a time, in order (a connection runs one statement at a time,
 // and the panels' requests must not overtake one another)
 let queue: Promise<void> = Promise.resolve();
+let busy = false;
 process.on('message', (msg: any) => {
-  queue = queue.then(() => handle(msg)).catch(() => { /* each handler replies itself */ });
+  queue = queue.then(async () => {
+    busy = true;
+    try { await handle(msg); } finally { busy = false; }
+  }).catch(() => { /* each handler replies itself */ });
 });
 
 // The extension host went away (VS Code closed, the engine replaced) or
 // stopped this process (Stop, a restart): end, leaving nothing in the temp
-// folder. The operating system frees what DuckDB holds (a query may be running)
-const end = () => { removeSpillDir(); process.exit(0); };
+// folder. While a query runs, at once: exiting waits for DuckDB's threads,
+// i.e. for the query (Stop did not stop it); the system frees the memory
+const end = () => {
+  removeSpillDir();
+  if (busy) { process.kill(process.pid, 'SIGKILL'); } else { process.exit(0); }
+};
 process.on('disconnect', end);
 process.on('SIGTERM', end);
 process.on('exit', removeSpillDir);

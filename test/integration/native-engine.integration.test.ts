@@ -34,6 +34,30 @@ describe('Which DuckDB runs the queries', () => {
     expect((await e.query('SELECT 41 + 1')).rows[0][0]).toBe('42');
   });
 
+  // Ending, the process waited for DuckDB's threads: for the running query
+  // to finish (seconds, or minutes) — Stop didn't stop it
+  it('stopped or crashing during a long query, the process ends at once', async () => {
+    const long = 'SELECT sum(hash(range)) FROM range(40000000000)';
+    const e = engine({ kind: 'native', nativePath: bundleNative(), threads: 2 });
+    await e.query('SELECT 1');
+    const crashed = e.query(long).catch(() => undefined);
+    await new Promise(r => setTimeout(r, 300)); // running
+    const started = Date.now();
+    await crashEngine(e);
+    expect(Date.now() - started).toBeLessThan(1500);
+    await crashed;
+
+    await e.query('SELECT 1');
+    const pid = (e as any).worker.pid as number;
+    const stopped = e.query(long).catch(() => undefined);
+    await new Promise(r => setTimeout(r, 300));
+    e.cancel(); // Stop
+    await stopped;
+    const running = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    for (const t = Date.now(); running() && Date.now() - t < 1500;) { await new Promise(r => setTimeout(r, 20)); }
+    expect(running()).toBe(false);
+  });
+
   it('auto: without the native library, DuckDB-WASM runs the queries (and keeps running them)', async () => {
     const tmp = mkdtempSync(join(tmpdir(), 'duckcsv-nonative-'));
     dirs.push(tmp);
