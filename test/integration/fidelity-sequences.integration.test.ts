@@ -269,6 +269,7 @@ describe('Random sequences on a CSV that keeps its text', () => {
           p.clearMessages();
           await p.send({ type: 'save' });
           expect(p.last('error')?.message, `save\n${log.join('\n')}`).toBeUndefined();
+          expect(p.last('saveFailed')?.message, `save\n${log.join('\n')}`).toBeUndefined();
           const file = readFileSync(path, 'utf8');
           expect(parseCsv(file), `save: file\n${log.join('\n')}`).toEqual([HEADER, ...model.map(m => m.values)]);
           saved = model.map(m => [...m.values]);

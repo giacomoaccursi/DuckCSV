@@ -98,6 +98,7 @@ describe('Random sequences of operations on a Parquet file', () => {
         `TO '${sqlPath(path)}' (FORMAT PARQUET)`
       );
       // DuckDB-WASM keeps what it read of a file: forget it, to read the file as saved
+      // (and left open: the next save must replace it all the same)
       const readFile = async () => (await engine.dropFile(path), await engine.query(
         `SELECT ${HEADER.map(h => `coalesce(CAST("${h}" AS VARCHAR), '')`).join(', ')} FROM read_parquet('${sqlPath(path)}', file_row_number = true) ORDER BY file_row_number`
       )).rows;
@@ -307,6 +308,7 @@ describe('Random sequences of operations on a Parquet file', () => {
           p.clearMessages();
           await p.send({ type: 'save' });
           expect(p.last('error')?.message, `save\n${log.join('\n')}`).toBeUndefined();
+          expect(p.last('saveFailed')?.message, `save\n${log.join('\n')}`).toBeUndefined();
           expect(await readFile(), `save: file\n${log.join('\n')}`).toEqual(model.map(x => x.values));
         }
         const rebuilt = label === 'stop' || JSON.stringify(view) !== viewBefore;

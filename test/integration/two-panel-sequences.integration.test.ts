@@ -285,6 +285,7 @@ describe('Random operations on two panels sharing one engine', () => {
           x.p.clearMessages();
           await x.p.send({ type: 'save' });
           expect(x.p.last('error')?.message, `${label}\n${log.join('\n')}`).toBeUndefined();
+          expect(x.p.last('saveFailed')?.message, `${label}\n${log.join('\n')}`).toBeUndefined();
           const file = parseCsv(readFileSync(x.path, 'utf8')).map(v => v.map(canon));
           expect(file, `${label}: file\n${log.join('\n')}`).toEqual([HEADER, ...x.model.map(m => m.values.map(canon))]);
           x.saved = x.model.map(m => [...m.values]);

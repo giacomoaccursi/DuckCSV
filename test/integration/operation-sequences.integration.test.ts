@@ -334,6 +334,7 @@ describe('Random sequences of operations', () => {
           p.clearMessages();
           await p.send({ type: 'save' });
           expect(p.last('error')?.message, `save\n${log.join('\n')}`).toBeUndefined();
+          expect(p.last('saveFailed')?.message, `save\n${log.join('\n')}`).toBeUndefined();
           const file = parseCsv(readFileSync(path, 'utf8'));
           expect(canonRows(file), `save: file\n${log.join('\n')}`).toEqual(canonRows([HEADER, ...model.map(x => x.values)]));
           saved = model.map(x => [...x.values]);
