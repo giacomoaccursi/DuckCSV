@@ -101,6 +101,27 @@ describe('Files read and saved by DuckCSV', () => {
     expect(await rows()).toBe(5);
   });
 
+  // A query of the user's may read the file itself (SELECT * FROM 'data.parquet'):
+  // DuckDB then had it open — on Windows saving could not replace it ("in use
+  // by another program": DuckCSV itself), and the next such query could read
+  // what DuckDB kept of the old file
+  for (const format of ['parquet', 'csv']) {
+    it(`a ${format} file a query read directly: saved, not left open, read again as saved`, async () => {
+      const path = join(tmp, `direct.${format}`);
+      await engine.query(`COPY (SELECT 1 AS id, 'a' AS note UNION ALL SELECT 2, 'b') TO '${sqlPath(path)}' (FORMAT ${format})`);
+      const p = await open(path);
+      const read = async () => (await engine.query(`SELECT note FROM '${sqlPath(path)}' ORDER BY id`)).rows.map(r => r[0]);
+      expect(await read()).toEqual(['a', 'b']);
+      const page = (await p.fetchPage(0, 10))!;
+      await p.send({ type: 'editCell', rowid: page.rowids[0], columnIndex: 1, value: 'saved' });
+      p.clearMessages();
+      await p.send({ type: 'save' });
+      expect(p.last('saveFailed')).toBeUndefined();
+      if (hasLsof) { expect(openFiles(`direct.${format}`)).toEqual([]); }
+      expect(await read()).toEqual(['saved', 'b']);
+    });
+  }
+
   it('a Parquet file saved by DuckCSV is read again by the same engine', async () => {
     const pq = join(tmp, 'data.parquet');
     await engine.query(`COPY (SELECT 1 AS id, 'a' AS note UNION ALL SELECT 2, 'b') TO '${sqlPath(pq)}' (FORMAT PARQUET)`);

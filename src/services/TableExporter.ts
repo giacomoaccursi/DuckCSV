@@ -210,6 +210,11 @@ export class TableExporter {
 
   /** Export a table to the given path, choosing format based on file extension. */
   async exportAuto(tableName: string, outputPath: string, options: { delimiter?: string } = {}): Promise<void> {
+    // A query of the user's may have read the file itself (SELECT * FROM
+    // 'data.parquet'): DuckDB then has it open — on Windows the file could not
+    // be replaced ("in use by another program": DuckCSV itself), and a later
+    // read could see what DuckDB kept of the old file. Released first.
+    await this.engine.dropFile?.(outputPath).catch(() => { /* best effort */ });
     if (outputPath.endsWith('.parquet')) {
       return this.exportAsParquet(tableName, outputPath);
     }
