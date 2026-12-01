@@ -122,6 +122,20 @@ export class SqlBuilder {
   }
 
   /**
+   * The search of buildWhere (no filters), as a CASE that stops at the first
+   * column containing the term, also where DuckDB computes a whole
+   * expression (a CASE branch) rather than filtering: there an OR converts
+   * every column of every row to text.
+   */
+  static searchMatch(searchTerm: string, headers: string[], types?: (string | undefined)[], qualifier?: string, textOf?: TextOf): string {
+    const prefix = qualifier ? `${qualifier}.` : '';
+    const text = (h: string) => (textOf ? textOf(headers.indexOf(h), prefix) : `CAST(${prefix}${SqlBuilder.quote(h)} AS VARCHAR)`);
+    const columns = SqlBuilder.searchedColumns(headers, types, searchTerm);
+    if (columns.length === 0) { return 'false'; }
+    return `CASE ${columns.map(h => `WHEN ${SqlBuilder.textContains(text(h), searchTerm)} THEN true`).join(' ')} ELSE false END`;
+  }
+
+  /**
    * SQL condition: `column` is one of `ids` (integers). Runs of consecutive
    * ids — a selection is mostly blocks — are ranges: an IN list of 500,000
    * ids took seconds for DuckDB to read (deleting a selection took 10 s).

@@ -22,7 +22,8 @@ import { QueryHistoryService } from '../../src/services/QueryHistoryService';
 import { CsvPreviewPanel } from '../../src/panels/CsvPreviewPanel';
 
 const extUri = vscode.Uri.file('/fake-extension');
-const CITIES = ['Monaco', 'Montreal', 'Monterrey', 'Lemon Grove', 'Rome', 'Milan', 'MONTPELLIER'];
+// Six without "mo": a term most rows contain is searched afresh (see the last tests)
+const CITIES = ['Monaco', 'Montreal', 'Monterrey', 'Lemon Grove', 'Rome', 'Milan', 'MONTPELLIER', 'Paris', 'Berlin', 'Vienna', 'Dublin', 'Lisbon', 'Prague'];
 const ROWS = 3000;
 
 describe('Searching while typing', () => {
@@ -73,7 +74,7 @@ describe('Searching while typing', () => {
     if (!page) { throw new Error(`no page for "${term}" (${count} rows): ${p.last('error')?.message} ${JSON.stringify(p.messages.map(m => m.type))}`); }
     const ids = page.rows.map(r => r[0]);
     const built = queries.filter(q => q.startsWith('CREATE TEMP TABLE "__view_'));
-    return { ids, count, narrowed: built.length === 1 && / JOIN .* ON t\.rowid = v\.__key/.test(built[0]) };
+    return { ids, count, narrowed: built.length === 1 && /FROM "__view_[^"]*" v WHERE v\.__key IN/.test(built[0]) };
   }
 
   /** The same search in a panel of its own (a copy of the file): from the whole table */
@@ -164,9 +165,22 @@ describe('Searching while typing', () => {
 
   it('a longer term that skips columns the previous one searched (numbers) is still right', async () => {
     const p = await open();
-    await search(p, '1'); // also searches id and score
-    const r = await search(p, '1 '); // a space can't be in a number: text columns only
+    await search(p, '12'); // also searches id and score
+    const r = await search(p, '12 '); // a space can't be in a number: text columns only
     expect(r.narrowed).toBe(true);
-    expect(r.ids).toEqual(await fresh('1 '));
+    expect(r.ids).toEqual(await fresh('12 '));
+  });
+
+  // Narrowing checks the previous rows column by column: for nearly all of a
+  // wide table (the user's 205-column Parquet file) that is far slower than a
+  // search, which stops at the first column with the term
+  it('after a term most rows contain, a longer one searches the whole table', async () => {
+    const p = await open();
+    expect((await search(p, 'na')).count).toBe(ROWS); // "name …"
+    const r = await search(p, 'nam');
+    expect(r.narrowed).toBe(false);
+    expect(r.ids).toEqual(await fresh('nam'));
+    expect((await search(p, 'name 12')).narrowed).toBe(false); // from every row: a whole search again
+    expect((await search(p, 'name 123')).narrowed).toBe(true); // from a few
   });
 });

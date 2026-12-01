@@ -203,8 +203,8 @@ interface ViewSearch {
   order: string;
   /** The columns searched */
   columns: string[];
-  /** Filters and search as a condition on the table aliased `t` */
-  condition: string;
+  /** The search (no filters) on the table aliased `t`, see SqlBuilder.searchMatch */
+  match: string;
 }
 
 export class TableManager {
@@ -990,7 +990,7 @@ export class TableManager {
       filters: SqlBuilder.buildWhere(params.filters, '', headers, whereTypes, undefined, textOf),
       order: orderClause,
       columns: SqlBuilder.searchedColumns(headers, whereTypes, params.searchTerm),
-      condition: SqlBuilder.buildWhere(params.filters, params.searchTerm, headers, whereTypes, 't', textOf).replace(/^WHERE /, ''),
+      match: SqlBuilder.searchMatch(params.searchTerm, headers, whereTypes, 't', textOf),
     } : undefined;
     const types = meta ? meta.columnTypes : await this.getColumnTypes(tableName);
     const nested = headers.map((_, i) => i).filter(i => isNestedType(types[i]));
@@ -1930,14 +1930,18 @@ export class TableManager {
    * contains the shorter one (lower() works letter by letter), in columns
    * the shorter one searched too. Typing a word made each step search the
    * whole table again (400 ms on 1M rows); the previous result is usually
-   * far smaller.
+   * far smaller. Not when it holds most of the table: checking its rows
+   * column by column is then slower than a search, which stops at the first
+   * column with the term (14x on the user's 205-column Parquet file).
    */
   private canNarrow(search?: ViewSearch): boolean {
     const previous = this.viewSearch;
+    const tableRows = search ? this.tables.get(search.table)?.rowCount : undefined;
     return !!search && !!previous && !!this.viewTable && this.viewFingerprint !== '' &&
       previous.table === search.table && previous.order === search.order && previous.filters === search.filters &&
       previous.term !== '' && search.term !== previous.term && search.term.includes(previous.term) &&
-      search.columns.every(c => previous.columns.includes(c));
+      search.columns.every(c => previous.columns.includes(c)) &&
+      tableRows !== undefined && this.viewTotalRows * 2 <= tableRows;
   }
 
   /** The view for a longer search term, from the current view's rows (see canNarrow). */
@@ -1946,13 +1950,15 @@ export class TableManager {
   ): Promise<{ viewName: string; totalRows: number }> {
     const previous = this.q(this.viewTable!);
     const viewName = uniqueTempName('__view_');
-    // The condition must be evaluated on the joined rows only: referring to
-    // the view keeps DuckDB from evaluating it on the whole table first
+    // Only keys are joined: joining the table's rows to the view made DuckDB
+    // copy every column of one side (the user's 205-column Parquet file ran
+    // out of memory). The term is checked on the previous rows only (in a
+    // CASE: not on the whole table first); their filters already hold.
     await this.engine.query(
       `CREATE TEMP TABLE ${this.q(viewName)} AS ` +
-      `SELECT (ROW_NUMBER() OVER (ORDER BY v.__pos) - 1) AS __pos, v.__rid, v.__key ` +
-      `FROM ${previous} v JOIN ${this.q(tableName)} t ON t.rowid = v.__key ` +
-      `WHERE CASE WHEN v.__pos IS NOT NULL THEN (${search.condition}) ELSE false END`
+      `SELECT (ROW_NUMBER() OVER (ORDER BY v.__pos) - 1) AS __pos, v.__rid, v.__key FROM ${previous} v ` +
+      `WHERE v.__key IN (SELECT t.rowid FROM ${this.q(tableName)} t ` +
+      `WHERE CASE WHEN t.rowid IN (SELECT __key FROM ${previous}) THEN ${search.match} ELSE false END)`
     );
     await this.retireCurrentView(); // the shorter term's result: back to it with Backspace
     this.viewTable = viewName;
