@@ -7,7 +7,7 @@
 
 import { parentPort } from 'worker_threads';
 import { join } from 'path';
-import { copyFileSync, linkSync, mkdtempSync, rmSync } from 'fs';
+import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { bundledExtensionNames, seedExtensionCache } from './bundledExtensions';
 import { fixOpenFileAbove2GB } from './duckdbWasmPatches';
@@ -406,14 +406,9 @@ function exportParquet(msg: ExportParquetRequest): void {
         const pieceFile = join(dir, `piece-${i}.parquet`);
         pieceFiles.push(pieceFile);
         conn.query(`COPY (${piece}) TO ${literal(pieceFile)} (FORMAT PARQUET, COMPRESSION UNCOMPRESSED)`);
+        // Read as written (a piece read as empty was DuckDB-WASM past 2 GB, see duckdbWasmPatches)
         forgetFile(pieceFile);
-        // Read back under a name DuckDB-WASM has never seen: by the name it wrote
-        // it under, a piece (whole on disk) was read as an empty file — "too small
-        // to be a Parquet file" — its handle for the written file being stale
-        const fresh = join(dir, `read-${i}.parquet`);
-        try { linkSync(pieceFile, fresh); } catch { copyFileSync(pieceFile, fresh); } // no hard links on this disk
-        pieceFiles.push(fresh);
-        readAs.push(fresh);
+        readAs.push(pieceFile);
       });
       query = `SELECT * FROM read_parquet([${readAs.map(literal).join(', ')}])`;
     }
