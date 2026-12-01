@@ -2,7 +2,8 @@ name: CI
 
 on:
   push:
-    branches: [main, develop]
+    # Feature branches too: their CI is known before they reach develop
+    branches: [main, develop, 'feat/**']
   pull_request:
     branches: [main, develop]
 
