@@ -11,6 +11,8 @@
  *    of Memory"). Its rows are sorted in ranges of positions, written one
  *    after the other. (A UNION ALL of ranges did NOT keep its order in a
  *    Parquet file: each range is written to its own file, read in sequence.)
+ *    That is DuckDB-WASM (4 GB at most); native DuckDB sorts any table in
+ *    one query, spilling to disk.
  *
  * Real CsvPreviewPanel (fake webview) + real DuckDB worker.
  */
@@ -20,7 +22,7 @@ import { join } from 'path';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import * as vscode from 'vscode';
-import { createRealEngine, flush } from '../helpers/realEngine';
+import { createRealEngine, flush, TEST_ENGINE } from '../helpers/realEngine';
 import { sqlPath } from '../helpers/sqlPath';
 import { FakeWebviewPanel, fakeMemento, installFakePanels } from '../helpers/fakeWebview';
 import { DuckDbEngine } from '../../src/services/DuckDbEngine';
@@ -64,8 +66,8 @@ describe('Saving rows in their displayed order', () => {
     watching = true;
     const query = engine.query.bind(engine);
     vi.spyOn(engine, 'query').mockImplementation(async (sql: string, ...rest: any[]) => { queries.push(sql); return query(sql, ...rest); });
-    const exportParquet = engine.exportParquet.bind(engine);
-    vi.spyOn(engine, 'exportParquet').mockImplementation(async (q: string, o: any) => { exports.push({ query: q, pieces: o?.pieces }); return exportParquet(q, o); });
+    const writeParquet = engine.writeParquet.bind(engine);
+    vi.spyOn(engine, 'writeParquet').mockImplementation(async (q: string, path: string, o: any) => { exports.push({ query: q, pieces: o?.pieces }); return writeParquet(q, path, o); });
   }
 
   async function open(path: string): Promise<FakeWebviewPanel> {
@@ -131,6 +133,9 @@ describe('Saving rows in their displayed order', () => {
     expect(exports[0].pieces).toBeUndefined();
   });
 
+  /** Native DuckDB: one query, sorting when the rows aren't in order (no pieces) */
+  const native = TEST_ENGINE === 'native';
+
   it('a very large table in order is written to CSV in pieces of rows, as stored (no sort)', async () => {
     // DuckDB-WASM holds a whole CSV file in memory while writing it: the user's
     // 1 GB Parquet file could not be saved as CSV ("failed to re-allocate block of 1073741824 bytes")
@@ -144,8 +149,13 @@ describe('Saving rows in their displayed order', () => {
     await p.send({ type: 'save' });
     expect(p.last('error')).toBeUndefined();
     const copies = queries.filter(q => q.startsWith('COPY'));
-    expect(copies.length).toBeGreaterThan(3);
-    expect(copies.every(q => /WHERE rowid >= \d+ AND rowid < \d+\)/.test(q) && !/ORDER BY/.test(q))).toBe(true);
+    if (native) {
+      expect(copies).toHaveLength(1);
+      expect(copies[0]).not.toMatch(/ORDER BY|WHERE rowid/);
+    } else {
+      expect(copies.length).toBeGreaterThan(3);
+      expect(copies.every(q => /WHERE rowid >= \d+ AND rowid < \d+\)/.test(q) && !/ORDER BY/.test(q))).toBe(true);
+    }
     const text = readFileSync(path, 'utf8');
     expect(text.startsWith('﻿id,name\n0,edited\n')).toBe(true);
     expect(text.match(/id,name/g)).toHaveLength(1);
@@ -173,8 +183,13 @@ describe('Saving rows in their displayed order', () => {
     watch();
     await p.send({ type: 'save' });
     const copies = queries.filter(q => q.startsWith('COPY'));
-    expect(copies.length).toBeGreaterThan(3);
-    expect(copies.every(q => /WHERE .* ORDER BY/.test(q))).toBe(true);
+    if (native) {
+      expect(copies).toHaveLength(1);
+      expect(copies[0]).toMatch(/ORDER BY/);
+    } else {
+      expect(copies.length).toBeGreaterThan(3);
+      expect(copies.every(q => /WHERE .* ORDER BY/.test(q))).toBe(true);
+    }
     const text = readFileSync(path, 'utf8');
     expect(text.startsWith('﻿id,name\n')).toBe(true);
     expect(text.match(/id,name/g)).toHaveLength(1);
@@ -204,7 +219,7 @@ describe('Saving rows in their displayed order', () => {
       await p.send({ type: 'save' });
       expect(p.last('error')).toBeUndefined();
       expect(exports).toHaveLength(1);
-      if (big) { expect(exports[0].pieces!.length).toBeGreaterThan(3); } else { expect(exports[0].pieces).toBeUndefined(); }
+      if (big && !native) { expect(exports[0].pieces!.length).toBeGreaterThan(3); } else { expect(exports[0].pieces).toBeUndefined(); }
       vi.mocked(TableManager.prototype.loadedBytes).mockRestore();
       p.dispose();
       await flush(engine);

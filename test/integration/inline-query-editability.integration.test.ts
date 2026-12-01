@@ -579,7 +579,8 @@ describe('Inline query editability', () => {
     });
 
     it('without the bundled json extension results are read-only and nothing hangs', async () => {
-      const e2 = createRealEngine({ extensionsDir: join(tmp, 'no-extensions') });
+      // DuckDB-WASM without its bundled extensions (native DuckDB has json built in)
+      const e2 = createRealEngine({ kind: 'wasm', extensionsDir: join(tmp, 'no-extensions') });
       try {
         const tm = new TableManager(e2);
         const meta = await tm.loadTable(vscode.Uri.file(path) as any);

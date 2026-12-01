@@ -13,7 +13,7 @@ import { join } from 'path';
 import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import * as vscode from 'vscode';
-import { createRealEngine } from '../helpers/realEngine';
+import { crashEngine, createRealEngine } from '../helpers/realEngine';
 import { DuckDbEngine } from '../../src/services/DuckDbEngine';
 import { TableManager } from '../../src/services/TableManager';
 
@@ -30,14 +30,8 @@ function withTimeout<T>(p: Promise<T>, ms = 20_000): Promise<T> {
   ]);
 }
 
-/** Kill the current worker the way a WASM crash / OOM would (not via cancel()). */
-async function crashWorker(engine: DuckDbEngine): Promise<void> {
-  const worker = (engine as any).worker;
-  expect(worker).toBeTruthy();
-  await worker.terminate();
-  // Let the 'exit' event reach the engine
-  await new Promise(r => setTimeout(r, 50));
-}
+/** Kill the current worker the way a crash / OOM would (not via cancel()). */
+const crashWorker = crashEngine;
 
 describe('DuckDbEngine recovery', () => {
   let engine: DuckDbEngine;

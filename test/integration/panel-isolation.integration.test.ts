@@ -16,7 +16,7 @@ import { join } from 'path';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import * as vscode from 'vscode';
-import { createRealEngine, flush } from '../helpers/realEngine';
+import { crashEngine, createRealEngine, flush } from '../helpers/realEngine';
 import { FakeWebviewPanel, fakeMemento, installFakePanels } from '../helpers/fakeWebview';
 import { DuckDbEngine } from '../../src/services/DuckDbEngine';
 import { TableManager } from '../../src/services/TableManager';
@@ -330,7 +330,7 @@ describe('Panels sharing one DuckDB engine', () => {
       const p = await openPreview(a);
       const ws = await openWorkspace(c);
 
-      await (engine as any).worker.terminate(); // simulate WASM crash / OOM
+      await crashEngine(engine); // as a crash / running out of memory would
 
       await vi.waitFor(async () => {
         expect(await p.fetchRows()).toEqual([['1', 'a']]);

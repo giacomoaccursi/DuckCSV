@@ -15,6 +15,13 @@ const ROOT = join(__dirname, '..', '..');
 
 export const DUCKDB_DIST = join(ROOT, 'node_modules', '@duckdb', 'duckdb-wasm', 'dist');
 export const WORKER_BUNDLE = join(ROOT, 'node_modules', '.cache', 'duckcsv-test', 'duckdb-worker.js');
+export const NATIVE_BUNDLE = join(ROOT, 'node_modules', '.cache', 'duckcsv-test', 'duckdb-native.js');
+
+/**
+ * The engine the tests run on: DuckDB-WASM (default) or native DuckDB
+ * (DUCKCSV_TEST_ENGINE=native). The whole suite runs on both in CI.
+ */
+export const TEST_ENGINE: 'wasm' | 'native' = process.env.DUCKCSV_TEST_ENGINE === 'native' ? 'native' : 'wasm';
 
 /** Bundled extensions downloaded by test/globalSetup.ts (scripts/fetch-duckdb-extensions.js). */
 export const EXTENSIONS_DIR = join(ROOT, 'vendor', 'duckdb-extensions');
@@ -51,14 +58,38 @@ export function bundleWorker(): string {
   return WORKER_BUNDLE;
 }
 
+let nativeBundled = false;
+
+/** Bundle the current native process source (once per test file). */
+export function bundleNative(): string {
+  if (!nativeBundled) {
+    mkdirSync(join(NATIVE_BUNDLE, '..'), { recursive: true });
+    buildSync({
+      entryPoints: [join(ROOT, 'src', 'workers', 'duckdb-native.ts')],
+      bundle: true,
+      platform: 'node',
+      format: 'cjs',
+      outfile: NATIVE_BUNDLE,
+      external: ['@duckdb/node-api'],
+      logLevel: 'silent',
+    });
+    nativeBundled = true;
+  }
+  return NATIVE_BUNDLE;
+}
+
 /**
- * Create a real DuckDbEngine backed by the bundled worker, configured like the
- * extension (bundled extensions + private cache) but guaranteed offline.
+ * Create a real DuckDbEngine backed by the bundled worker (or native process,
+ * see TEST_ENGINE), configured like the extension (bundled extensions +
+ * private cache) but guaranteed offline.
  */
 export function createRealEngine(options: Partial<ConstructorParameters<typeof DuckDbEngine>[0]> = {}): DuckDbEngine {
   // Its own cache directory unless the test passes one: removed with the engine
   const ownCache = options.cacheDir === undefined ? tempCacheDir() : undefined;
   const engine = new DuckDbEngine({
+    kind: TEST_ENGINE,
+    // Two threads each: test files run side by side, each with its engines
+    ...(TEST_ENGINE === 'native' ? { nativePath: bundleNative(), threads: 2 } : {}),
     workerPath: bundleWorker(),
     wasmDir: DUCKDB_DIST,
     extensionsDir: EXTENSIONS_DIR,
@@ -71,6 +102,21 @@ export function createRealEngine(options: Partial<ConstructorParameters<typeof D
     engine.dispose = () => { dispose(); removeTempDir(ownCache); };
   }
   return engine;
+}
+
+/**
+ * Stop the engine's worker thread (DuckDB-WASM) or process (native) the way a
+ * crash or running out of memory would, not via cancel(); returns once the
+ * engine has seen it.
+ */
+export async function crashEngine(engine: DuckDbEngine): Promise<void> {
+  const host = (engine as any).worker;
+  if (!host) { throw new Error('no worker running'); }
+  host.stop();
+  for (const started = Date.now(); (engine as any).worker === host;) {
+    if (Date.now() - started > 10_000) { throw new Error('the engine did not see its worker stop'); }
+    await new Promise(r => setTimeout(r, 10));
+  }
 }
 
 /** Wait until every query queued so far on the worker has been processed. */

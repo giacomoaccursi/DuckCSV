@@ -47,7 +47,8 @@ const pq = (name: string) => join(PARQUET_DIR, `${name}.parquet`);
 
 const engines: DuckDbEngine[] = [];
 function engine(options: Parameters<typeof createRealEngine>[0] = {}): DuckDbEngine {
-  const e = createRealEngine(options);
+  // DuckDB-WASM's extensions (native DuckDB has them built in)
+  const e = createRealEngine({ kind: 'wasm', ...options });
   engines.push(e);
   return e;
 }

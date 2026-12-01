@@ -234,7 +234,8 @@ describe('Nested values', () => {
 
   it('without the json extension the pages still come, as text only', async () => {
     // No bundled extensions: a CSV, and a query that makes nested values
-    const bare = createRealEngine({ extensionsDir: join(tmpdir(), 'duckcsv-no-such-extensions') });
+    // DuckDB-WASM without its bundled extensions (native DuckDB has json built in)
+    const bare = createRealEngine({ kind: 'wasm', extensionsDir: join(tmpdir(), 'duckcsv-no-such-extensions') });
     try {
       path = join(tmp, 'flat.csv');
       require('fs').writeFileSync(path, 'id\n1\n2\n');

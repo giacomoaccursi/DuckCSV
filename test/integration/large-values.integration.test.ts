@@ -148,8 +148,8 @@ describe('Cells with very large values', () => {
     const page = (await p.fetchPage(0, 10))!;
     await p.send({ type: 'deleteRows', rowids: page.rowids.slice(1, 3) });
     const exports: string[] = [];
-    const exportParquet = engine.exportParquet.bind(engine);
-    vi.spyOn(engine, 'exportParquet').mockImplementation(async (q: string, o: any) => { exports.push(q); return exportParquet(q, o); });
+    const writeParquet = engine.writeParquet.bind(engine);
+    vi.spyOn(engine, 'writeParquet').mockImplementation(async (q: string, path: string, o: any) => { exports.push(q); return writeParquet(q, path, o); });
     await p.send({ type: 'save' });
     expect(p.last('error')).toBeUndefined();
     expect(exports).toHaveLength(1);
@@ -169,8 +169,8 @@ describe('Cells with very large values', () => {
     const exports: string[] = [];
     const query = engine.query.bind(engine);
     vi.spyOn(engine, 'query').mockImplementation(async (sql: string, ...rest: any[]) => { queries.push(sql); return query(sql, ...rest); });
-    const exportParquet = engine.exportParquet.bind(engine);
-    vi.spyOn(engine, 'exportParquet').mockImplementation(async (q: string, o: any) => { exports.push(q); return exportParquet(q, o); });
+    const writeParquet = engine.writeParquet.bind(engine);
+    vi.spyOn(engine, 'writeParquet').mockImplementation(async (q: string, path: string, o: any) => { exports.push(q); return writeParquet(q, path, o); });
     await p.send({ type: 'save' });
     expect(p.last('error')).toBeUndefined();
     // never compacted to save (it could renumber rowids)

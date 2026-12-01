@@ -415,7 +415,7 @@ describe('Save safety', () => {
       const target = join(tmp, 'out.parquet');
       writeFileSync(target, 'previous parquet bytes');
       const p = await open(path);
-      vi.spyOn(engine, 'exportParquet').mockRejectedValue(new Error('parquet failed'));
+      vi.spyOn(engine, 'writeParquet').mockRejectedValue(new Error('parquet failed'));
       chooseSaveAs(target, 'parquet');
 
       await p.send({ type: 'saveAs' });

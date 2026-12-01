@@ -65,6 +65,9 @@ class RealWorkerEngine {
 
   cancel(): void { /* not needed */ }
 
+  /** The DuckDB-WASM worker (see TableExporter) */
+  async engineKind(): Promise<'wasm'> { return 'wasm'; }
+
   async dispose(): Promise<void> { await this.worker?.terminate(); }
 }
 

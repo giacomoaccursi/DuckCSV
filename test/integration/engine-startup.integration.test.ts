@@ -11,7 +11,7 @@ import { join } from 'path';
 import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import * as vscode from 'vscode';
-import { createRealEngine, flush } from '../helpers/realEngine';
+import { createRealEngine, flush, TEST_ENGINE } from '../helpers/realEngine';
 import { FakeWebviewPanel, fakeMemento, installFakePanels } from '../helpers/fakeWebview';
 import { DuckDbEngine } from '../../src/services/DuckDbEngine';
 import { QueryHistoryService } from '../../src/services/QueryHistoryService';
@@ -54,7 +54,7 @@ describe('DuckDB starts with the panel', () => {
     const first = (engine as any).initPromise;
     engine.start();
     expect((engine as any).initPromise).toBe(first);
-    const broken = createRealEngine({ wasmDir: join(tmp, 'missing') });
+    const broken = createRealEngine(TEST_ENGINE === 'native' ? { nativePath: join(tmp, 'missing.js') } : { wasmDir: join(tmp, 'missing') });
     expect(() => broken.start()).not.toThrow();
     await expect(broken.query('SELECT 1')).rejects.toThrow();
     broken.dispose();

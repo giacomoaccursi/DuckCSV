@@ -1,8 +1,11 @@
 /**
- * DuckDB Engine — proxy to a worker thread running DuckDB WASM.
+ * DuckDB Engine — proxy to DuckDB running outside the extension host's
+ * thread: natively in a child process (see workers/duckdb-native.ts), or
+ * DuckDB-WASM in a worker thread (workers/duckdb-worker.ts) where the native
+ * library isn't available. Both speak the same messages.
  *
- * All queries are executed in a separate thread so the extension host
- * stays responsive. Supports cancellation by terminating the worker.
+ * All queries are executed elsewhere so the extension host stays
+ * responsive. Supports cancellation by stopping the worker or process.
  *
  * A single engine is shared by every panel. When the worker goes away
  * (cancel() or an unexpected crash) every in-memory table is lost, so the
@@ -11,9 +14,12 @@
 
 import * as vscode from 'vscode';
 import { Worker } from 'worker_threads';
+import { fork } from 'child_process';
+import { writeFile } from 'fs/promises';
 import { join } from 'path';
 import { IQueryEngine, EngineRestartReason } from './IQueryEngine';
 import { describeSql, log, SLOW_QUERY_MS } from '../shared/log';
+import { countSqlStatements } from '../shared/sqlStatements';
 
 export interface QueryResponse {
   columns: string[];
@@ -23,7 +29,16 @@ export interface QueryResponse {
   error?: string;
 }
 
+/** Which DuckDB runs the queries: 'auto' is native when it starts, DuckDB-WASM otherwise. */
+export type EngineKind = 'native' | 'wasm';
+
 export interface DuckDbEngineOptions {
+  /** Which DuckDB (default 'wasm'; the extension uses 'auto'). */
+  kind?: EngineKind | 'auto';
+  /** Path of the bundled native process script (default: dist/duckdb-native.js next to this file). */
+  nativePath?: string;
+  /** Threads native DuckDB uses (default: every core but one). */
+  threads?: number;
   /** Path of the bundled worker script (default: dist/duckdb-worker.js next to this file). */
   workerPath?: string;
   /** Directory containing the DuckDB WASM bundles (default: same directory as this file). */
@@ -60,13 +75,64 @@ export const WORKER_CRASHED_MESSAGE = 'DuckDB worker stopped unexpectedly';
 
 type Pending = { resolve: (r: any) => void; reject: (e: Error) => void };
 
+/** A worker thread or a child process, seen the same way. */
+interface Host {
+  post(msg: object): void;
+  onMessage(listener: (msg: any) => void): void;
+  onError(listener: (err: Error) => void): void;
+  onExit(listener: () => void): void;
+  stop(): void;
+}
+
+function workerHost(path: string): Host {
+  const worker = new Worker(path);
+  return {
+    post: msg => worker.postMessage(msg),
+    onMessage: l => { worker.on('message', l); },
+    onError: l => { worker.on('error', l); },
+    onExit: l => { worker.on('exit', l); },
+    stop: () => { void worker.terminate(); },
+  };
+}
+
+function processHost(path: string): Host {
+  const child = fork(path, [], {
+    // Not the extension host's debugger flags; run as Node under VS Code's Electron
+    execArgv: [],
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+    serialization: 'advanced', // Uint8Array as bytes
+    stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
+  });
+  return {
+    post: msg => { if (child.connected) { child.send(msg); } },
+    onMessage: l => { child.on('message', l); },
+    onError: l => { child.on('error', l); },
+    onExit: l => { child.on('exit', l); },
+    // Closing its channel makes it end at once, removing its spill folder (a
+    // kill on Windows ends it without running anything); killed if it doesn't
+    stop: () => {
+      if (child.connected) { child.disconnect(); }
+      const timer = setTimeout(() => { if (child.exitCode === null && child.signalCode === null) { child.kill(); } }, 2000);
+      timer.unref();
+      child.once('exit', () => clearTimeout(timer));
+    },
+  };
+}
+
 export class DuckDbEngine implements vscode.Disposable, IQueryEngine {
+  private readonly requestedKind: EngineKind | 'auto';
+  private readonly nativePath: string;
+  private readonly threads?: number;
   private readonly workerPath: string;
   private readonly wasmDir: string;
   private readonly extensionsDir: string;
   private readonly cacheDir?: string;
   private readonly extensionRepository?: string;
-  private worker: Worker | null = null;
+  private worker: Host | null = null;
+  /** What runs the queries; 'auto' becomes 'wasm' for good once native failed to start */
+  private kind: EngineKind | 'auto';
+  /** The kind of the running (or starting) worker */
+  private runningKind: EngineKind | undefined;
   private initPromise: Promise<void> | null = null;
   private rejectInit: ((e: Error) => void) | null = null;
   private nextId = 1;
@@ -77,6 +143,10 @@ export class DuckDbEngine implements vscode.Disposable, IQueryEngine {
   private disposed = false;
 
   constructor(options: DuckDbEngineOptions = {}) {
+    this.requestedKind = options.kind ?? 'wasm';
+    this.kind = this.requestedKind;
+    this.nativePath = options.nativePath ?? join(__dirname, 'duckdb-native.js');
+    this.threads = options.threads;
     this.workerPath = options.workerPath ?? join(__dirname, 'duckdb-worker.js');
     this.wasmDir = options.wasmDir ?? __dirname;
     this.extensionsDir = options.extensionsDir ?? join(__dirname, 'extensions');
@@ -133,8 +203,15 @@ export class DuckDbEngine implements vscode.Disposable, IQueryEngine {
    * comments, or at the end, doesn't count).
    */
   async countStatements(sql: string): Promise<number> {
+    if (await this.engineKind() === 'native') { return countSqlStatements(sql); }
     const result = await this.send<QueryResponse>(this.pending, id => ({ type: 'countStatements', id, sql }));
     return Number(result.rows[0][0]);
+  }
+
+  /** Which DuckDB runs the queries (starting it if needed). */
+  async engineKind(): Promise<EngineKind> {
+    await this.ensureReady();
+    return this.runningKind ?? 'wasm';
   }
 
   /**
@@ -180,6 +257,25 @@ export class DuckDbEngine implements vscode.Disposable, IQueryEngine {
     }));
   }
 
+  /**
+   * The rows of `query` written as a Parquet file at `path` (a new file).
+   * Native DuckDB writes it itself; DuckDB-WASM's bytes are written here.
+   */
+  async writeParquet(
+    query: string,
+    path: string,
+    options: { compression?: string; rowGroupSize?: number; keyValue?: [string, string][]; pieces?: string[] } = {}
+  ): Promise<void> {
+    if (await this.engineKind() === 'native') {
+      await this.send(this.pending, id => ({
+        type: 'writeParquet', id, query, path, compression: options.compression ?? 'ZSTD',
+        rowGroupSize: options.rowGroupSize, keyValue: options.keyValue, pieces: options.pieces,
+      }));
+      return;
+    }
+    await writeFile(path, await this.exportParquet(query, options), { flag: 'wx' });
+  }
+
   // ─── Internal ──────────────────────────────────────────────────────────────
 
   private async send<T>(map: Map<number, Pending>, build: (id: number) => object): Promise<T> {
@@ -193,7 +289,7 @@ export class DuckDbEngine implements vscode.Disposable, IQueryEngine {
       if (!this.worker || this.initPromise !== ready) { reject(new Error(QUERY_CANCELLED_MESSAGE)); return; }
       const id = this.nextId++;
       map.set(id, { resolve, reject });
-      this.worker.postMessage(build(id));
+      this.worker.post(build(id));
     });
   }
 
@@ -210,24 +306,39 @@ export class DuckDbEngine implements vscode.Disposable, IQueryEngine {
     if (this.disposed) { return Promise.reject(new Error('DuckDB engine disposed')); }
     if (!this.initPromise) {
       const started = Date.now();
-      this.initPromise = this.spawnWorker();
-      this.initPromise.then(() => log(`DuckDB started in ${Date.now() - started} ms`), () => undefined);
+      const kind = this.kind;
+      const init: Promise<void> = kind === 'auto'
+        ? this.spawnWorker('native').catch((err: unknown) => {
+          // Stopped or disposed while starting: that, not a fallback
+          if (this.disposed || (err instanceof Error && err.message === QUERY_CANCELLED_MESSAGE)) { throw err; }
+          // No native library for this platform (or it can't load): DuckDB-WASM from now on
+          log(`native DuckDB unavailable, using DuckDB-WASM: ${err instanceof Error ? err.message.split('\n')[0] : err}`);
+          this.kind = 'wasm';
+          this.initPromise = init; // the native process's exit cleared it
+          return this.spawnWorker('wasm');
+        })
+        : this.spawnWorker(kind);
+      this.initPromise = init;
+      init.then(() => log(`DuckDB (${this.runningKind}) started in ${Date.now() - started} ms`), () => undefined);
     }
     return this.initPromise;
   }
 
-  private spawnWorker(): Promise<void> {
+  private spawnWorker(kind: EngineKind): Promise<void> {
     return new Promise<void>((resolve, reject) => {
-      const worker = new Worker(this.workerPath);
+      const worker = kind === 'native' ? processHost(this.nativePath) : workerHost(this.workerPath);
       this.worker = worker;
+      this.runningKind = kind;
       this.rejectInit = reject;
+      let ready = false;
       // Every handler below ignores events from a worker that has been replaced
       const isCurrent = () => this.worker === worker;
 
-      worker.on('message', (msg: any) => {
+      worker.onMessage((msg: any) => {
         if (!isCurrent()) { return; }
 
         if (msg.type === 'ready') {
+          ready = true;
           this.rejectInit = null;
           this.bundledExtensions = new Set(msg.bundledExtensions ?? []);
           resolve();
@@ -237,7 +348,7 @@ export class DuckDbEngine implements vscode.Disposable, IQueryEngine {
         if (msg.type === 'initError') {
           this.rejectInit = null;
           this.resetWorkerState();
-          void worker.terminate();
+          worker.stop();
           reject(new Error(msg.error));
           return;
         }
@@ -256,7 +367,7 @@ export class DuckDbEngine implements vscode.Disposable, IQueryEngine {
         }
       });
 
-      worker.on('error', (err) => {
+      worker.onError((err) => {
         if (!isCurrent()) { return; }
         // 'exit' always follows 'error'; reject now with the real error
         this.rejectInit?.(err);
@@ -264,23 +375,25 @@ export class DuckDbEngine implements vscode.Disposable, IQueryEngine {
         this.rejectAllPending(err);
       });
 
-      worker.on('exit', () => {
+      worker.onExit(() => {
         // Intentional terminations already replaced/cleared this.worker
         if (!isCurrent()) { return; }
         const err = new Error(WORKER_CRASHED_MESSAGE);
         this.rejectInit?.(err);
         this.resetWorkerState();
         this.rejectAllPending(err);
-        this.notifyRestart('crashed');
+        // Stopped before it was ready: it held no tables, nothing to reload
+        if (ready) { this.notifyRestart('crashed'); }
       });
 
       // Send init message with WASM directory
-      worker.postMessage({
+      worker.post({
         type: 'init',
         wasmDir: this.wasmDir,
         extensionsDir: this.extensionsDir,
         cacheDir: this.cacheDir,
         extensionRepository: this.extensionRepository,
+        threads: this.threads,
       });
     });
   }
@@ -289,7 +402,7 @@ export class DuckDbEngine implements vscode.Disposable, IQueryEngine {
     const worker = this.worker;
     const rejectInit = this.rejectInit;
     this.resetWorkerState();
-    if (worker) { void worker.terminate(); }
+    if (worker) { worker.stop(); }
     rejectInit?.(err);
     this.rejectAllPending(err);
   }

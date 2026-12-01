@@ -175,7 +175,8 @@ export class TableExporter {
   private async inPositionOrder(meta: TableMeta, columns: string, splitFromBytes?: number): Promise<string[]> {
     const q = SqlBuilder.quote;
     const table = q(meta.name);
-    const bytes = this.tableManager.loadedBytes(meta.name);
+    // Native DuckDB sorts and writes any table in one go (spilling to disk): no pieces
+    const bytes = await this.engine.engineKind() === 'native' ? 0 : this.tableManager.loadedBytes(meta.name);
     const rows = Math.max(1, meta.rowCount);
     if (!meta.rowPosColumn || meta.inOrder !== false) {
       if (splitFromBytes === undefined || bytes < splitFromBytes) { return [`SELECT ${columns} FROM ${table}`]; }
@@ -212,8 +213,8 @@ export class TableExporter {
     const columns = meta.headers.map(h => SqlBuilder.quote(h)).join(', ');
     const pieces = await this.inPositionOrder(meta, columns);
     // The same compression, row groups and key-value metadata as the file loaded (if it was a Parquet file)
-    const buffer = await this.engine.exportParquet(pieces[0], { ...(meta.parquet ?? {}), pieces: pieces.length > 1 ? pieces : undefined });
-    await writeFileAtomic(outputPath, write => write(buffer));
+    await replaceFileAtomic(outputPath, tmp =>
+      this.engine.writeParquet(pieces[0], tmp, { ...(meta.parquet ?? {}), pieces: pieces.length > 1 ? pieces : undefined }));
   }
 
   /** Export a table to the given path, choosing format based on file extension. */
