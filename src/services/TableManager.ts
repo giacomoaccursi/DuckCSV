@@ -1019,13 +1019,35 @@ export class TableManager {
     if (!view) { return { rows: [], rowids: [], filteredCount: 0 }; } // superseded
 
     const viewName = view.viewName;
+    const select = SqlBuilder.selectAsText(headers, 't', CELL_TEXT_LIMIT, this.shownTextOf(meta));
+    // Joined to the view, the table is scanned from the page's lowest rowid to
+    // its highest: next to a row put back by undo or inserted (stored last),
+    // every page scanned the whole table (75 ms a page on 1M rows, against
+    // 9). A page that is a few runs of rowids is read by those ranges; one
+    // spread over the table (sorted, searched) is joined: thousands of rowids
+    // in an IN list took DuckDB seconds.
+    const keys = (await this.engine.query(
+      `SELECT v.__rid, v.__key FROM ${this.viewRange(viewName, params.offset, params.offset + params.limit)} ORDER BY v.__pos`
+    )).rows;
+    if (runsOf(keys.map(k => Number(k[1]))) > PAGE_RANGES_MAX) {
+      const result = await this.queryPage(tableName, nestedColumns, params.limit, (json, from, count) =>
+        `SELECT v.__rid, ${select}${json(headers, 't')} ` +
+        `FROM ${this.viewRange(viewName, params.offset + from, params.offset + from + count)} ` +
+        `JOIN ${this.q(tableName)} t ON t.rowid = v.__key ORDER BY v.__pos`
+      );
+      return { ...this.splitPage(result.rows, headers.length, result.nestedColumns), filteredCount: view.totalRows };
+    }
     const result = await this.queryPage(tableName, nestedColumns, params.limit, (json, from, count) =>
-      `SELECT v.__rid, ${SqlBuilder.selectAsText(headers, 't', CELL_TEXT_LIMIT, this.shownTextOf(meta))}${json(headers, 't')} ` +
-      `FROM ${this.viewRange(viewName, params.offset + from, params.offset + from + count)} ` +
-      `JOIN ${this.q(tableName)} t ON t.rowid = v.__key ORDER BY v.__pos`
+      `SELECT t.rowid, ${select}${json(headers, 't')} ` +
+      `FROM ${this.q(tableName)} t WHERE ${SqlBuilder.idsIn('t.rowid', keys.slice(from, from + count).map(k => Number(k[1])))}`
     );
-
-    return { ...this.splitPage(result.rows, headers.length, result.nestedColumns), filteredCount: view.totalRows };
+    // In the view's order, each with its row id
+    const byKey = new Map(result.rows.map(r => [Number(r[0]), r]));
+    const rows = keys.flatMap(([rid, key]) => {
+      const row = byKey.get(Number(key));
+      return row ? [[rid, ...row.slice(1)]] : [];
+    });
+    return { ...this.splitPage(rows, headers.length, result.nestedColumns), filteredCount: view.totalRows };
   }
 
   /** Whether to_json can be used (json extension bundled); pages are text only otherwise. */
@@ -2314,3 +2336,16 @@ export const MAX_REGROUP_BYTES = 64 * 1024 * 1024;
  * shared by all panels, since compacting acts on every table at once.
  */
 const LOADED_TABLE_BYTES = new Map<string, number>();
+
+/** At most this many runs of consecutive rowids, a page is read by ranges (see getPage). */
+const PAGE_RANGES_MAX = 32;
+
+/** How many runs of consecutive numbers `ids` make. */
+function runsOf(ids: number[]): number {
+  const sorted = [...ids].sort((a, b) => a - b);
+  let runs = 0;
+  for (let i = 0; i < sorted.length; i++) {
+    if (i === 0 || sorted[i] !== sorted[i - 1] + 1) { runs++; }
+  }
+  return runs;
+}
