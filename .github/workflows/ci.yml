@@ -36,3 +36,36 @@ jobs:
       - run: npm test
         env:
           DUCKCSV_TEST_ENGINE: ${{ matrix.engine }}
+
+  # Each platform's VSIX as users get it: the native library downloaded the way
+  # the release job does it, packaged, and started from the unpacked VSIX
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    name: package (${{ matrix.os }})
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - run: npm ci
+
+      - run: npm run package
+
+      - name: Package this platform's VSIX
+        shell: bash
+        run: |
+          TARGET=$(node -p "process.platform + '-' + process.arch")
+          echo "TARGET=$TARGET" >> "$GITHUB_ENV"
+          rm -rf "node_modules/@duckdb/node-bindings-$TARGET"
+          node scripts/prepare-native-binding.js "$TARGET"
+          npx @vscode/vsce package --target "$TARGET" -o "duckcsv-$TARGET.vsix"
+
+      - name: Start native DuckDB from the VSIX
+        run: node scripts/smoke-native-vsix.js duckcsv-${{ env.TARGET }}.vsix ${{ env.TARGET }}

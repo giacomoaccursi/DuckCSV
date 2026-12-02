@@ -14,8 +14,8 @@
 'use strict';
 
 const { execFileSync } = require('child_process');
-const { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } = require('fs');
-const { join } = require('path');
+const { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } = require('fs');
+const { basename, dirname, join } = require('path');
 const { tmpdir } = require('os');
 
 const TARGETS = ['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64', 'win32-arm64', 'win32-x64'];
@@ -57,9 +57,12 @@ try {
   const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
   const out = execFileSync(npm, ['pack', `${name}@${version}`, '--pack-destination', work, '--silent'], { encoding: 'utf8', shell: process.platform === 'win32' });
   const tarball = join(work, out.trim().split('\n').pop());
+  // Unpacked where it is, by its name: GNU tar (Git's, first on Windows CI)
+  // reads "C:\…" as a remote host; then copied (the temp folder can be on another drive)
+  execFileSync('tar', ['-xzf', basename(tarball)], { cwd: work });
   rmSync(dest, { recursive: true, force: true });
-  mkdirSync(dest, { recursive: true });
-  execFileSync('tar', ['-xzf', tarball, '-C', dest, '--strip-components=1']);
+  mkdirSync(dirname(dest), { recursive: true });
+  cpSync(join(work, 'package'), dest, { recursive: true });
   console.log(`${name}@${version} → node_modules`);
 } finally {
   rmSync(work, { recursive: true, force: true });
