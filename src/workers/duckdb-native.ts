@@ -212,16 +212,19 @@ async function writeParquet(msg: ParquetRequest & { path: string }): Promise<voi
 /** The same, as the file's bytes (the WASM worker's interface). */
 async function exportParquet(msg: ParquetRequest): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), 'duckcsv-export-'));
+  let buffer: Uint8Array | null = null;
+  let error: string | undefined;
   try {
     const path = join(dir, 'export.parquet');
     await writeParquet({ ...msg, path });
-    const buffer = new Uint8Array(readFileSync(path));
-    reply({ id: msg.id, type: 'parquetBuffer', buffer });
+    buffer = new Uint8Array(readFileSync(path));
   } catch (err: unknown) {
-    reply({ id: msg.id, type: 'parquetBuffer', buffer: null, error: err instanceof Error ? err.message : 'Parquet export failed' });
+    error = err instanceof Error ? err.message : 'Parquet export failed';
   } finally {
     try { rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); } catch { /* best effort */ }
   }
+  // Only after cleanup: once the export resolves, no temporary file is left
+  reply({ id: msg.id, type: 'parquetBuffer', buffer, error });
 }
 
 // ─── Compacting ──────────────────────────────────────────────────────────────
