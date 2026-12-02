@@ -69,9 +69,24 @@ describe('Selection Stats', () => {
     tm = new TableManager(engine as any);
   });
 
+  const parquetPath = join(__dirname, '..', '..', 'test-data-sel-stats.parquet');
+
   afterEach(() => {
     engine.dispose();
     try { unlinkSync(csvPath); } catch {}
+    try { unlinkSync(parquetPath); } catch {}
+  });
+
+  // DuckDB-WASM gives a DECIMAL's digits without its scale: 1.25 read as 125,
+  // a selection of prices (a Parquet file's DECIMAL) summed 100 times too much
+  it('DECIMAL columns: the values, not their digits (1.25, not 125)', async () => {
+    await engine.query(
+      `COPY (SELECT 'A' AS name, CAST(1.25 AS DECIMAL(10,2)) AS price UNION ALL SELECT 'B', 2.50 UNION ALL SELECT 'C', NULL) ` +
+      `TO '${parquetPath.replace(/\\/g, '/')}' (FORMAT PARQUET)`
+    );
+    await tm.loadTable({ fsPath: parquetPath } as any, 'test');
+    const stats = await tm.getSelectionStats('test', [1], 0, 2, {}, { columnIndex: -1, direction: 'none' }, '');
+    expect(stats).toMatchObject({ count: 3, hasNumeric: true, sum: 3.75, avg: 1.875, min: 1.25, max: 2.5 });
   });
 
   it('computes sum/avg/min/max on a BIGINT column', async () => {

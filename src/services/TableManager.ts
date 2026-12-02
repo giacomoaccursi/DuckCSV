@@ -1421,13 +1421,14 @@ export class TableManager {
       source = `(SELECT t.* FROM ${this.viewRange(view.viewName, startRow, endRow + 1)} JOIN ${this.q(tableName)} t ON t.rowid = v.__key) ranked`;
     }
 
-    // Build aggregate expressions
+    // Build aggregate expressions. As DOUBLE: DuckDB-WASM gives a DECIMAL's
+    // digits without its scale (1.25 read as 125: sums 100 times too large)
     const aggParts: string[] = [];
     for (const col of numericCols) {
       const colQ = this.q(headers[col]);
-      aggParts.push(`SUM(${colQ})`);
-      aggParts.push(`MIN(${colQ})`);
-      aggParts.push(`MAX(${colQ})`);
+      aggParts.push(`CAST(SUM(${colQ}) AS DOUBLE)`);
+      aggParts.push(`CAST(MIN(${colQ}) AS DOUBLE)`);
+      aggParts.push(`CAST(MAX(${colQ}) AS DOUBLE)`);
       aggParts.push(`COUNT(${colQ})`);
     }
 
