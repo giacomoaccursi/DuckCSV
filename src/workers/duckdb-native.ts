@@ -11,7 +11,7 @@
  */
 
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'fs';
-import { cpus, tmpdir } from 'os';
+import { cpus, tmpdir, totalmem } from 'os';
 import { join } from 'path';
 import type { DuckDBConnection, DuckDBInstance, DuckDBValue } from '@duckdb/node-api';
 
@@ -137,6 +137,9 @@ async function initialize(threads?: number): Promise<string[]> {
   instance = await Instance.create(':memory:', {
     // One core left for VS Code (unless told otherwise: tests run many engines at once)
     threads: String(threads && threads > 0 ? threads : Math.max(1, cpus().length - 1)),
+    // At most half the memory, the rest spilled to disk (DuckDB's default,
+    // 80%, for each VS Code window's process: two could take more than there is)
+    memory_limit: `${Math.max(256, Math.floor(totalmem() / 2 / 1048576))}MiB`,
     temp_directory: spillDir,
     // json, parquet and icu are built in: never download anything (offline,
     // nothing written to the user's ~/.duckdb); another extension fails at once

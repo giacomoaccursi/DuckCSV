@@ -12,7 +12,7 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { join } from 'path';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'fs';
-import { tmpdir } from 'os';
+import { tmpdir, totalmem } from 'os';
 import { bundleNative, crashEngine, createRealEngine } from '../helpers/realEngine';
 import { DuckDbEngine } from '../../src/services/DuckDbEngine';
 
@@ -32,6 +32,17 @@ describe('Which DuckDB runs the queries', () => {
     await crashEngine(e);
     expect(await e.engineKind()).toBe('native');
     expect((await e.query('SELECT 41 + 1')).rows[0][0]).toBe('42');
+  });
+
+  // DuckDB takes up to 80% of the memory by default: each VS Code window has
+  // its own process, two windows could take more than there is
+  it('native DuckDB uses at most half the memory (spilling to disk beyond)', async () => {
+    const e = engine({ kind: 'native', nativePath: bundleNative(), threads: 2 });
+    const limit = String((await e.query(`SELECT current_setting('memory_limit')`)).rows[0][0]);
+    const [, value, unit] = /^([\d.]+)\s*(KiB|MiB|GiB|TiB)$/.exec(limit) ?? [];
+    const bytes = Number(value) * 1024 ** (['KiB', 'MiB', 'GiB', 'TiB'].indexOf(unit) + 1);
+    expect(bytes / (totalmem() / 2)).toBeGreaterThan(0.95);
+    expect(bytes / (totalmem() / 2)).toBeLessThan(1.05);
   });
 
   // Ending, the process waited for DuckDB's threads: for the running query
