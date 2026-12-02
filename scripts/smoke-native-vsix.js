@@ -26,10 +26,12 @@ const work = mkdtempSync(join(tmpdir(), 'duckcsv-smoke-'));
 const cleanUp = () => rmSync(work, { recursive: true, force: true, maxRetries: 10 });
 
 try {
-  // A VSIX is a zip: PowerShell on Windows (needs the .zip name), unzip elsewhere
+  // A VSIX is a zip. On Windows, Windows' own tar (bsdtar, which reads zips;
+  // not Git's GNU tar, first on CI's PATH), on a copy in the folder; unzip elsewhere
   if (process.platform === 'win32') {
     copyFileSync(vsix, join(work, 'package.zip'));
-    execFileSync('powershell', ['-NoProfile', '-Command', 'Expand-Archive -LiteralPath package.zip -DestinationPath .'], { cwd: work });
+    const tar = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
+    execFileSync(tar, ['-xf', 'package.zip'], { cwd: work });
   } else {
     execFileSync('unzip', ['-q', vsix, '-d', work]);
   }
