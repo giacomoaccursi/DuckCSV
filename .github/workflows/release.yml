@@ -30,6 +30,10 @@ jobs:
         env:
           DUCKCSV_TEST_ENGINE: native
 
+      # Before the version is bumped: a token that can't publish stops the release here
+      - name: Check the Open VSX token
+        run: npx ovsx verify-pat giacomoaccursi -p "${{ secrets.OVSX_TOKEN }}"
+
       - name: Bump patch version
         id: bump
         run: |
@@ -85,6 +89,12 @@ jobs:
   publish:
     needs: [version, package]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      # Marketplace Trusted Publishing: GitHub's OIDC token instead of a PAT
+      # (global Azure DevOps PATs were retired on 2026-12-01). The publisher's
+      # policy names this repository and release.yml.
+      id-token: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -99,13 +109,13 @@ jobs:
           pattern: vsix-*
           merge-multiple: true
 
+      # One package per call (each takes its own OIDC token); a failure fails
+      # the release instead of passing unnoticed
       - name: Publish to VS Code Marketplace
-        run: npx @vscode/vsce publish --packagePath duckcsv-*.vsix || true
-        env:
-          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+        run: for f in duckcsv-*.vsix; do npx @vscode/vsce publish --oidc --packagePath "$f"; done
 
       - name: Publish to Open VSX
-        run: for f in duckcsv-*.vsix; do npx ovsx publish "$f" -p ${{ secrets.OVSX_TOKEN }} || true; done
+        run: for f in duckcsv-*.vsix; do npx ovsx publish "$f" -p "${{ secrets.OVSX_TOKEN }}"; done
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
