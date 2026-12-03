@@ -110,4 +110,20 @@ describe('Page requests across a change of the view', () => {
       }
     });
   }
+
+  // Pages the grid reads ahead waited in line with everything else: an edit
+  // (or its refusal) came after every page asked for — 1–2 s on a large
+  // Parquet file. They now wait for what the user does.
+  it('an edit while pages are being read is answered before the pages still waiting', async () => {
+    const first = (await p.fetchPage(0, 5))!;
+    p.clearMessages();
+    const reads = [1, 2, 3, 4].map(k => p.send({ type: 'fetchPage', requestId: 500 + k, offset: k * 1000, limit: 1000 }));
+    await p.send({ type: 'editCell', rowid: first.rowids[0], columnIndex: 1, value: 'edited' });
+    await Promise.all(reads);
+    const order = p.messages.filter(m => m.type === 'pageData' || m.type === 'cellEditConfirm')
+      .map(m => (m.type === 'pageData' ? m.requestId : 'edit'));
+    expect(order.indexOf('edit')).toBeLessThanOrEqual(1); // at most the page already being read comes first
+    expect(order.filter(x => x !== 'edit').sort()).toEqual([501, 502, 503, 504]);
+    expect((await p.fetchPage(0, 1))!.rows[0][1]).toBe('edited');
+  });
 });

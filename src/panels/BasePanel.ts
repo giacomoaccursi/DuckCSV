@@ -11,7 +11,7 @@
 
 import * as vscode from 'vscode';
 import { TableManager, TableMeta } from '../services/TableManager';
-import { DuckDbEngine, QUERY_CANCELLED_MESSAGE, WORKER_CRASHED_MESSAGE } from '../services/DuckDbEngine';
+import { atLowPriority, DuckDbEngine, QUERY_CANCELLED_MESSAGE, WORKER_CRASHED_MESSAGE } from '../services/DuckDbEngine';
 import { EngineRestartReason } from '../services/IQueryEngine';
 import { TableExporter } from '../services/TableExporter';
 import { InlineQueryManager } from '../services/InlineQueryManager';
@@ -150,7 +150,8 @@ export abstract class BasePanel {
         return;
 
       case 'fetchPage':
-        return this.handleFetchPage(message.requestId, message.offset, message.limit);
+        // Pages read ahead while scrolling: after whatever the user does (see atLowPriority)
+        return atLowPriority(() => this.handleFetchPage(message.requestId, message.offset, message.limit));
 
       case 'profileColumn':
         return this.handleProfileColumn(message.columnIndex);

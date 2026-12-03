@@ -13,6 +13,7 @@
  */
 
 import * as vscode from 'vscode';
+import { AsyncLocalStorage } from 'async_hooks';
 import { Worker } from 'worker_threads';
 import { fork } from 'child_process';
 import { writeFile } from 'fs/promises';
@@ -74,6 +75,18 @@ export const QUERY_CANCELLED_MESSAGE = 'Query cancelled';
 export const WORKER_CRASHED_MESSAGE = 'DuckDB worker stopped unexpectedly';
 
 type Pending = { resolve: (r: any) => void; reject: (e: Error) => void };
+
+const lowPriority = new AsyncLocalStorage<boolean>();
+
+/**
+ * Run `work` with its DuckDB requests at low priority: each waits until
+ * nothing else runs. For the pages the grid reads ahead while scrolling: in
+ * line with everything else, an edit (or its refusal) came after every page
+ * asked for — 1–2 s on a large Parquet file, ~0.2 s a page.
+ */
+export function atLowPriority<T>(work: () => Promise<T>): Promise<T> {
+  return lowPriority.run(true, work);
+}
 
 /** A worker thread or a child process, seen the same way. */
 interface Host {
@@ -141,6 +154,10 @@ export class DuckDbEngine implements vscode.Disposable, IQueryEngine {
   private nextId = 1;
   private pending = new Map<number, Pending>();
   private parquetPending = new Map<number, Pending>();
+  /** Requests sent and not answered yet */
+  private inFlight = 0;
+  /** Low-priority requests waiting for nothing else to run (see atLowPriority) */
+  private waitingLow: (() => void)[] = [];
   private restartListeners = new Set<(reason: EngineRestartReason) => void>();
   private bundledExtensions = new Set<string>();
   private disposed = false;
@@ -284,6 +301,9 @@ export class DuckDbEngine implements vscode.Disposable, IQueryEngine {
   private async send<T>(map: Map<number, Pending>, build: (id: number) => object): Promise<T> {
     const ready = this.ensureReady();
     await ready;
+    if (lowPriority.getStore() && (this.inFlight > 0 || this.waitingLow.length > 0)) {
+      await new Promise<void>(resolve => this.waitingLow.push(resolve));
+    }
 
     return new Promise<T>((resolve, reject) => {
       // The worker may have been terminated (and even replaced by a new one,
@@ -291,9 +311,24 @@ export class DuckDbEngine implements vscode.Disposable, IQueryEngine {
       // to the worker that was ready, so it is cancelled with it
       if (!this.worker || this.initPromise !== ready) { reject(new Error(QUERY_CANCELLED_MESSAGE)); return; }
       const id = this.nextId++;
-      map.set(id, { resolve, reject });
+      this.inFlight++;
+      map.set(id, {
+        resolve: (r: any) => { this.answered(); resolve(r); },
+        reject: (e: Error) => { this.answered(); reject(e); },
+      });
       this.worker.post(build(id));
     });
+  }
+
+  /**
+   * A request answered. Once nothing runs, the next low-priority one goes —
+   * after a turn of the event loop: the work that sent the last request
+   * (an edit runs several in a row) sends its next one first.
+   */
+  private answered(): void {
+    this.inFlight = Math.max(0, this.inFlight - 1);
+    if (this.inFlight > 0 || this.waitingLow.length === 0) { return; }
+    setImmediate(() => { if (this.inFlight === 0) { this.waitingLow.shift()?.(); } });
   }
 
   /**
@@ -385,6 +420,7 @@ export class DuckDbEngine implements vscode.Disposable, IQueryEngine {
         this.rejectInit?.(err);
         this.resetWorkerState();
         this.rejectAllPending(err);
+        this.releaseWaiting();
         // Stopped before it was ready: it held no tables, nothing to reload
         if (ready) { this.notifyRestart('crashed'); }
       });
@@ -408,6 +444,13 @@ export class DuckDbEngine implements vscode.Disposable, IQueryEngine {
     if (worker) { worker.stop(); }
     rejectInit?.(err);
     this.rejectAllPending(err);
+    this.releaseWaiting();
+  }
+
+  /** The worker is gone: waiting low-priority requests go on (and are refused with it). */
+  private releaseWaiting(): void {
+    this.inFlight = 0;
+    for (const go of this.waitingLow.splice(0)) { go(); }
   }
 
   private resetWorkerState(): void {
