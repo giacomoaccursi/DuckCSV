@@ -5,6 +5,7 @@
 
 import * as vscode from 'vscode';
 import { ColumnProfile } from '../types';
+import { shortType } from '../shared/columnTypes';
 
 export function buildProfileHtml(webview: vscode.Webview, extensionUri: vscode.Uri, profile: ColumnProfile): string {
   const styleUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, 'media', 'styles.css'));
@@ -43,6 +44,10 @@ export function buildProfileHtml(webview: vscode.Webview, extensionUri: vscode.U
       font-size: 10px;
       padding: 2px 6px;
       border-radius: 3px;
+      max-width: 60%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
       background-color: var(--vscode-badge-background, rgba(128,128,128,0.2));
       color: var(--fg-secondary);
     }
@@ -76,7 +81,7 @@ export function buildProfileHtml(webview: vscode.Webview, extensionUri: vscode.U
   <div class="profile-container">
     <div class="profile-header">
       <h2>${escapeHtml(profile.columnName)}</h2>
-      <span class="profile-type-badge">${escapeHtml(profile.columnType)}</span>
+      <span class="profile-type-badge">${escapeHtml(shortType(profile.columnType))}</span>
     </div>
 
     <div class="stats-grid">
