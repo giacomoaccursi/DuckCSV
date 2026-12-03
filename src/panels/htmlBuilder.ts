@@ -99,6 +99,10 @@ ${queryBarHtml}
     <div id="errorContainer" class="error-container hidden">
       <div class="error-message"><span id="errorText"></span></div>
     </div>
+    <div id="errorNotice" class="error-notice hidden" role="alert">
+      <span id="errorNoticeText"></span>
+      <button id="errorNoticeClose" class="error-notice-close" aria-label="Dismiss">×</button>
+    </div>
 
 ${loadingHtml}
 

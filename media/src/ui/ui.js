@@ -26,11 +26,43 @@ export function showTable() {
   toggle(dom.loadingContainer, false);
 }
 
+/**
+ * An error. With a table on screen, a notice above it — the table stays: as a
+ * panel-wide error, an edit refused (the cell put back) made the whole grid
+ * disappear until something redrew it. The panel-wide error is for a file
+ * that could not be opened (no table yet).
+ */
 export function showError(message) {
   hideLoading();
+  if (state.headers.length > 0 && dom.errorNotice) {
+    showTable();
+    showErrorNotice(message);
+    return;
+  }
   toggle(dom.tableContainer, false);
   toggle(dom.errorContainer, true);
   if (dom.errorText) { dom.errorText.textContent = message; }
+}
+
+/** How long a notice stays unless dismissed. */
+const NOTICE_MS = 12_000;
+let noticeTimer;
+
+function showErrorNotice(message) {
+  if (dom.errorNoticeText) { dom.errorNoticeText.textContent = message; }
+  toggle(dom.errorNotice, true);
+  const close = document.getElementById('errorNoticeClose');
+  if (close && !close.dataset.bound) {
+    close.dataset.bound = 'true';
+    close.addEventListener('click', hideErrorNotice);
+  }
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(hideErrorNotice, NOTICE_MS);
+}
+
+export function hideErrorNotice() {
+  clearTimeout(noticeTimer);
+  toggle(dom.errorNotice, false);
 }
 
 // ─── Stats ───────────────────────────────────────────────────────────────────

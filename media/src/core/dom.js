@@ -11,6 +11,8 @@ export const dom = {
   loadingContainer: document.getElementById('loadingContainer'),
   errorContainer: document.getElementById('errorContainer'),
   errorText: document.getElementById('errorText'),
+  errorNotice: document.getElementById('errorNotice'),
+  errorNoticeText: document.getElementById('errorNoticeText'),
   colorBtn: document.getElementById('colorBtn'),
   queryInput: document.getElementById('queryInput'),
   queryRunBtn: document.getElementById('queryRunBtn'),
