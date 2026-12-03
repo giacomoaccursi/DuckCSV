@@ -70,7 +70,10 @@ export function applyDataPage(data, { setOriginalHeaders = false, trackDirty = t
   clearSortingLock();
 
   // A query's result has its own column widths: clearing the query gives the table its own back
-  state.widthScope = data.isQueryResult ? 'query' : `table:${data.tableName || ''}`;
+  const scope = data.isQueryResult ? 'query' : `table:${data.tableName || ''}`;
+  // Other columns, or other rows altogether (a query's result, back to the table): see ui/selection.js
+  const columnsChanged = scope !== state.widthScope || !sameNames(state.headers, data.headers);
+  state.widthScope = scope;
   state.headers = data.headers;
   // A query result has its own columns: suggestions keep the file's (the next query runs on the file)
   if (setOriginalHeaders && !data.isQueryResult) {
@@ -151,7 +154,7 @@ export function applyDataPage(data, { setOriginalHeaders = false, trackDirty = t
   // the loading overlay it reads as 0 high and scrolled to the top, so the
   // rows were drawn for the wrong place and the grid looked empty)
   showTable();
-  emit('data:pageApplied');
+  emit('data:pageApplied', { columnsChanged });
   updateStats();
 
   if (restoreQueryFocus) { qInput.focus(); }
@@ -186,4 +189,8 @@ export function onRowMutation(data) {
 
   updateStats();
   emit('data:mutated', { filteredRows: data.filteredRows });
+}
+
+function sameNames(a, b) {
+  return a.length === b.length && a.every((name, i) => name === b[i]);
 }

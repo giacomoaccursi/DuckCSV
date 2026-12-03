@@ -11,7 +11,7 @@
 import { dom } from '../core/dom.js';
 import { state } from '../core/state.js';
 import { sendMessage } from '../core/messaging.js';
-import { emit } from '../core/event-bus.js';
+import { emit, on } from '../core/event-bus.js';
 import { getScroller } from './renderer.js';
 import { getDataWindow } from '../data/data-page.js';
 import { CELL_TEXT_LIMIT } from '../core/constants.js';
@@ -68,6 +68,33 @@ export function isInSelection(rowIdx, colIdx) {
   const maxCol = Math.max(selection.startCol, selection.endCol);
   return rowIdx >= minRow && rowIdx <= maxRow && colIdx >= minCol && colIdx <= maxCol;
 }
+
+/**
+ * Other rows shown. The selection outlived the rows it was made on: kept on a
+ * query's one-column result (Cmd+C copied empty columns), its statistics
+ * those of the rows selected before a sort or a filter. Other columns, or
+ * other rows altogether (a query's result, back to the table): it goes. The
+ * same columns (sorted, filtered, searched, rows added or removed): it stays
+ * where it is, as in a spreadsheet, within the rows there are, a whole column
+ * still whole; its statistics are computed again.
+ */
+function followRows({ columnsChanged = false } = {}) {
+  if (!selection) { return; }
+  const dw = getDataWindow();
+  const maxRow = (dw ? dw.getTotalRows() : state.filteredRows) - 1;
+  if (columnsChanged || maxRow < 0) { clearSelection(); return; }
+  if (selectionMode === 'column') {
+    selection.startRow = 0;
+    selection.endRow = maxRow;
+  } else {
+    selection.startRow = Math.min(selection.startRow, maxRow);
+    selection.endRow = Math.min(selection.endRow, maxRow);
+  }
+  emit('selection:changed');
+}
+// Before the rows are drawn again (the panels draw them on the same events, subscribed after this module loads)
+on('data:pageApplied', followRows);
+on('data:mutated', () => followRows());
 
 export function clearSelection() {
   selection = null;
