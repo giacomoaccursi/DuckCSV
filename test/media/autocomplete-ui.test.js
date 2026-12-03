@@ -126,6 +126,53 @@ describe('The suggestion list in the webview', () => {
     expect(input.selectionStart).toBe('SELECT upper('.length);
   });
 
+  describe('the cursor moved elsewhere: the suggestions were for where it was', () => {
+    const open = () => document.querySelectorAll('.ac-item').length > 0;
+    async function bound() {
+      const { bindQueryBar } = await import('../../media/src/shared/bind-query-bar.js');
+      bindQueryBar({
+        queryInput: input, sendMessage: () => {}, isQueryRunning: () => false, setQueryRunning: () => {},
+        isQueryActive: () => false, clearQuery: () => {},
+        closeAutocomplete: mods.query.closeAutocomplete, handleAutocompleteKeydown: mods.query.handleAutocompleteKeydown,
+        showAutocomplete: mods.query.showAutocomplete,
+      });
+      mods.dataPage.applyDataPage(page(), { setOriginalHeaders: true });
+    }
+
+    it('a click in the query closes them', async () => {
+      await bound();
+      type('SELECT * FROM people WHERE am');
+      expect(open()).toBe(true);
+      input.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true }));
+      expect(open()).toBe(false);
+    });
+
+    it('clicking into the query (it takes the focus) doesn\'t open them', async () => {
+      await bound();
+      input.value = 'SELECT * FROM people WHERE am';
+      input.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true }));
+      input.dispatchEvent(new window.FocusEvent('focus'));
+      expect(open()).toBe(false);
+      // ...going to it with the keyboard still does
+      await new Promise(resolve => setTimeout(resolve, 0));
+      input.dispatchEvent(new window.FocusEvent('focus'));
+      expect(open()).toBe(true);
+    });
+
+    it('moving the cursor along the line with the keyboard closes them', async () => {
+      await bound();
+      for (const key of ['ArrowLeft', 'ArrowRight', 'Home', 'End']) {
+        type('SELECT * FROM people WHERE am');
+        input.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true }));
+        expect(open(), key).toBe(false);
+      }
+      // up and down still choose a suggestion
+      type('SELECT * FROM people WHERE am');
+      input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+      expect(open()).toBe(true);
+    });
+  });
+
   it('a column is inserted followed by a space', () => {
     mods.dataPage.applyDataPage(page(), { setOriginalHeaders: true });
     type('SELECT * FROM people WHERE am');

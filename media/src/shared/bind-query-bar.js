@@ -49,6 +49,8 @@ export function bindQueryBar(ctx) {
   if (queryInput) {
     queryInput.addEventListener('keydown', (e) => {
       if (handleAutocompleteKeydown(e)) { return; }
+      // The cursor moved along the line: the suggestions were for where it was
+      if (CARET_KEYS.has(e.key)) { closeAutocomplete(); }
       if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && e.shiftKey) {
         e.preventDefault();
         closeAutocomplete();
@@ -76,12 +78,23 @@ export function bindQueryBar(ctx) {
       showAutocomplete(queryInput);
     });
     queryInput.addEventListener('blur', () => setTimeout(closeAutocomplete, 150));
+    // A click puts the cursor elsewhere (or just in the query): no suggestions
+    // for where it was, nor on taking the focus that way
+    let clicking = false;
+    queryInput.addEventListener('mousedown', () => {
+      clicking = true;
+      setTimeout(() => { clicking = false; }, 0);
+      closeAutocomplete();
+    });
     queryInput.addEventListener('focus', () => {
-      if (queryInput.value.trim()) { showAutocomplete(queryInput); }
+      if (!clicking && queryInput.value.trim()) { showAutocomplete(queryInput); }
     });
   }
 }
 
+
+/** Keys moving the cursor along the line (up and down choose a suggestion while they are shown). */
+const CARET_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'Home', 'End']);
 
 function autoExpandTextarea(textarea) {
   textarea.style.height = 'auto';
