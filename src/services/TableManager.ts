@@ -546,6 +546,20 @@ export class TableManager {
     }
   }
 
+  /**
+   * The internal columns of a CSV file being read. Numbered while reading
+   * (row_number() OVER ()), native DuckDB read the file on one thread: 1M
+   * rows took 1.08 s, 0.43 s without. There they are filled in after, from
+   * the row ids (in file order alike); DuckDB-WASM reads on one thread anyway
+   * (numbering after was slower there).
+   */
+  private async csvInternalColumns(): Promise<{ select: string; after: boolean }> {
+    const native = await this.engine.engineKind?.().catch(() => undefined) === 'native';
+    return native
+      ? { select: `CAST(NULL AS BIGINT) AS ${this.q(ROW_ID_COLUMN)}, CAST(NULL AS DOUBLE) AS ${this.q(ROW_POS_COLUMN)}`, after: true }
+      : { select: this.internalColumnsSelect(), after: false };
+  }
+
   /** Internal columns created while reading a file: id and position in read order. */
   private internalColumnsSelect(): string {
     return `CAST(row_number() OVER () - 1 AS BIGINT) AS ${this.q(ROW_ID_COLUMN)}, ` +
@@ -793,6 +807,7 @@ export class TableManager {
     // the grid shows anyway), and the file read again: only rows that can't
     // be read at all (a wrong number of fields…) are skipped.
     let asText: string[] = [];
+    const internal = await this.csvInternalColumns();
     for (let attempt = 0; ; attempt++) {
       const rejectsTable = uniqueTempName('__duckcsv_rejects_');
       const rejectsScan = uniqueTempName('__duckcsv_rejects_scan_');
@@ -801,7 +816,7 @@ export class TableManager {
         await this.engine.query(`DROP TABLE IF EXISTS ${this.q(tableName)}`);
         try {
           await this.engine.query(
-            `CREATE TABLE ${this.q(tableName)} AS SELECT *, ${this.internalColumnsSelect()} FROM read_csv_auto('${safeFilePath}', ignore_errors=true, ` +
+            `CREATE TABLE ${this.q(tableName)} AS SELECT *, ${internal.select} FROM read_csv_auto('${safeFilePath}', ignore_errors=true, ` +
             `store_rejects=true, rejects_table='${rejectsTable}', rejects_scan='${rejectsScan}'${types})`
           );
         } catch (error) {
@@ -817,6 +832,12 @@ export class TableManager {
         if (casts.length > 0 && attempt < 3) {
           asText.push(...casts);
           continue;
+        }
+        if (internal.after) {
+          // In file order, as row_number() numbered them
+          await this.engine.query(
+            `UPDATE ${this.q(tableName)} SET ${this.q(ROW_ID_COLUMN)} = rowid, ${this.q(ROW_POS_COLUMN)} = rowid`
+          );
         }
         const count = await this.engine.query(`SELECT count(DISTINCT line) FROM ${this.q(rejectsTable)}`);
         const samples = await this.engine.query(
