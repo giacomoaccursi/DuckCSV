@@ -638,6 +638,9 @@ export class CsvPreviewPanel extends BasePanel {
       }
       this.viewState.reset();
       this.isDirty = false;
+      // A query's result was of the old rows: shown, an edit through it went
+      // to the reloaded row with that id (another one, if it held the same value)
+      await this.inlineQuery.clear();
       await this.loadDocument();
     } finally {
       this.reloading = false;

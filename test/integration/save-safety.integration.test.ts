@@ -234,6 +234,21 @@ describe('Save safety', () => {
       expect(warn.mock.calls.filter(c => (c[1] as any)?.modal)).toEqual([]);
     });
 
+    it("with a query's result shown, the reloaded file is shown: the result was of the old data", async () => {
+      // Kept, it showed the old rows; an edit through it went to the reloaded
+      // row with that id, another one, whenever that cell held the same value
+      const path = file('people.csv');
+      const p = await open(path);
+      const table = p.last('dataPage').data.tableName;
+      await p.send({ type: 'executeQuery', sql: `SELECT name FROM "${table}" WHERE id = 2`, mode: 'inline' });
+      expect(p.last('dataPage').data.isQueryResult).toBe(true);
+      changeOnDisk(path, 'id,name\n7,Bob\n2,Zed\n');
+      p.clearMessages();
+      await p.setVisible(true);
+      expect(p.last('dataPage').data.isQueryResult).toBeFalsy();
+      expect((await p.fetchPage(0, 10))!.rows).toEqual([['7', 'Bob'], ['2', 'Zed']]);
+    });
+
     it('with unsaved edits it asks; "Keep My Changes" keeps them', async () => {
       const path = file('people.csv');
       const p = await open(path);
