@@ -119,6 +119,20 @@ describe('Cells with very large values', () => {
     expect((await p.fetchPage(100, 100))!.rows[0][0]).toBe(String(ROWS - 101));
   }, 60_000);
 
+  it('opening reads the first rows once: the sample that sets the page size begins the first page', async () => {
+    const read: string[][] = [];
+    const query = engine.query.bind(engine);
+    vi.spyOn(engine, 'query').mockImplementation(async (sql: string, ...rest: any[]) => {
+      const result = await query(sql, ...rest);
+      if (sql.includes('left(CAST(')) { read.push(...result.rows); }
+      return result;
+    });
+    const p = await open();
+    const data = p.last('dataPage').data;
+    expect(data.rows.map((r: string[]) => r[0])).toEqual(Array.from({ length: data.rows.length }, (_, i) => String(i)));
+    expect(read.length).toBe(data.rows.length); // not 50 more
+  }, 60_000);
+
   it('a few rows (a query result) are read at once, without measuring a sample first', async () => {
     const p = await open();
     const table = p.last('dataPage').data.tableName;

@@ -986,6 +986,9 @@ export class TableManager {
     params: { filters: ColumnFilters; sort: SortState; searchTerm: string; offset: number; limit: number },
     stillWanted?: StillWanted
   ): Promise<DataPage> {
+    // The rows just read to size the pages (see getPageSize): taken now, before anything else can change the table
+    const sample = this.pageSample?.tableName === tableName ? this.pageSample : undefined;
+    this.pageSample = undefined;
     const meta = this.tables.get(tableName);
     const headers = meta ? meta.headers : await this.getHeaders(tableName);
     const whereTypes = await this.whereTypes(tableName, params.filters, params.searchTerm, headers);
@@ -1009,7 +1012,11 @@ export class TableManager {
     // Fast path: no sort/filter/search and rows physically in position order
     // → read directly from table (skip view creation)
     if (!whereStr && !orderClause && meta?.inOrder !== false) {
-      const result = await this.readStored(tableName, meta, headers, select, nested.length > 0, nestedColumns, params.offset, params.limit);
+      const read = (offset: number, limit: number) =>
+        this.readStored(tableName, meta, headers, select, nested.length > 0, nestedColumns, offset, limit);
+      const result = sample && params.offset === 0
+        ? await this.afterSample(sample, params.limit, read)
+        : await read(params.offset, params.limit);
       const totalRows = meta ? meta.rowCount : await this.getRowCount(tableName);
 
       if (result.rows.length === 0) {
@@ -1182,7 +1189,29 @@ export class TableManager {
     const sample = await this.readStored(tableName, meta, headers, select, nested.length > 0, nestedColumns, 0, PAGE_SAMPLE_ROWS);
     const size = pageSizeFor(Date.now() - started, sample.rows.length);
     this.pageSizes.set(tableName, size);
+    this.pageSample = { tableName, ...sample };
     return size;
+  }
+
+  /**
+   * The rows read to size a table's pages, for the first page read right
+   * after (opening a file, a query's result): they were read twice, ~0.1 s
+   * of a large Parquet file's opening.
+   */
+  private pageSample?: { tableName: string; rows: string[][]; nestedColumns: number[] };
+
+  /** The first `limit` rows as stored: the sample's, then the rest read. */
+  private async afterSample(
+    sample: { rows: string[][]; nestedColumns: number[] }, limit: number,
+    read: (offset: number, limit: number) => Promise<{ rows: string[][]; nestedColumns: number[] }>
+  ): Promise<{ rows: string[][]; nestedColumns: number[] }> {
+    if (sample.rows.length >= limit || sample.rows.length < PAGE_SAMPLE_ROWS) { // or the whole table
+      return { rows: sample.rows.slice(0, limit), nestedColumns: sample.nestedColumns };
+    }
+    const rest = await read(sample.rows.length, limit - sample.rows.length);
+    // The JSON of nested columns no longer readable since (no json extension): all of it read alike
+    if (rest.nestedColumns.length !== sample.nestedColumns.length) { return read(0, limit); }
+    return { rows: [...sample.rows, ...rest.rows], nestedColumns: rest.nestedColumns };
   }
 
   /**
