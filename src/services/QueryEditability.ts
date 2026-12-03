@@ -232,6 +232,13 @@ export async function planEditableQuery(engine: IQueryEngine, sql: string, base:
   }
 }
 
+/** A result of at most 1/FEW_ROWS_SHARE of the file's rows is checked on a copy of them (see verifyEditablePlan). */
+const FEW_ROWS_SHARE = 10;
+/** Names used by the checks: the copy of the rows, a result row's id and how many times it appears. */
+const CHECK_ROWS = '"__duckcsv_check"';
+const KEY = '"__duckcsv_check_key"';
+const TIMES = '"__duckcsv_check_times"';
+
 /**
  * Multiset equality via a fingerprint per side, computed in one pass: the row
  * count and two independent 64-bit hash sums of the rows (values by position,
@@ -264,27 +271,44 @@ export async function verifyEditablePlan(
   if (!base.rowIdColumn || visibleHeaders.length !== candidates.length) { return null; }
   const q = SqlBuilder.quote;
   const temp = q(tempTable);
+  const rid = q(base.rowIdColumn);
+  const origRid = q(ORIG_RID_COLUMN);
   const original = originalSql.trim().replace(/;+\s*$/, '');
   try {
+    // Rows picked out of a table stay tied to the blocks of 2048 rows they
+    // were read with: hashing or comparing their nested values went through
+    // the whole blocks' values. A result of few of the file's rows (a WHERE)
+    // is checked on a copy of them instead.
+    const counts = (await engine.query(`SELECT (SELECT count(*) FROM ${temp}), (SELECT count(*) FROM ${q(base.name)})`)).rows[0];
+    const few = Number(counts[0]) * FEW_ROWS_SHARE <= Number(counts[1]);
+
     // 1c. Same rows as the original query (multiset equality, column by position)
-    const tempRows = `SELECT * EXCLUDE (${q(ORIG_RID_COLUMN)}) FROM ${temp}`;
-    const origRows = `SELECT * FROM (${original})`;
+    const tempRows = `SELECT * EXCLUDE (${origRid}) FROM ${temp}`;
+    const origRows = few
+      ? `WITH ${CHECK_ROWS} AS MATERIALIZED (${original}) SELECT * FROM ${CHECK_ROWS}`
+      : `SELECT * FROM (${original})`;
     if (!await sameRows(engine, origRows, tempRows)) { return null; }
 
-    // 2. Every candidate value equals the file cell of the same row
+    // 2. Every candidate value equals the file cell of the same row: per
+    // column, the (row id, value) pairs of the result and of their file rows
+    // (each as many times as the result has it) have the same two hash sums.
+    // Comparing value by value took 1.2 s for one nested column of the
+    // user's Parquet file (SELECT *: 2.2 s; DuckDB-WASM ran out of memory).
     const mapped = candidates.map((c, i) => ({ c, i })).filter(x => x.c !== null) as { c: number; i: number }[];
-    const checks = mapped.map(({ c, i }) =>
-      `count(*) FILTER (WHERE r.${q(visibleHeaders[i])} IS DISTINCT FROM t.${q(base.headers[c])})`
-    );
-    const result = await engine.query(
-      `SELECT count(*) FILTER (WHERE t.${q(base.rowIdColumn)} IS NULL)${checks.length ? ', ' + checks.join(', ') : ''} ` +
-      `FROM ${temp} r LEFT JOIN ${q(base.name)} t ON t.${q(base.rowIdColumn)} = r.${q(ORIG_RID_COLUMN)}`
-    );
-    const row = result.rows[0];
-    if (Number(row[0]) !== 0) { return null; } // a result row without its file row
+    const sums = (id: string, times: string, columns: string[]) => columns.map((column, k) =>
+      `, sum(${times}hash(${id}, ${column})::HUGEINT) AS h${k}, sum(${times}hash(${id}, ${column}, 'duckcsv')::HUGEINT) AS g${k}`
+    ).join('');
+    const resultSide = `SELECT count(*) AS n${sums(`r.${origRid}`, '', mapped.map(({ i }) => `r.${q(visibleHeaders[i])}`))} FROM ${temp} r`;
+    const fileRows = `SELECT t.*, k.${TIMES} FROM ${q(base.name)} t ` +
+      `JOIN (SELECT ${origRid} AS ${KEY}, count(*) AS ${TIMES} FROM ${temp} GROUP BY 1) k ON t.${rid} = k.${KEY}`;
+    const fileSide = `SELECT coalesce(sum(t.${TIMES}), 0) AS n${sums(`t.${rid}`, `t.${TIMES} * `, mapped.map(({ c }) => `t.${q(base.headers[c])}`))} ` +
+      `FROM ${few ? `(WITH ${CHECK_ROWS} AS MATERIALIZED (${fileRows}) SELECT * FROM ${CHECK_ROWS})` : `(${fileRows})`} t`;
+    const same = mapped.map((_, k) => `, r.h${k} IS NOT DISTINCT FROM f.h${k} AND r.g${k} IS NOT DISTINCT FROM f.g${k}`).join('');
+    const row = (await engine.query(`SELECT r.n = f.n${same} FROM (${resultSide}) r, (${fileSide}) f`)).rows[0];
+    if (String(row[0]) !== 'true') { return null; } // a result row without its file row
 
     const final = [...candidates];
-    mapped.forEach(({ i }, k) => { if (Number(row[1 + k]) !== 0) { final[i] = null; } });
+    mapped.forEach(({ i }, k) => { if (String(row[1 + k]) !== 'true') { final[i] = null; } });
     return final;
   } catch {
     return null;

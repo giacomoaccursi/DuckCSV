@@ -107,6 +107,20 @@ describe('Nested values', () => {
     expect(parse(data.nested[1][0])).toEqual({ city: 'Rome', zip: '00100' });
   });
 
+  it("a query's nested columns taken from the file are editable, with or without a WHERE", async () => {
+    const p = await open();
+    const t = p.last('dataPage').data.tableName;
+    for (const [sql, editable] of [
+      [`SELECT * FROM ${t}`, [true, true, true, true, true, true, true]],
+      [`SELECT items, customer, id + 0 AS n FROM ${t} WHERE id > 1`, [true, true, false]],
+      [`SELECT customer FROM ${t} WHERE id = 1`, [true]],
+    ] as const) {
+      await p.send({ type: 'executeQuery', sql, mode: 'inline' });
+      expect(p.last('queryError'), sql).toBeUndefined();
+      expect(p.last('dataPage').data.editableColumns, sql).toEqual(editable);
+    }
+  });
+
   describe('editing nested values', () => {
     const schema = async () => (await engine.query(`DESCRIBE SELECT * FROM read_parquet('${path.replace(/\\/g, '/')}')`)).rows.map(r => r[1]);
     async function edit(p: FakeWebviewPanel, row: number, column: number, value: string) {

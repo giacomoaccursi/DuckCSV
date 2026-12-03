@@ -71,6 +71,7 @@ const EDITABLE: Case[] = [
   { label: 'window column', sql: 'SELECT name, row_number() OVER (ORDER BY id) AS rn FROM people', sources: ['name', null] },
   { label: 'QUALIFY', sql: 'SELECT name FROM people QUALIFY row_number() OVER (ORDER BY id) <= 2', sources: ['name'] },
   { label: 'trailing semicolon', sql: 'SELECT name FROM people;', sources: ['name'] },
+  { label: 'a file row repeated (unnest)', sql: 'SELECT unnest([1, 2]) AS k, name FROM people', sources: [null, 'name'] },
 ];
 
 const READ_ONLY: Case[] = [
@@ -681,6 +682,16 @@ describe('Inline query editability', () => {
       await inline.executeInline('SELECT name, city FROM iso WHERE amount > 15', meta);
       expect(inline.getEditableColumns()).toEqual([true, true]);
       expect(spy.mock.calls.map(c => String(c[0])).filter(q => /EXCEPT ALL/.test(q))).toEqual([]);
+    });
+
+    it('layer 2 compares per column a hash of every (row id, value), not each value with its file cell', async () => {
+      // One by one took 1.2 s for a nested column of the user's Parquet file (SELECT *: 2.2 s, out of memory on DuckDB-WASM)
+      const { tm, meta } = await setup();
+      const spy = vi.spyOn(engine, 'query');
+      const inline = new InlineQueryManager(engine, tm);
+      await inline.executeInline('SELECT name, city FROM iso WHERE amount > 15', meta);
+      expect(inline.getEditableColumns()).toEqual([true, true]);
+      expect(spy.mock.calls.map(c => String(c[0])).filter(q => /IS DISTINCT FROM t\./.test(q))).toEqual([]);
     });
 
     it('layer 2: a wrong column mapping is caught by the data check', async () => {
