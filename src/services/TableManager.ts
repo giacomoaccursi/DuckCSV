@@ -1038,18 +1038,30 @@ export class TableManager {
     const keys = (await this.engine.query(
       `SELECT v.__rid, v.__key FROM ${this.viewRange(viewName, params.offset, params.offset + params.limit)} ORDER BY v.__pos`
     )).rows;
+    // Rows picked out by id stay tied to the block of 2048 rows they were
+    // read with, and converting nested values went through the whole block's
+    // values (to_json too, even where no value needed it): 0.3–0.9 s for 50
+    // rows of the user's Parquet file. They are converted from a copy of the
+    // page's rows instead (~0.1 s). Flat values don't need it.
+    const copied = nested.length > 0;
     if (runsOf(keys.map(k => Number(k[1]))) > PAGE_RANGES_MAX) {
-      const result = await this.queryPage(tableName, nestedColumns, params.limit, (json, from, count) =>
-        `SELECT v.__rid, ${select}${json(headers, 't')} ` +
-        `FROM ${this.viewRange(viewName, params.offset + from, params.offset + from + count)} ` +
-        `JOIN ${this.q(tableName)} t ON t.rowid = v.__key ORDER BY v.__pos`
-      );
+      const result = await this.queryPage(tableName, nestedColumns, params.limit, (json, from, count) => {
+        const range = this.viewRange(viewName, params.offset + from, params.offset + from + count);
+        return copied
+          ? `WITH ${PAGE_ROWS} AS MATERIALIZED (SELECT v.__rid AS ${PAGE_RID}, v.__pos AS ${PAGE_POS}, t.* ` +
+            `FROM ${range} JOIN ${this.q(tableName)} t ON t.rowid = v.__key) ` +
+            `SELECT t.${PAGE_RID}, ${select}${json(headers, 't')} FROM ${PAGE_ROWS} t ORDER BY t.${PAGE_POS}`
+          : `SELECT v.__rid, ${select}${json(headers, 't')} FROM ${range} JOIN ${this.q(tableName)} t ON t.rowid = v.__key ORDER BY v.__pos`;
+      });
       return { ...this.splitPage(result.rows, headers.length, result.nestedColumns), filteredCount: view.totalRows };
     }
-    const result = await this.queryPage(tableName, nestedColumns, params.limit, (json, from, count) =>
-      `SELECT t.rowid, ${select}${json(headers, 't')} ` +
-      `FROM ${this.q(tableName)} t WHERE ${SqlBuilder.idsIn('t.rowid', keys.slice(from, from + count).map(k => Number(k[1])))}`
-    );
+    const result = await this.queryPage(tableName, nestedColumns, params.limit, (json, from, count) => {
+      const ids = SqlBuilder.idsIn('t.rowid', keys.slice(from, from + count).map(k => Number(k[1])));
+      return copied
+        ? `WITH ${PAGE_ROWS} AS MATERIALIZED (SELECT t.rowid AS ${PAGE_RID}, t.* FROM ${this.q(tableName)} t WHERE ${ids}) ` +
+          `SELECT t.${PAGE_RID}, ${select}${json(headers, 't')} FROM ${PAGE_ROWS} t`
+        : `SELECT t.rowid, ${select}${json(headers, 't')} FROM ${this.q(tableName)} t WHERE ${ids}`;
+    });
     // In the view's order, each with its row id
     const byKey = new Map(result.rows.map(r => [Number(r[0]), r]));
     const rows = keys.flatMap(([rid, key]) => {
@@ -2351,6 +2363,11 @@ const LOADED_TABLE_BYTES = new Map<string, number>();
 
 /** At most this many runs of consecutive rowids, a page is read by ranges (see getPage). */
 const PAGE_RANGES_MAX = 32;
+
+/** The copy of a page's rows its text is read from, and the columns added to it (see getDataPage). */
+const PAGE_ROWS = '"__duckcsv_page"';
+const PAGE_RID = '"__duckcsv_page_rid"';
+const PAGE_POS = '"__duckcsv_page_pos"';
 
 /** How many runs of consecutive numbers `ids` make. */
 function runsOf(ids: number[]): number {
