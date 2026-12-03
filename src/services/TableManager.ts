@@ -1132,7 +1132,7 @@ export class TableManager {
    * Rows with large values (whole API payloads in Parquet structs: 160 KB of
    * text a cell) took ~1.7 ms each, so a 2,000-row page took 3-4 s before
    * anything showed — after opening, sorting, searching, a query. Such
-   * tables get pages that take about PAGE_TARGET_MS (at least
+   * tables get pages that take at most about PAGE_TARGET_MS (at least
    * MIN_PAGE_SIZE rows: more than a screen). Measured on a sample, once.
    */
   async getPageSize(tableName: string): Promise<number> {
@@ -2329,20 +2329,26 @@ export class TableManager {
 
 /** Rows read to measure how slow a table's rows are (see getPageSize). */
 const PAGE_SAMPLE_ROWS = 50;
-/** About how long a page of a slow table should take. */
-const PAGE_TARGET_MS = 250;
+/**
+ * About how long a page should take at most: the first one shows only once
+ * read (after opening, sorting, filtering, searching, a query).
+ */
+const PAGE_TARGET_MS = 150;
+/** Part of a sample's time that is the query's, not its rows'. */
+const PAGE_OVERHEAD_MS = 10;
 /** Fewest rows per page: more than a screen. */
 const MIN_PAGE_SIZE = 50;
 
 /**
- * Rows per page from the time a sample took: BLOCK_SIZE unless rows take
- * 1 ms or more each (a whole sample under 50 ms is just query overhead).
+ * Rows per page from the time a sample took: the most rows read in about
+ * PAGE_TARGET_MS. Rows just under 1 ms each used to count as fast, their
+ * pages of BLOCK_SIZE rows taking ~2 s; pages also aimed at 250 ms.
  */
 export function pageSizeFor(sampleMs: number, sampleRows: number): number {
-  if (sampleRows < PAGE_SAMPLE_ROWS || sampleMs < PAGE_SAMPLE_ROWS) { return BLOCK_SIZE; }
-  const rows = (PAGE_TARGET_MS * sampleRows) / sampleMs;
-  const sizes = [1000, 500, 200, 100];
-  return sizes.find(size => size <= rows) ?? MIN_PAGE_SIZE;
+  if (sampleRows < PAGE_SAMPLE_ROWS) { return BLOCK_SIZE; }
+  const rowMs = Math.max(0, sampleMs - PAGE_OVERHEAD_MS) / sampleRows;
+  const sizes = [BLOCK_SIZE, 1000, 500, 200, 100];
+  return sizes.find(size => size * rowMs <= PAGE_TARGET_MS) ?? MIN_PAGE_SIZE;
 }
 
 /** DuckDB memory from which loaded tables are compacted (see compactMemory). */

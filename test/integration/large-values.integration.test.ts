@@ -132,11 +132,14 @@ describe('Cells with very large values', () => {
     expect(queries.filter(q => q.includes('left(CAST(')).length).toBe(1);
   }, 60_000);
 
-  it('the page size follows how long a sample of rows took', () => {
+  it('the page size follows how long a sample of rows took: pages of about 150 ms', () => {
     expect(pageSizeFor(5, 50)).toBe(BLOCK_SIZE); // fast rows (or just query overhead)
-    expect(pageSizeFor(49, 50)).toBe(BLOCK_SIZE);
-    expect(pageSizeFor(50, 50)).toBe(200); // 1 ms a row
-    expect(pageSizeFor(85, 50)).toBe(100); // 1.7 ms a row (the user's file): ~250 ms a page
+    expect(pageSizeFor(12, 50)).toBe(BLOCK_SIZE);
+    expect(pageSizeFor(20, 50)).toBe(500); // 0.2 ms a row
+    // Just under 1 ms a row used to mean "fast": pages of 2,000 rows, ~2 s each
+    expect(pageSizeFor(49, 50)).toBe(100);
+    expect(pageSizeFor(50, 50)).toBe(100);
+    expect(pageSizeFor(92, 50)).toBe(50); // the user's file: 50 rows, ~0.1 s
     expect(pageSizeFor(400, 50)).toBe(50); // never less than a screen
     expect(pageSizeFor(400, 10)).toBe(BLOCK_SIZE); // a table smaller than the sample
   });
