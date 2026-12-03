@@ -175,6 +175,8 @@ export abstract class BasePanel {
 
   private async handleEngineRestart(reason: EngineRestartReason): Promise<void> {
     if (this.disposed) { return; }
+    // The query's result goes with the engine: the table's view is back
+    if (this.inlineQuery.isActive()) { this.viewState.leaveQuery(); }
     this.inlineQuery.reset();
     this.tableManager.resetViewState();
     this.pageRequestId++; // discard pages requested before the restart
@@ -307,7 +309,7 @@ export abstract class BasePanel {
       return;
     }
 
-    this.viewState.reset();
+    this.viewState.enterQuery();
     await this.sendCurrentPage();
   }
 
@@ -333,6 +335,7 @@ export abstract class BasePanel {
 
   private async handleClearQuery(): Promise<void> {
     await this.inlineQuery.clear();
+    this.viewState.leaveQuery();
     await this.sendCurrentPage();
   }
 

@@ -69,4 +69,33 @@ describe('ViewState', () => {
       expect(vs.searchTerm).toBe('');
     });
   });
+
+  describe('around an inline query', () => {
+    it("the result's view is its own; the table's comes back when the query goes", () => {
+      const vs = new ViewState();
+      vs.applySort(1, 'desc');
+      vs.applyFilters({ 2: ['Rome'] });
+      vs.applySearch('ro');
+      vs.enterQuery();
+      expect(vs.sort).toEqual({ columnIndex: -1, direction: 'none' });
+      expect(vs.filters).toEqual({});
+      expect(vs.searchTerm).toBe('');
+      vs.applyFilters({ 0: ['Milan'] });
+      vs.enterQuery(); // another query: the table's view is still the one kept
+      vs.applySort(0, 'asc');
+      vs.leaveQuery();
+      expect(vs.sort).toEqual({ columnIndex: 1, direction: 'desc' });
+      expect(vs.filters).toEqual({ 2: ['Rome'] });
+      expect(vs.searchTerm).toBe('ro');
+    });
+
+    it('reset (another table, the file reloaded) forgets the table view kept', () => {
+      const vs = new ViewState();
+      vs.applyFilters({ 2: ['Rome'] });
+      vs.enterQuery();
+      vs.reset();
+      vs.leaveQuery();
+      expect(vs.filters).toEqual({});
+    });
+  });
 });
