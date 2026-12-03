@@ -279,8 +279,12 @@ export async function verifyEditablePlan(
     // were read with: hashing or comparing their nested values went through
     // the whole blocks' values. A result of few of the file's rows (a WHERE)
     // is checked on a copy of them instead.
-    const counts = (await engine.query(`SELECT (SELECT count(*) FROM ${temp}), (SELECT count(*) FROM ${q(base.name)})`)).rows[0];
+    const counts = (await engine.query(
+      `SELECT (SELECT count(*) FROM ${temp}), (SELECT count(*) FROM ${q(base.name)}), ` +
+      `(SELECT count(DISTINCT ${origRid}) = count(*) FROM ${temp})`
+    )).rows[0];
     const few = Number(counts[0]) * FEW_ROWS_SHARE <= Number(counts[1]);
+    const onceEach = String(counts[2]) === 'true'; // no file row shown twice (unnest…)
 
     // 1c. Same rows as the original query (multiset equality, column by position)
     const tempRows = `SELECT * EXCLUDE (${origRid}) FROM ${temp}`;
@@ -291,19 +295,23 @@ export async function verifyEditablePlan(
 
     // 2. Every candidate value equals the file cell of the same row: per
     // column, the (row id, value) pairs of the result and of their file rows
-    // (each as many times as the result has it) have the same two hash sums.
-    // Comparing value by value took 1.2 s for one nested column of the
-    // user's Parquet file (SELECT *: 2.2 s; DuckDB-WASM ran out of memory).
+    // (each as many times as the result has it) have the same hash sum (a
+    // difference unnoticed: ~2^-64). Comparing value by value took 1.2 s for
+    // one nested column of the user's Parquet file (SELECT *: 2.2 s;
+    // DuckDB-WASM ran out of memory); two hash sums each doubled the time.
     const mapped = candidates.map((c, i) => ({ c, i })).filter(x => x.c !== null) as { c: number; i: number }[];
-    const sums = (id: string, times: string, columns: string[]) => columns.map((column, k) =>
-      `, sum(${times}hash(${id}, ${column})::HUGEINT) AS h${k}, sum(${times}hash(${id}, ${column}, 'duckcsv')::HUGEINT) AS g${k}`
-    ).join('');
+    const sums = (id: string, times: string, columns: string[]) =>
+      columns.map((column, k) => `, sum(${times}hash(${id}, ${column})::HUGEINT) AS h${k}`).join('');
     const resultSide = `SELECT count(*) AS n${sums(`r.${origRid}`, '', mapped.map(({ i }) => `r.${q(visibleHeaders[i])}`))} FROM ${temp} r`;
-    const fileRows = `SELECT t.*, k.${TIMES} FROM ${q(base.name)} t ` +
-      `JOIN (SELECT ${origRid} AS ${KEY}, count(*) AS ${TIMES} FROM ${temp} GROUP BY 1) k ON t.${rid} = k.${KEY}`;
-    const fileSide = `SELECT coalesce(sum(t.${TIMES}), 0) AS n${sums(`t.${rid}`, `t.${TIMES} * `, mapped.map(({ c }) => `t.${q(base.headers[c])}`))} ` +
+    const needed = [rid, ...new Set(mapped.map(({ c }) => q(base.headers[c])))].map(column => `t.${column}`).join(', ');
+    const fileRows = onceEach
+      ? `SELECT ${needed}, 1 AS ${TIMES} FROM ${q(base.name)} t WHERE t.${rid} IN (SELECT ${origRid} FROM ${temp})`
+      : `SELECT ${needed}, k.${TIMES} FROM ${q(base.name)} t ` +
+        `JOIN (SELECT ${origRid} AS ${KEY}, count(*) AS ${TIMES} FROM ${temp} GROUP BY 1) k ON t.${rid} = k.${KEY}`;
+    const times = onceEach ? '' : `t.${TIMES} * `;
+    const fileSide = `SELECT coalesce(sum(t.${TIMES}), 0) AS n${sums(`t.${rid}`, times, mapped.map(({ c }) => `t.${q(base.headers[c])}`))} ` +
       `FROM ${few ? `(WITH ${CHECK_ROWS} AS MATERIALIZED (${fileRows}) SELECT * FROM ${CHECK_ROWS})` : `(${fileRows})`} t`;
-    const same = mapped.map((_, k) => `, r.h${k} IS NOT DISTINCT FROM f.h${k} AND r.g${k} IS NOT DISTINCT FROM f.g${k}`).join('');
+    const same = mapped.map((_, k) => `, r.h${k} IS NOT DISTINCT FROM f.h${k}`).join('');
     const row = (await engine.query(`SELECT r.n = f.n${same} FROM (${resultSide}) r, (${fileSide}) f`)).rows[0];
     if (String(row[0]) !== 'true') { return null; } // a result row without its file row
 

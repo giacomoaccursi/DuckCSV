@@ -691,7 +691,12 @@ describe('Inline query editability', () => {
       const inline = new InlineQueryManager(engine, tm);
       await inline.executeInline('SELECT name, city FROM iso WHERE amount > 15', meta);
       expect(inline.getEditableColumns()).toEqual([true, true]);
-      expect(spy.mock.calls.map(c => String(c[0])).filter(q => /IS DISTINCT FROM t\./.test(q))).toEqual([]);
+      const sql = spy.mock.calls.map(c => String(c[0]));
+      expect(sql.filter(q => /IS DISTINCT FROM t\./.test(q))).toEqual([]);
+      // One hash sum per column, and each file row once (no counting, the ids being unique): 1M rows took 0.4 s instead of 0.1
+      const check = sql.find(q => q.includes('r.n = f.n'))!;
+      expect(check).not.toMatch(/GROUP BY/);
+      expect(check.match(/hash\(/g)!.length).toBe(4); // name and city, each side
     });
 
     it('layer 2: a wrong column mapping is caught by the data check', async () => {
