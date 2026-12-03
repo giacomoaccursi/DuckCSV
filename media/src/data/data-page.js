@@ -69,6 +69,8 @@ export function applyDataPage(data, { setOriginalHeaders = false, trackDirty = t
   }
   clearSortingLock();
 
+  // A query's result has its own column widths: clearing the query gives the table its own back
+  state.widthScope = data.isQueryResult ? 'query' : `table:${data.tableName || ''}`;
   state.headers = data.headers;
   // A query result has its own columns: suggestions keep the file's (the next query runs on the file)
   if (setOriginalHeaders && !data.isQueryResult) {

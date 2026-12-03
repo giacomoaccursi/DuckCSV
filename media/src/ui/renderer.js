@@ -11,6 +11,7 @@ import { isInSelection } from './selection.js';
 import { getDataWindow } from '../data/data-page.js';
 import { formatCompact, isNestedType, parseNested, shortType } from './nested-format.js';
 import { CELL_TEXT_LIMIT } from '../core/constants.js';
+import { allWidthsFixed, applyColumnWidth, columnWidth, setColumnWidth } from './column-widths.js';
 
 let scroller = null;
 
@@ -30,10 +31,12 @@ export function renderHeader() {
   const headerRow = createHeaderRow();
   dom.tableHeader.appendChild(headerRow);
 
-  // After browser layout: lock column widths so body rows can't change them
-  if (!state.columnWidths || Object.keys(state.columnWidths).length === 0) {
+  // After browser layout: fix the widths of the columns without one yet, so body rows can't change them
+  if (!allWidthsFixed()) {
     requestAnimationFrame(() => {
+      if (!headerRow.isConnected) { return; } // drawn again since
       lockColumnWidths(headerRow);
+      if (scroller) { scroller.softRefresh(); }
     });
   }
 }
@@ -53,11 +56,7 @@ function createLetterRow() {
     selTh.title = 'Click to select entire column';
     selTh.textContent = columnLetter(i);
 
-    if (state.columnWidths[i]) {
-      selTh.style.width = state.columnWidths[i];
-      selTh.style.minWidth = state.columnWidths[i];
-      selTh.style.maxWidth = state.columnWidths[i];
-    }
+    applyColumnWidth(selTh, i);
 
     const resizeHandle = document.createElement('div');
     resizeHandle.className = 'resize-handle';
@@ -83,11 +82,7 @@ function createHeaderRow() {
     th.className = 'sortable-header';
     th.dataset.columnIndex = i;
 
-    if (state.columnWidths[i]) {
-      th.style.width = state.columnWidths[i];
-      th.style.minWidth = state.columnWidths[i];
-      th.style.maxWidth = state.columnWidths[i];
-    }
+    applyColumnWidth(th, i);
 
     const colColor = getColumnColor(i);
     if (colColor) { th.style.backgroundColor = colColor; }
@@ -151,17 +146,13 @@ function createHeaderRow() {
   return tr;
 }
 
+/** Fix the widths of the columns that have none yet, as laid out. */
 function lockColumnWidths(headerRow) {
-  const ths = headerRow.querySelectorAll('th.sortable-header');
-  ths.forEach(th => {
-    const w = th.offsetWidth + 'px';
-    th.style.width = w;
-    th.style.minWidth = w;
-    th.style.maxWidth = w;
-    const colIdx = th.dataset.columnIndex;
-    if (colIdx !== undefined) {
-      state.columnWidths[colIdx] = w;
-    }
+  headerRow.querySelectorAll('th.sortable-header').forEach(th => {
+    const colIdx = Number(th.dataset.columnIndex);
+    if (columnWidth(colIdx)) { return; }
+    setColumnWidth(colIdx, th.offsetWidth + 'px');
+    applyColumnWidth(th, colIdx);
   });
 }
 
@@ -198,13 +189,13 @@ export function renderRows() {
       },
     });
 
-    // After browser layout: lock column widths so body rows can't change them
-    if (!state.columnWidths || Object.keys(state.columnWidths).length === 0) {
+    // After browser layout: fix column widths so body rows can't change them
+    if (!allWidthsFixed()) {
       requestAnimationFrame(() => {
         const headerRow = dom.tableHeader.querySelector('tr:last-child');
         if (!headerRow) { return; }
         lockColumnWidths(headerRow);
-        scroller.refresh();
+        if (scroller) { scroller.refresh(); }
       });
     }
   }
@@ -242,12 +233,7 @@ function createRow(index) {
     td.className = 'editable-cell';
     const text = cell || '';
 
-    // Apply locked column width
-    if (state.columnWidths[colIndex]) {
-      td.style.width = state.columnWidths[colIndex];
-      td.style.minWidth = state.columnWidths[colIndex];
-      td.style.maxWidth = state.columnWidths[colIndex];
-    }
+    applyColumnWidth(td, colIndex);
 
     const colColor = getColumnColor(colIndex);
     if (colColor) { td.style.backgroundColor = colColor; }
@@ -314,11 +300,8 @@ function recycleRow(tr, index) {
       td.classList.add('selected');
     }
 
-    if (state.columnWidths[colIndex]) {
-      td.style.width = state.columnWidths[colIndex];
-      td.style.minWidth = state.columnWidths[colIndex];
-      td.style.maxWidth = state.columnWidths[colIndex];
-    }
+    // Its column's width (a recycled cell may have another column's)
+    applyColumnWidth(td, colIndex);
 
     const colColor = getColumnColor(colIndex);
     td.style.backgroundColor = colColor || '';

@@ -3,7 +3,7 @@
  */
 
 import { dom } from '../core/dom.js';
-import { state } from '../core/state.js';
+import { setColumnWidth } from './column-widths.js';
 
 let resizeState = null;
 
@@ -52,7 +52,7 @@ function onMove(e) {
 
   const colIdx = th.dataset.columnIndex;
   if (colIdx !== undefined) {
-    state.columnWidths[colIdx] = widthStr;
+    setColumnWidth(Number(colIdx), widthStr);
 
     // Update letter row cell
     const letterCell = dom.tableHeader.querySelector(`.column-select-row th[data-column-index="${colIdx}"]`);

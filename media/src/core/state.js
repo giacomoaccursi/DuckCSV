@@ -36,7 +36,10 @@ export const state = {
   isDirty: false,
   columnValues: null,
   colorColumnsEnabled: false,
+  // Column widths by scope (widthScope), then column name: see ui/column-widths.js
   columnWidths: {},
+  // Whose widths are shown: a table's ('table:<name>'), or query results' ('query')
+  widthScope: '',
   // Inline query results: per column, whether its cells can be edited.
   // null = table mode (every column editable).
   editableColumns: null,
