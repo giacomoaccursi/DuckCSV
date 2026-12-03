@@ -68,9 +68,30 @@ describe('getColumnProfile', () => {
     tm = new TableManager(engine as any);
   });
 
+  const parquetPath = join(__dirname, '..', '..', 'test-data-profile.parquet');
+
   afterEach(() => {
     engine.dispose();
     try { unlinkSync(csvPath); } catch {}
+    try { unlinkSync(parquetPath); } catch {}
+  });
+
+  // Every value was converted to text to tell an empty one: 5–10 s for a
+  // list of structs of the user's Parquet file, where no value can be empty
+  it('a nested column: exact counts (duplicates, NULLs), its values not converted to text', async () => {
+    await engine.query(
+      `COPY (SELECT * FROM (VALUES ([{'a': 1}], 'x'), ([{'a': 1}], 'y'), ([{'a': 2}], ''), (NULL, NULL), (CAST([] AS STRUCT(a INTEGER)[]), 'x')) v(items, label)) ` +
+      `TO '${parquetPath.replace(/\\/g, '/')}' (FORMAT PARQUET)`
+    );
+    await tm.loadTable({ fsPath: parquetPath } as any, 'test');
+    const sqls: string[] = [];
+    const query = engine.query.bind(engine);
+    engine.query = async (sql: string) => { sqls.push(sql); return query(sql); };
+
+    expect(await tm.getColumnProfile('test', 0)).toMatchObject({ totalRows: 5, nonNullCount: 4, uniqueCount: 3, nullPercent: 20 });
+    expect(sqls.join('\n')).not.toMatch(/CAST\("items" AS VARCHAR\)/);
+    // A text column: an empty string still counts as empty
+    expect(await tm.getColumnProfile('test', 1)).toMatchObject({ totalRows: 5, nonNullCount: 3, uniqueCount: 2, nullPercent: 40 });
   });
 
   it('computes correct stats for numeric column', async () => {
