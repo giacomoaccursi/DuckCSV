@@ -4,6 +4,7 @@
 
 import { state, isColumnEditable } from '../core/state.js';
 import { sendMessage } from '../core/messaging.js';
+import { on } from '../core/event-bus.js';
 import { getDataWindow } from '../data/data-page.js';
 import { parseNested } from './nested-format.js';
 import { openInspector, openTextInspector } from './inspector.js';
@@ -19,6 +20,9 @@ export function isNestedCell(td) {
 
 /** Requests for whole values, answered by the extension ('cellValue'). */
 const pendingValues = new Map();
+// Other columns shown meanwhile (a query run or cleared): an answer would open
+// under another column's name, and Edit would write to the wrong cell
+on('data:pageApplied', ({ columnsChanged } = {}) => { if (columnsChanged) { pendingValues.clear(); } });
 
 /**
  * Open the inspector for `td`. `canEdit`: the panel allows edits (the

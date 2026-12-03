@@ -148,6 +148,23 @@ describe('Long values in the grid', () => {
     expect(document.querySelector('.nested-inspector')).toBeNull();
   });
 
+  it('an answer arriving after other columns are shown (a query run or cleared) opens nothing', () => {
+    show();
+    mods.cells.inspectCell(cell(10, 2), { canEdit: true }); // a large value: asked for
+    // ...meanwhile a query's result is shown: column 2 is something else there
+    show({ headers: ['note', 'id', 'other'], isQueryResult: true });
+    mods.cells.onCellValue({ rowid: 10, columnIndex: 2, text: BIG_MAP, json: '{"request":"{\\"body\\": 1}"}' });
+    expect(document.querySelector('.nested-inspector')).toBeNull();
+  });
+
+  it('the same columns sorted meanwhile: the answer still opens (it is that row\'s value)', () => {
+    show();
+    mods.cells.inspectCell(cell(10, 2), { canEdit: true });
+    show({ sort: { columnIndex: 0, direction: 'desc' } });
+    mods.cells.onCellValue({ rowid: 10, columnIndex: 2, text: BIG_MAP, json: '{"request":"{\\"body\\": 1}"}' });
+    expect(document.querySelector('.nested-inspector')).not.toBeNull();
+  });
+
   function copy(fromRow, fromCol, toRow, toCol) {
     mods.selection.selectCell(fromRow, fromCol);
     Object.assign(mods.selection.getSelection(), { endRow: toRow, endCol: toCol });
