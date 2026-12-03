@@ -25,6 +25,8 @@ export interface InlineQueryResult {
 export interface InlineEditTarget {
   baseTable: string;
   baseColumnIndex: number;
+  /** The file row the result row shows. */
+  baseRowid: number;
   /** Value displayed in the result cell (null = SQL NULL). */
   shown: string | null;
 }
@@ -148,6 +150,15 @@ export class InlineQueryManager {
     }
 
     const countResult = await this.engine.query(`SELECT COUNT(*) FROM ${tempQ}`);
+    // The grid knows rows by the id of their file row, unless a file row
+    // appears more than once (SELECT unnest(accounts), customerCode …): the
+    // inspector and copying read the first row with that id, whichever was
+    // clicked. Such a result's rows are known by their own ids.
+    const fileIds = map !== null && map.some(c => c !== null) && Number(countResult.rows[0][0]) > 0
+      ? String((await this.engine.query(
+        `SELECT count(DISTINCT ${SqlBuilder.quote(ORIG_RID_COLUMN)}) = count(*) FROM ${tempQ}`
+      )).rows[0][0]) === 'true'
+      : true;
 
     // Drop previous inline query table
     await this.clear();
@@ -170,7 +181,7 @@ export class InlineQueryManager {
       columnTypes: visible.map(c => c.type),
       originalTypes: visible.map(c => c.type),
       rowCount: Number(countResult.rows[0][0]),
-      useOrigRid: this.editMap !== null,
+      useOrigRid: this.editMap !== null && fileIds,
     });
 
     return { tempTableName: tempName };
@@ -195,8 +206,8 @@ export class InlineQueryManager {
     const meta = this.tableManager.getTableMeta(this.inlineTable)!;
     const col = SqlBuilder.quote(meta.headers[columnIndex]);
     const shown = await this.engine.query(
-      `SELECT CAST(${col} AS VARCHAR), ${col} IS NULL FROM ${SqlBuilder.quote(this.inlineTable)} ` +
-      `WHERE ${SqlBuilder.quote(ORIG_RID_COLUMN)} = ${rowid} LIMIT 1`
+      `SELECT CAST(${col} AS VARCHAR), ${col} IS NULL, ${SqlBuilder.quote(ORIG_RID_COLUMN)} FROM ${SqlBuilder.quote(this.inlineTable)} ` +
+      `WHERE ${this.rowIdOf(meta)} = ${rowid} LIMIT 1`
     );
     if (shown.rows.length === 0) {
       throw new InlineEditError('This row is no longer part of the query result. Run the query again.');
@@ -204,6 +215,7 @@ export class InlineQueryManager {
     return {
       baseTable: this.editBase,
       baseColumnIndex,
+      baseRowid: Number(shown.rows[0][2]),
       shown: shown.rows[0][1] === 'true' ? null : shown.rows[0][0],
     };
   }
@@ -212,11 +224,21 @@ export class InlineQueryManager {
   async displayedText(rowid: number, columnIndex: number): Promise<string> {
     const meta = this.inlineTable ? this.tableManager.getTableMeta(this.inlineTable) : undefined;
     if (!meta || columnIndex < 0 || columnIndex >= meta.headers.length) { return ''; }
-    const rid = meta.useOrigRid ? SqlBuilder.quote(ORIG_RID_COLUMN) : 'rowid';
     const result = await this.engine.query(
-      `SELECT CAST(${SqlBuilder.quote(meta.headers[columnIndex])} AS VARCHAR) FROM ${SqlBuilder.quote(this.inlineTable!)} WHERE ${rid} = ${rowid} LIMIT 1`
+      `SELECT CAST(${SqlBuilder.quote(meta.headers[columnIndex])} AS VARCHAR) FROM ${SqlBuilder.quote(this.inlineTable!)} WHERE ${this.rowIdOf(meta)} = ${rowid} LIMIT 1`
     );
     return result.rows[0]?.[0] ?? '';
+  }
+
+  /** How the grid knows the result's rows: by their file row's id, or their own (see executeInline). */
+  private rowIdOf(meta: TableMeta): string {
+    return meta.useOrigRid ? SqlBuilder.quote(ORIG_RID_COLUMN) : 'rowid';
+  }
+
+  /** Whether the grid knows the result's rows by their own ids (a file row shown more than once). */
+  rowsByOwnId(): boolean {
+    const meta = this.inlineTable ? this.tableManager.getTableMeta(this.inlineTable) : undefined;
+    return !!meta && this.editMap !== null && !meta.useOrigRid;
   }
 
   /**

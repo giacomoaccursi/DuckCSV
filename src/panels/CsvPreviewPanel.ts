@@ -410,7 +410,7 @@ export class CsvPreviewPanel extends BasePanel {
   private async handleInlineEdit(rowid: number, columnIndex: number, value: string): Promise<void> {
     try {
       const target = await this.inlineQuery.resolveEdit(rowid, columnIndex);
-      const current = await this.tableManager.getCellState(target.baseTable, rowid, target.baseColumnIndex);
+      const current = await this.tableManager.getCellState(target.baseTable, target.baseRowid, target.baseColumnIndex);
       if (current === undefined) {
         throw new InlineEditError('This row no longer exists in the file. Run the query again.');
       }
@@ -418,12 +418,14 @@ export class CsvPreviewPanel extends BasePanel {
         throw new InlineEditError('The file changed since the query ran: this cell no longer holds the value shown. Run the query again.');
       }
 
-      const cmd = new EditCellCommand(this.tableManager, target.baseTable, rowid, target.baseColumnIndex, value);
+      const cmd = new EditCellCommand(this.tableManager, target.baseTable, target.baseRowid, target.baseColumnIndex, value);
       await this.commandHistory.execute(cmd);
-      this.reportStaleColumns(await this.inlineQuery.syncRowsFromBase([rowid]));
+      this.reportStaleColumns(await this.inlineQuery.syncRowsFromBase([target.baseRowid]));
       if (await this.rerunIfResultRowsMoved()) { return; }
 
       this.markDirty();
+      // The file row shown more than once: its other rows change too
+      if (this.inlineQuery.rowsByOwnId()) { await this.sendCurrentPage(); return; }
       const inlineMeta = this.tableManager.getTableMeta(this.inlineQuery.getActiveTable() ?? '');
       this.postMessage({ type: 'cellEditConfirm', data: { rowid, columnIndex, value, columnTypes: inlineMeta?.columnTypes } });
     } catch (error: unknown) {
