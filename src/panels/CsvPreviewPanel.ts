@@ -383,15 +383,23 @@ export class CsvPreviewPanel extends BasePanel {
       await this.commandHistory.execute(cmd);
 
       this.markDirty();
-      const updatedMeta = this.tableManager.getTableMeta(this.tableName);
-      // A nested value may have been typed as JSON: send it back as stored, with its JSON for display
-      const nested = isNestedType(updatedMeta?.columnTypes[columnIndex]);
-      const stored = nested ? await this.tableManager.getCellText(this.tableName, rowid, columnIndex) : value;
-      const json = nested ? await this.tableManager.getCellJson(this.tableName, rowid, columnIndex) : undefined;
-      this.postMessage({ type: 'cellEditConfirm', data: { rowid, columnIndex, value: stored, columnTypes: updatedMeta?.columnTypes, nested: json } });
+      await this.confirmCell(rowid, columnIndex, value);
     } catch (error: unknown) {
       this.rejectEdit(rowid, columnIndex, previousValue, error);
     }
+  }
+
+  /**
+   * Send the grid one cell as stored (and the column types: an edit can
+   * change them). `typed`: what was just typed, when it is what is stored
+   * (a nested value typed as JSON is stored in DuckDB's form, read back).
+   */
+  private async confirmCell(rowid: number, columnIndex: number, typed?: string): Promise<void> {
+    const updatedMeta = this.tableManager.getTableMeta(this.tableName);
+    const nested = isNestedType(updatedMeta?.columnTypes[columnIndex]);
+    const stored = nested || typed === undefined ? await this.tableManager.getCellText(this.tableName, rowid, columnIndex) : typed;
+    const json = nested ? await this.tableManager.getCellJson(this.tableName, rowid, columnIndex) : undefined;
+    this.postMessage({ type: 'cellEditConfirm', data: { rowid, columnIndex, value: stored, columnTypes: updatedMeta?.columnTypes, nested: json } });
   }
 
   /**
@@ -516,10 +524,7 @@ export class CsvPreviewPanel extends BasePanel {
     try {
       // The view needs no rebuild: values are read from the table, and each
       // command keeps the view's rows up to date (see TableManager)
-      const cmd = await this.commandHistory.undo();
-      await this.followRowsInResult(cmd);
-      this.markDirty();
-      await this.sendCurrentPage();
+      await this.showUndoRedo(await this.commandHistory.undo());
     } catch (error: unknown) {
       this.postError(error);
     }
@@ -528,13 +533,32 @@ export class CsvPreviewPanel extends BasePanel {
   private async handleRedo(): Promise<void> {
     if (!this.commandHistory.canRedo()) { return; }
     try {
-      const cmd = await this.commandHistory.redo();
-      await this.followRowsInResult(cmd);
-      this.markDirty();
-      await this.sendCurrentPage();
+      await this.showUndoRedo(await this.commandHistory.redo());
     } catch (error: unknown) {
       this.postError(error);
     }
+  }
+
+  /**
+   * The grid after an undo or redo: no more than what changed, like the
+   * edit, delete or insert itself — the whole page took 0.1–0.5 s to read on
+   * a large Parquet file. A query result shown is brought up to date first.
+   */
+  private async showUndoRedo(cmd: Command | null): Promise<void> {
+    // A query result shown (even one closed now, as it no longer runs): the whole grid
+    const query = this.inlineQuery.isActive();
+    await this.followRowsInResult(cmd);
+    this.markDirty();
+    if (!query && cmd instanceof EditCellCommand && cmd.tableName === this.tableName) {
+      await this.confirmCell(cmd.rowid, cmd.columnIndex);
+      return;
+    }
+    if (!query && (cmd instanceof InsertRowCommand || cmd instanceof DeleteRowsCommand)) {
+      // The grid reads its rows again (low priority)
+      this.postMessage({ type: 'rowMutation', data: await this.rowCounts() });
+      return;
+    }
+    await this.sendCurrentPage();
   }
 
   /**

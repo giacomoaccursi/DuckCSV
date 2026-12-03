@@ -30,9 +30,9 @@ export class EditCellCommand implements Command {
 
   constructor(
     private readonly tableManager: TableManager,
-    private readonly tableName: string,
-    private readonly rowid: number,
-    private readonly columnIndex: number,
+    readonly tableName: string,
+    readonly rowid: number,
+    readonly columnIndex: number,
     private readonly newValue: string
   ) {
     this.description = `Edit cell [${rowid}, ${columnIndex}]`;
