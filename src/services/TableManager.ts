@@ -1004,14 +1004,12 @@ export class TableManager {
     const types = meta ? meta.columnTypes : await this.getColumnTypes(tableName);
     const nested = headers.map((_, i) => i).filter(i => isNestedType(types[i]));
     const nestedColumns = nested.length > 0 && await this.jsonUsable() ? nested : [];
+    // Cell values are always read as DuckDB-formatted text (see SqlBuilder.selectAsText)
+    const select = SqlBuilder.selectAsText(headers, 't', CELL_TEXT_LIMIT, this.shownTextOf(meta));
     // Fast path: no sort/filter/search and rows physically in position order
     // → read directly from table (skip view creation)
     if (!whereStr && !orderClause && meta?.inOrder !== false) {
-      // Cell values are always read as DuckDB-formatted text (see SqlBuilder.selectAsText)
-      const ridSource = this.ridExpr(meta);
-      const result = await this.queryPage(tableName, nestedColumns, params.limit, (json, from, count) =>
-        `SELECT ${ridSource} as __rid, ${SqlBuilder.selectAsText(headers, undefined, CELL_TEXT_LIMIT, this.shownTextOf(meta))}${json(headers, '')} FROM ${this.q(tableName)} LIMIT ${count} OFFSET ${params.offset + from}`
-      );
+      const result = await this.readStored(tableName, meta, headers, select, nested.length > 0, nestedColumns, params.offset, params.limit);
       const totalRows = meta ? meta.rowCount : await this.getRowCount(tableName);
 
       if (result.rows.length === 0) {
@@ -1028,7 +1026,6 @@ export class TableManager {
     if (!view) { return { rows: [], rowids: [], filteredCount: 0 }; } // superseded
 
     const viewName = view.viewName;
-    const select = SqlBuilder.selectAsText(headers, 't', CELL_TEXT_LIMIT, this.shownTextOf(meta));
     // Joined to the view, the table is scanned from the page's lowest rowid to
     // its highest: next to a row put back by undo or inserted (stored last),
     // every page scanned the whole table (75 ms a page on 1M rows, against
@@ -1038,12 +1035,7 @@ export class TableManager {
     const keys = (await this.engine.query(
       `SELECT v.__rid, v.__key FROM ${this.viewRange(viewName, params.offset, params.offset + params.limit)} ORDER BY v.__pos`
     )).rows;
-    // Rows picked out by id stay tied to the block of 2048 rows they were
-    // read with, and converting nested values went through the whole block's
-    // values (to_json too, even where no value needed it): 0.3–0.9 s for 50
-    // rows of the user's Parquet file. They are converted from a copy of the
-    // page's rows instead (~0.1 s). Flat values don't need it.
-    const copied = nested.length > 0;
+    const copied = nested.length > 0; // see readByKeys
     if (runsOf(keys.map(k => Number(k[1]))) > PAGE_RANGES_MAX) {
       const result = await this.queryPage(tableName, nestedColumns, params.limit, (json, from, count) => {
         const range = this.viewRange(viewName, params.offset + from, params.offset + from + count);
@@ -1055,20 +1047,59 @@ export class TableManager {
       });
       return { ...this.splitPage(result.rows, headers.length, result.nestedColumns), filteredCount: view.totalRows };
     }
-    const result = await this.queryPage(tableName, nestedColumns, params.limit, (json, from, count) => {
+    const result = await this.readByKeys(tableName, headers, select, nestedColumns, copied, keys);
+    return { ...this.splitPage(result.rows, headers.length, result.nestedColumns), filteredCount: view.totalRows };
+  }
+
+  /**
+   * Rows [offset, offset + limit) of a table as stored (no view):
+   * [rid, ...cells, ...json of the nested columns]. With nested columns,
+   * their ids first, then the rows by id from a copy (see readByKeys): read
+   * and converted at once took 20–50% longer (0.12–0.45 s against 0.09–0.14
+   * for the first 50 rows of the user's Parquet file).
+   */
+  private async readStored(
+    tableName: string, meta: TableMeta | undefined, headers: string[], select: string,
+    hasNested: boolean, nestedColumns: number[], offset: number, limit: number
+  ): Promise<{ rows: string[][]; nestedColumns: number[] }> {
+    const rid = this.ridExpr(meta);
+    if (hasNested) {
+      const keys = (await this.engine.query(`SELECT ${rid}, rowid FROM ${this.q(tableName)} LIMIT ${limit} OFFSET ${offset}`)).rows;
+      if (runsOf(keys.map(k => Number(k[1]))) <= PAGE_RANGES_MAX) {
+        return this.readByKeys(tableName, headers, select, nestedColumns, true, keys);
+      }
+    }
+    return this.queryPage(tableName, nestedColumns, limit, (json, from, count) =>
+      `SELECT ${rid} as __rid, ${select}${json(headers, 't')} FROM ${this.q(tableName)} t LIMIT ${count} OFFSET ${offset + from}`
+    );
+  }
+
+  /**
+   * Rows of a table by rowid, in the order of `keys` ([rid, rowid] each):
+   * [rid, ...cells, ...json of the nested columns]. Rows picked out by id
+   * stay tied to the block of 2048 rows they were read with, and converting
+   * nested values went through the whole block's values (to_json too, even
+   * where no value needed it): 0.3–0.9 s for 50 rows of the user's Parquet
+   * file. With `copied` they are converted from a copy of the rows instead
+   * (~0.1 s). Flat values don't need it.
+   */
+  private async readByKeys(
+    tableName: string, headers: string[], select: string, nestedColumns: number[], copied: boolean, keys: string[][]
+  ): Promise<{ rows: string[][]; nestedColumns: number[] }> {
+    const result = await this.queryPage(tableName, nestedColumns, keys.length, (json, from, count) => {
       const ids = SqlBuilder.idsIn('t.rowid', keys.slice(from, from + count).map(k => Number(k[1])));
       return copied
         ? `WITH ${PAGE_ROWS} AS MATERIALIZED (SELECT t.rowid AS ${PAGE_RID}, t.* FROM ${this.q(tableName)} t WHERE ${ids}) ` +
           `SELECT t.${PAGE_RID}, ${select}${json(headers, 't')} FROM ${PAGE_ROWS} t`
         : `SELECT t.rowid, ${select}${json(headers, 't')} FROM ${this.q(tableName)} t WHERE ${ids}`;
     });
-    // In the view's order, each with its row id
+    // In the order of the keys, each with its row id
     const byKey = new Map(result.rows.map(r => [Number(r[0]), r]));
     const rows = keys.flatMap(([rid, key]) => {
       const row = byKey.get(Number(key));
       return row ? [[rid, ...row.slice(1)]] : [];
     });
-    return { ...this.splitPage(rows, headers.length, result.nestedColumns), filteredCount: view.totalRows };
+    return { rows, nestedColumns: result.nestedColumns };
   }
 
   /** Whether to_json can be used (json extension bundled); pages are text only otherwise. */
@@ -1146,10 +1177,9 @@ export class TableManager {
     const nested = headers.map((_, i) => i).filter(i => isNestedType(types[i]));
     const nestedColumns = nested.length > 0 && await this.jsonUsable() ? nested : [];
     const started = Date.now();
-    const sample = await this.queryPage(tableName, nestedColumns, PAGE_SAMPLE_ROWS, (json, from, count) =>
-      `SELECT ${this.ridExpr(meta)} as __rid, ${SqlBuilder.selectAsText(headers, undefined, CELL_TEXT_LIMIT, this.shownTextOf(meta))}${json(headers, '')} ` +
-      `FROM ${this.q(tableName)} LIMIT ${count} OFFSET ${from}`
-    );
+    // Read as a page is (see getDataPage)
+    const select = SqlBuilder.selectAsText(headers, 't', CELL_TEXT_LIMIT, this.shownTextOf(meta));
+    const sample = await this.readStored(tableName, meta, headers, select, nested.length > 0, nestedColumns, 0, PAGE_SAMPLE_ROWS);
     const size = pageSizeFor(Date.now() - started, sample.rows.length);
     this.pageSizes.set(tableName, size);
     return size;

@@ -115,4 +115,14 @@ describe('Pages of a table with nested columns, read by row id', () => {
     expect(page).toEqual(await expected('id', `WHERE contains(label, 'name 12')`, 0, 200));
     expect(page.ids.length).toBe(111); // 12, 120-129, 1200-1299
   });
+
+  it('no sort, filter or search (rows as stored): their ids first, then the rows from a copy', async () => {
+    await p.send({ type: 'search', term: '' });
+    for (const offset of [0, 1990, 2950]) { // across the blocks of 2048 rows, up to the end
+      const { page, reads } = await shown(offset, 100);
+      expect(page).toEqual(await expected('id', '', offset, 100));
+      expect(reads.every(q => /AS MATERIALIZED/.test(q))).toBe(true);
+    }
+    expect((await shown(2950, 100)).page.ids.length).toBe(50);
+  });
 });
