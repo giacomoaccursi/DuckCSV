@@ -105,6 +105,9 @@ export interface CellEditConfirmPayload {
 export interface RowMutationPayload {
   totalRows: number;
   filteredRows: number;
+  /** The filters and search the rows are counted with (adding a row at the end clears them) */
+  filters: ColumnFilters;
+  searchTerm: string;
 }
 
 export interface SelectionStatsPayload {

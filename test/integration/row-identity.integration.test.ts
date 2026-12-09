@@ -218,10 +218,16 @@ describe('Row identity', () => {
       await expectContent([ROWS[0], EMPTY, ROWS[1], ROWS[2], ROWS[3], ROWS[4]]);
     });
 
+    it('a row deleted under a search every row matches: the rows are counted with it, and the grid is told it stays', async () => {
+      await send({ type: 'search', term: '0' });
+      await send({ type: 'deleteRow', rowid: p.last('dataPage').data.rowids[0] });
+      expect(p.last('rowMutation').data).toEqual({ totalRows: 4, filteredRows: 4, filters: {}, searchTerm: '0' });
+    });
+
     it('appending at the end is still allowed with a filter (the filter is cleared)', async () => {
       await send({ type: 'setFilters', filters: { 1: ['Alice'] } });
       await send({ type: 'addRow' });
-      expect(p.last('rowMutation').data).toEqual({ totalRows: 6, filteredRows: 6 });
+      expect(p.last('rowMutation').data).toEqual({ totalRows: 6, filteredRows: 6, filters: {}, searchTerm: '' });
       await expectContent([...ROWS, EMPTY]);
     });
   });

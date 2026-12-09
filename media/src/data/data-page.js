@@ -169,12 +169,16 @@ export function onRowMutation(data) {
   state.filteredRows = data.filteredRows;
   state.isDirty = true;
 
-  // If filteredRows equals totalRows, filters were cleared by the backend
-  if (data.filteredRows === data.totalRows) {
-    state.filters = {};
-    state.searchTerm = '';
+  // The filters and search the rows are counted with: adding a row at the end
+  // clears them (as many rows shown as there are did not tell: a search every
+  // row matches was dropped here and kept by the extension)
+  const viewChanged = data.filters !== undefined &&
+    (JSON.stringify(data.filters) !== JSON.stringify(state.filters) || data.searchTerm !== state.searchTerm);
+  if (viewChanged) {
+    state.filters = data.filters;
+    state.searchTerm = data.searchTerm;
     const searchInput = document.getElementById('searchInput');
-    if (searchInput) { searchInput.value = ''; }
+    if (searchInput && document.activeElement !== searchInput) { searchInput.value = data.searchTerm; }
   }
 
   const saveBtn = document.getElementById('saveBtn');
@@ -188,7 +192,7 @@ export function onRowMutation(data) {
   }
 
   updateStats();
-  emit('data:mutated', { filteredRows: data.filteredRows });
+  emit('data:mutated', { filteredRows: data.filteredRows, viewChanged });
 }
 
 function sameNames(a, b) {

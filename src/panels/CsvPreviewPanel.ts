@@ -16,7 +16,7 @@ import { Services } from '../services/Services';
 import { defaultSidePanelOpener } from './SidePanelOpener';
 import { CommandHistory, Command, EditCellCommand, InsertRowCommand, DeleteRowsCommand } from '../services/CommandHistory';
 import { pickFormatAndSave } from '../shared/formatPicker';
-import { WebviewMessage, DataPagePayload } from '../types';
+import { WebviewMessage, DataPagePayload, RowMutationPayload } from '../types';
 import { buildPreviewHtml } from './buildPreviewHtml';
 import { BasePanel } from './BasePanel';
 import { log } from '../shared/log';
@@ -517,11 +517,12 @@ export class CsvPreviewPanel extends BasePanel {
     }
   }
 
-  private async rowCounts(): Promise<{ totalRows: number; filteredRows: number }> {
+  private async rowCounts(): Promise<RowMutationPayload> {
     const meta = this.tableManager.getTableMeta(this.tableName);
     const totalRows = meta?.rowCount ?? 0;
     const filteredRows = await this.tableManager.getFilteredCount(this.tableName, this.viewState);
-    return { totalRows, filteredRows };
+    const { filters, searchTerm } = this.viewState;
+    return { totalRows, filteredRows, filters, searchTerm };
   }
 
   // ─── Helpers ─────────────────────────────────────────────────────────────

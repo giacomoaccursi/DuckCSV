@@ -219,7 +219,9 @@ function bindEvents() {
 
 // Event bus: react to data-page events (breaks circular dependency)
 on('data:pageApplied', () => { renderHeader(); renderRows(); });
-on('data:mutated', ({ filteredRows }) => {
+on('data:mutated', ({ filteredRows, viewChanged }) => {
+  // Filters cleared: the header's filter buttons
+  if (viewChanged) { renderHeader(); }
   const scroller = getScroller();
   if (scroller) { scroller.update(filteredRows); } else { renderRows(); }
 });
