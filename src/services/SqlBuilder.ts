@@ -32,6 +32,11 @@ function textCharsOf(type: string): string | undefined {
  */
 export type TextOf = (index: number, prefix: string) => string;
 
+/** Single ids SqlBuilder.idsIn writes as an IN list; more are a list unnested. */
+export const IN_LIST_MAX = 1000;
+/** Ranges of ids SqlBuilder.idsIn writes at most (the longest): the others' ids join the list. */
+export const RANGES_MAX = 64;
+
 export class SqlBuilder {
   /** Quote a SQL identifier (double-quote escaping). */
   static quote(name: string): string {
@@ -143,19 +148,36 @@ export class SqlBuilder {
   static idsIn(column: string, ids: number[]): string {
     const sorted = [...new Set(ids.filter(Number.isFinite))].sort((a, b) => a - b);
     if (sorted.length === 0) { return 'false'; }
-    const ranges: string[] = [];
-    const singles: number[] = [];
+    let ranges: [number, number][] = [];
+    let singles: number[] = [];
     for (let i = 0; i < sorted.length;) {
       let j = i;
       while (j + 1 < sorted.length && sorted[j + 1] === sorted[j] + 1) { j++; }
       if (j - i >= 2) {
-        ranges.push(`${column} BETWEEN ${sorted[i]} AND ${sorted[j]}`);
+        ranges.push([sorted[i], sorted[j]]);
       } else {
         singles.push(...sorted.slice(i, j + 1));
       }
       i = j + 1;
     }
-    const parts = singles.length > 0 ? [...ranges, `${column} IN (${singles.join(', ')})`] : ranges;
+    // Ids spread over the table (rows selected under a sort) make many short
+    // runs: thousands of ranges OR'ed took DuckDB 30 s a query for 300,000
+    // ids. The longest stay ranges; the others' ids join the single ones
+    if (ranges.length > RANGES_MAX) {
+      const kept = new Set([...ranges].sort((a, b) => (b[1] - b[0]) - (a[1] - a[0])).slice(0, RANGES_MAX));
+      for (const range of ranges) {
+        if (!kept.has(range)) { for (let id = range[0]; id <= range[1]; id++) { singles.push(id); } }
+      }
+      ranges = ranges.filter(range => kept.has(range));
+      singles = singles.sort((a, b) => a - b);
+    }
+    // Many single ids: read as a list, not an IN list — DuckDB took 20 s for
+    // an IN list of 40,000 ids (0.2 s as a list)
+    const list = singles.length > IN_LIST_MAX
+      ? `${column} IN (SELECT unnest([${singles.join(', ')}]::BIGINT[]))`
+      : `${column} IN (${singles.join(', ')})`;
+    const parts = ranges.map(([from, to]) => `${column} BETWEEN ${from} AND ${to}`);
+    if (singles.length > 0) { parts.push(list); }
     return parts.length === 1 ? parts[0] : `(${parts.join(' OR ')})`;
   }
 
