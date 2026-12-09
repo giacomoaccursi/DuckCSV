@@ -167,7 +167,7 @@ export class CsvPreviewPanel extends BasePanel {
         await this.serialize(() => this.handleDeleteRow(message.rowid));
         return true;
       case 'deleteRows':
-        await this.serialize(() => this.handleDeleteRows(message.rowids));
+        await this.serialize(() => this.handleDeleteRows(message));
         return true;
       case 'save':
         await this.serialize(() => this.handleSave());
@@ -484,8 +484,18 @@ export class CsvPreviewPanel extends BasePanel {
     await this.runRowCommand(new DeleteRowsCommand(this.tableManager, this.tableName, [rowid]));
   }
 
-  private async handleDeleteRows(rowids: number[]): Promise<void> {
-    await this.runRowCommand(new DeleteRowsCommand(this.tableManager, this.tableName, rowids));
+  private async handleDeleteRows({ rowids, startRow, endRow }: Extract<WebviewMessage, { type: 'deleteRows' }>): Promise<void> {
+    if (this.rejectRowChangeDuringQuery()) { return; }
+    try {
+      // A selection larger than the rows the grid holds: the rows displayed in it, all of them
+      const ids = startRow !== undefined && endRow !== undefined
+        ? await this.tableManager.displayedRowIds(this.tableName, startRow, endRow, this.viewState)
+        : rowids ?? [];
+      if (ids.length === 0) { return; }
+      await this.runRowCommand(new DeleteRowsCommand(this.tableManager, this.tableName, ids));
+    } catch (error: unknown) {
+      this.postError(error);
+    }
   }
 
   /** Rows can't be inserted/deleted while a query result is shown (positions are the result's). */

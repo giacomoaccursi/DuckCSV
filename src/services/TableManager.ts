@@ -1778,6 +1778,17 @@ export class TableManager {
     return copiedLines(cols.map(c => headers[c]), rows, header, delimiter);
   }
 
+  /** Ids of the rows displayed at positions from..to, in that order (a selection larger than the rows the grid holds). */
+  async displayedRowIds(
+    tableName: string, from: number, to: number, view: { filters: ColumnFilters; sort: SortState; searchTerm: string }
+  ): Promise<number[]> {
+    if (to < from) { return []; }
+    const meta = this.tables.get(tableName);
+    const headers = meta ? meta.headers : await this.getHeaders(tableName);
+    const sql = await this.displayedRowsSql(tableName, meta, headers, from, to, view, '');
+    return sql ? (await this.engine.query(sql)).rows.map(row => Number(row[0])) : [];
+  }
+
   /**
    * The rows displayed at positions from..to (inclusive), in that order —
    * those of the grid's pages: their id (__rid), then `select` (expressions
@@ -1791,12 +1802,12 @@ export class TableManager {
     const whereStr = SqlBuilder.buildWhere(view.filters, view.searchTerm, headers, types, undefined, this.shownTextOf(meta));
     const orderClause = SqlBuilder.buildOrderBy(view.sort, headers);
     if (!whereStr && !orderClause && meta?.inOrder !== false) {
-      return `SELECT ${this.ridExpr(meta)} AS __rid, ${select} FROM ${this.q(tableName)} ` +
+      return `SELECT ${this.ridExpr(meta)} AS __rid${select ? `, ${select}` : ''} FROM ${this.q(tableName)} ` +
         `ORDER BY ${this.positionExpr(meta)} LIMIT ${to - from + 1} OFFSET ${from}`;
     }
     const shown = await this.ensureView(tableName, whereStr, orderClause);
     if (!shown) { return null; }
-    return `SELECT v.__rid, ${select} FROM ${this.viewRange(shown.viewName, from, to + 1)} ` +
+    return `SELECT v.__rid${select ? `, ${select}` : ''} FROM ${this.viewRange(shown.viewName, from, to + 1)} ` +
       `JOIN ${this.q(tableName)} t ON t.rowid = v.__key ORDER BY v.__pos`;
   }
 

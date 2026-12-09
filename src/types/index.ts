@@ -157,7 +157,8 @@ export type WebviewMessage =
   | { type: 'addRow' }
   | { type: 'addRowAt'; rowid: number; position: 'above' | 'below' }
   | { type: 'deleteRow'; rowid: number }
-  | { type: 'deleteRows'; rowids: number[] }
+  // The rows given (rowids), or the rows displayed at positions startRow..endRow (a selection larger than the grid holds)
+  | { type: 'deleteRows'; rowids?: number[]; startRow?: number; endRow?: number }
   | { type: 'executeQuery'; sql: string; mode: 'inline' | 'side' }
   | { type: 'exportQueryResult'; headers: string[]; rows: string[][] }
   | { type: 'cancelQuery' }

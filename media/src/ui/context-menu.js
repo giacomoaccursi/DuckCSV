@@ -52,12 +52,20 @@ export function buildContextMenuItems(e) {
       const minRow = Math.min(sel.startRow, sel.endRow);
       const maxRow = Math.max(sel.startRow, sel.endRow);
       const dw = getDataWindow();
+      // Rows not loaded here among those selected (the grid holds at most 20
+      // blocks): the extension deletes the rows displayed, all of them — only
+      // those loaded were offered and deleted
+      let loaded = true;
+      for (let r = minRow; r <= maxRow && loaded; r++) { loaded = !dw || dw.isLoaded(r); }
       const rowids = [];
-      for (let r = minRow; r <= maxRow; r++) {
+      for (let r = minRow; r <= maxRow && loaded; r++) {
         const rid = dw ? dw.getRowid(r) : -1;
         if (rid >= 0) { rowids.push(rid); }
       }
-      if (rowids.length > 1) {
+      if (!loaded) {
+        const count = maxRow - minRow + 1;
+        items.push({ label: `Delete ${count} rows`, action: () => sendMessage({ type: 'deleteRows', startRow: minRow, endRow: maxRow }) });
+      } else if (rowids.length > 1) {
         items.push({ label: `Delete ${rowids.length} rows`, action: () => sendMessage({ type: 'deleteRows', rowids }) });
       } else {
         items.push({ label: 'Delete row', action: () => sendMessage({ type: 'deleteRow', rowid }) });
