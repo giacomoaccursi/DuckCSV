@@ -31,6 +31,7 @@ export function createVirtualScroller(options) {
     renderItem,
     recycleItem,
     onRangeChange,
+    endItem,
   } = options;
 
   let totalItems = initialTotal;
@@ -56,6 +57,9 @@ export function createVirtualScroller(options) {
 
   // Rows placed again as it scrolls (see ratio) must not make the browser move the scroll position
   scrollContainer.style.overflowAnchor = 'none';
+
+  /** The row after the last one, saying the grid ends (made again on every update: its counts). */
+  let endRow = null;
 
   let pool = [];
   /** Row index each pooled <tr> shows. */
@@ -94,7 +98,10 @@ export function createVirtualScroller(options) {
    */
   function rowsView() {
     const thead = scrollContainer.querySelector('thead');
-    return Math.max(0, scrollContainer.clientHeight - (thead ? thead.getBoundingClientRect().height : 0));
+    const header = thead ? thead.getBoundingClientRect().height : 0;
+    // ...and above the row saying the grid ends: at the end of the scroll bar, the last row is just above it
+    const end = endRow && endRow.parentNode === tbody ? endRow.getBoundingClientRect().height : 0;
+    return Math.max(0, scrollContainer.clientHeight - header - end);
   }
 
   /**
@@ -170,6 +177,7 @@ export function createVirtualScroller(options) {
       tbody.innerHTML = '';
       tbody.append(spacerTop, spacerBottom);
     }
+    if (endRow && endRow.parentNode !== tbody) { tbody.append(endRow); }
     let ref = spacerTop.nextSibling;
     for (const tr of next) {
       if (tr === ref) { ref = ref.nextSibling; } else { tbody.insertBefore(tr, ref); }
@@ -204,10 +212,12 @@ export function createVirtualScroller(options) {
     currentStart = -1;
     currentEnd = -1;
     tbody.innerHTML = '';
+    // The row saying the grid ends, with the counts of now
+    endRow = endItem ? endItem() : null;
+    tbody.append(spacerTop, spacerBottom);
+    if (endRow) { tbody.append(endRow); }
 
     if (totalItems === 0) {
-      tbody.appendChild(spacerTop);
-      tbody.appendChild(spacerBottom);
       spacerTopTd.style.height = '0px';
       spacerBottomTd.style.height = '0px';
       return;

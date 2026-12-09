@@ -183,6 +183,7 @@ export function renderRows() {
       columnCount: state.headers.length,
       renderItem: (index) => createRow(index),
       recycleItem: (tr, index) => recycleRow(tr, index),
+      endItem: () => createEndRow(),
       onRangeChange: (start, end) => {
         const dw = getDataWindow();
         if (dw) { dw.prefetch(start, end); }
@@ -202,6 +203,34 @@ export function renderRows() {
 }
 
 // ─── Row creation and recycling ──────────────────────────────────────────────
+
+/**
+ * The row after the last one: the grid ends there, with how many rows it has
+ * (scrolled to the bottom, the last row was just the last row; nothing told
+ * that there were no more, or that a filter hid others).
+ */
+function createEndRow() {
+  const tr = document.createElement('tr');
+  tr.className = 'grid-end';
+  const td = document.createElement('td');
+  td.colSpan = state.headers.length + 1;
+  const text = document.createElement('span');
+  text.className = 'grid-end-text';
+  text.textContent = endText();
+  td.appendChild(text);
+  tr.appendChild(td);
+  return tr;
+}
+
+function endText() {
+  const shown = state.filteredRows;
+  const total = state.totalRows;
+  const n = (count) => count.toLocaleString('en-US');
+  const rows = (count) => `${n(count)} ${count === 1 ? 'row' : 'rows'}`;
+  const counts = shown < total ? `${n(shown)} of ${rows(total)} shown` : rows(total);
+  if (document.body.dataset.queryActive) { return `End of the query result · ${counts}`; }
+  return shown < total ? `End · ${counts}` : `End of file · ${counts}`;
+}
 
 function createRow(index) {
   const dw = getDataWindow();

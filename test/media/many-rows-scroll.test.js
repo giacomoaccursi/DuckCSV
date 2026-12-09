@@ -32,14 +32,14 @@ describe('Scrolling millions of rows', () => {
   });
 
   /** A scroll container laid out like Chromium lays it out (no header height in jsdom). */
-  function make(total) {
+  function make(total, endHeight = 0) {
     const container = document.getElementById('container');
     const tbody = document.getElementById('body');
     const px = (td) => (td ? parseFloat(td.style.height) || 0 : 0);
     const spacerTop = () => px(tbody.querySelector('.vs-spacer-top td'));
     const spacerBottom = () => px(tbody.querySelector('.vs-spacer-bottom td'));
     const rows = () => [...tbody.querySelectorAll('tr[data-row-index]')];
-    const wanted = () => spacerTop() + rows().length * ROW + spacerBottom();
+    const wanted = () => spacerTop() + rows().length * ROW + spacerBottom() + endHeight;
     const scrollHeight = () => Math.min(wanted(), BROWSER_MAX_HEIGHT);
     let top = 0;
     Object.defineProperty(container, 'clientHeight', { get: () => VIEW });
@@ -48,8 +48,15 @@ describe('Scrolling millions of rows', () => {
       get: () => top,
       set: (v) => { top = Math.max(0, Math.min(v, scrollHeight() - VIEW)); },
     });
+    // The row saying the grid ends, after the last one
+    const endItem = endHeight ? () => {
+      const tr = document.createElement('tr');
+      tr.className = 'grid-end';
+      tr.getBoundingClientRect = () => ({ height: endHeight, top: 0, bottom: endHeight, left: 0, right: 0, width: 0 });
+      return tr;
+    } : undefined;
     const scroller = createVirtualScroller({
-      scrollContainer: container, tbody, totalItems: total, itemHeight: ROW, bufferSize: 5, columnCount: 1,
+      scrollContainer: container, tbody, totalItems: total, itemHeight: ROW, bufferSize: 5, columnCount: 1, endItem,
       renderItem: (index) => { const tr = document.createElement('tr'); tr.dataset.rowIndex = index; return tr; },
       recycleItem: (tr, index) => { tr.dataset.rowIndex = index; },
     });
@@ -71,6 +78,17 @@ describe('Scrolling millions of rows', () => {
     expect(view.map(([i]) => i)).toEqual(Array.from({ length: view.length }, (_, k) => view[0][0] + k));
     // Never taller than the browser makes it
     expect(wanted()).toBeLessThanOrEqual(BROWSER_MAX_HEIGHT);
+  });
+
+  it('2,000,000 rows and a row saying the grid ends: at the end of the scroll bar, the last row just above it', () => {
+    const { scroll, inView, spacerTop, spacerBottom, rows, container } = make(2_000_000, 40);
+    scroll(Infinity);
+    const view = inView();
+    expect(view.at(-1)[0]).toBe(1_999_999);
+    expect(view.at(-1)[1] + ROW).toBeCloseTo(VIEW - 40, 0);
+    // the end row right after it, at the bottom of the view
+    const endY = spacerTop() + rows().length * ROW + spacerBottom() - container.scrollTop;
+    expect(endY).toBeCloseTo(VIEW - 40, 0);
   });
 
   it('2,000,000 rows: any row can be scrolled to, and is shown in view', () => {

@@ -900,6 +900,22 @@ body.selecting {
 }
 
 /* Empty state */
+/* The row after the last one: the grid ends (its text stays in view in a wide table) */
+#csvTable tbody tr.grid-end td {
+    padding: 10px 12px;
+    border: none;
+    max-width: none;
+    overflow: visible;
+    color: var(--fg-secondary);
+    font-style: italic;
+    font-size: 12px;
+}
+
+#csvTable tbody tr.grid-end .grid-end-text {
+    position: sticky;
+    left: 12px;
+}
+
 .empty-message {
     text-align: center;
     padding: 24px;
