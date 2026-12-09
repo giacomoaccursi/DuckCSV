@@ -4,7 +4,33 @@
  * it, a save gave no sign of having finished — or of having failed.
  */
 
+import { state } from '../core/state.js';
+import { hideLoading, showLoading, showTable } from './ui.js';
+
 function element() { return document.getElementById('saveStatus'); }
+
+/**
+ * The extension's messages about a save. "Saving…" covers the grid; when the
+ * save ends it is shown again, whatever came of it: a save is followed by
+ * the table sent again (which shows it), but a copy written (Save As of a
+ * Parquet file, the tab staying on its file) or a failed save is not — the
+ * grid stayed hidden, the table still there.
+ */
+export function onSaveMessage(message) {
+  switch (message.type) {
+    case 'saving':
+      if (message.saving) { showLoading('Saving...'); showSaving(); } else { saveEnded(); }
+      break;
+    case 'saved': saveEnded(); showSaved(message.fileName); break;
+    case 'savedCopy': saveEnded(); showSavedCopy(message.fileName); break;
+    case 'saveFailed': saveEnded(); showSaveFailed(message.message); break;
+  }
+}
+
+function saveEnded() {
+  hideLoading();
+  if (state.headers.length > 0) { showTable(); }
+}
 
 function show(kind, text, title) {
   const el = element();
