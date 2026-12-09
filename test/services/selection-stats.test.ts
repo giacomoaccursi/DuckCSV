@@ -4,10 +4,16 @@
  * with NULL values, empty cells, and type-widened columns.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, afterAll } from 'vitest';
 import { join } from 'path';
-import { writeFileSync, unlinkSync } from 'fs';
+import { mkdtempSync, rmSync, writeFileSync, unlinkSync } from 'fs';
+import { tmpdir } from 'os';
 import { TableManager } from '../../src/services/TableManager';
+
+// Fixtures in a folder of their own: written in the repository, a Parquet file
+// failed the bundled-extensions test (nothing may leak there) run alongside
+const FIXTURES = mkdtempSync(join(tmpdir(), 'duckcsv-selection-stats-'));
+afterAll(() => rmSync(FIXTURES, { recursive: true, force: true }));
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const duckdb = require('@duckdb/duckdb-wasm/dist/duckdb-node-blocking.cjs');
@@ -61,7 +67,7 @@ class TestEngine {
 describe('Selection Stats', () => {
   let engine: TestEngine;
   let tm: TableManager;
-  const csvPath = join(__dirname, '..', '..', 'test-data-sel-stats.csv');
+  const csvPath = join(FIXTURES, 'test-data-sel-stats.csv');
 
   beforeEach(async () => {
     engine = new TestEngine();
@@ -69,7 +75,7 @@ describe('Selection Stats', () => {
     tm = new TableManager(engine as any);
   });
 
-  const parquetPath = join(__dirname, '..', '..', 'test-data-sel-stats.parquet');
+  const parquetPath = join(FIXTURES, 'test-data-sel-stats.parquet');
 
   afterEach(() => {
     engine.dispose();

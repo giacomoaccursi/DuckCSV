@@ -4,10 +4,16 @@
  * Catches regressions in sort, filter, pagination, mutations, and edge cases.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, afterAll } from 'vitest';
 import { join } from 'path';
-import { writeFileSync, unlinkSync } from 'fs';
+import { mkdtempSync, rmSync, writeFileSync, unlinkSync } from 'fs';
+import { tmpdir } from 'os';
 import { sqlPath } from '../helpers/sqlPath';
+
+// Fixtures in a folder of their own: written in the repository, a Parquet file
+// failed the bundled-extensions test (nothing may leak there) run alongside
+const FIXTURES = mkdtempSync(join(tmpdir(), 'duckcsv-tablemanager-'));
+afterAll(() => rmSync(FIXTURES, { recursive: true, force: true }));
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const duckdb = require('@duckdb/duckdb-wasm/dist/duckdb-node-blocking.cjs');
@@ -80,7 +86,7 @@ async function getViewRows(engine: TestDuckDbEngine, viewName: string, columns: 
 
 describe('TableManager SQL logic', () => {
   let engine: TestDuckDbEngine;
-  const testCsvPath = join(__dirname, '..', '..', 'test-data-tmp.csv');
+  const testCsvPath = join(FIXTURES, 'test-data-tmp.csv');
   const columns = '"Name", "Age", "City"';
 
   beforeEach(async () => {

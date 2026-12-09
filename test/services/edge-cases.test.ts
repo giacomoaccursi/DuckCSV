@@ -2,10 +2,16 @@
  * Edge case tests — Windows paths, special column names, profiling edge cases.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, afterAll } from 'vitest';
 import { join } from 'path';
-import { writeFileSync, unlinkSync } from 'fs';
+import { mkdtempSync, rmSync, writeFileSync, unlinkSync } from 'fs';
+import { tmpdir } from 'os';
 import { TableManager } from '../../src/services/TableManager';
+
+// Fixtures in a folder of their own: written in the repository, a Parquet file
+// failed the bundled-extensions test (nothing may leak there) run alongside
+const FIXTURES = mkdtempSync(join(tmpdir(), 'duckcsv-edge-cases-'));
+afterAll(() => rmSync(FIXTURES, { recursive: true, force: true }));
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const duckdb = require('@duckdb/duckdb-wasm/dist/duckdb-node-blocking.cjs');
@@ -55,7 +61,7 @@ class TestEngine {
 describe('Edge Cases', () => {
   let engine: TestEngine;
   let tm: TableManager;
-  const csvPath = join(__dirname, '..', '..', 'test-data-edge.csv');
+  const csvPath = join(FIXTURES, 'test-data-edge.csv');
 
   beforeEach(async () => {
     engine = new TestEngine();
