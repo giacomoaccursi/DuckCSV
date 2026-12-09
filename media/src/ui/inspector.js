@@ -5,7 +5,7 @@
  */
 
 import { sendMessage } from '../core/messaging.js';
-import { formatCompact, parseType, shortType } from './nested-format.js';
+import { exactNumber, formatCompact, isExactNumber, parseExact, parseType, shortType } from './nested-format.js';
 
 let panel = null;
 let onKeydown = null;
@@ -84,7 +84,7 @@ export function openInspector({ title, type, value, onSave }) {
 
 function countLabel(value) {
   if (Array.isArray(value)) { return value.length === 1 ? '1 item' : `${value.length} items`; }
-  if (value !== null && typeof value === 'object') {
+  if (value !== null && typeof value === 'object' && !isExactNumber(value)) {
     const n = Object.keys(value).length;
     return n === 1 ? '1 field' : `${n} fields`;
   }
@@ -180,7 +180,7 @@ function filterFields(root, term) {
  */
 export function renderNode(key, value, depth, edit = null, path = []) {
   const isList = Array.isArray(value);
-  const isObject = value !== null && typeof value === 'object' && !isList;
+  const isObject = value !== null && typeof value === 'object' && !isList && !isExactNumber(value);
   if (!isList && !isObject) {
     const row = el('div', 'nested-leaf');
     if (key !== null) { row.appendChild(el('span', 'nested-key', `${key}: `)); }
@@ -207,6 +207,7 @@ function leaf(value) {
   if (value === null || value === undefined) { return el('span', 'nested-null', 'null'); }
   if (typeof value === 'string') { return el('span', 'nested-string', JSON.stringify(value)); }
   if (typeof value === 'number') { return el('span', 'nested-number', String(value)); }
+  if (isExactNumber(value)) { return el('span', 'nested-number', value.rawJSON); }
   if (typeof value === 'boolean') { return el('span', 'nested-boolean', String(value)); }
   return el('span', '', String(value));
 }
@@ -227,11 +228,11 @@ function editableLeaf(value, path, edit) {
     select.addEventListener('change', () => edit.set(path, select.value === 'null' ? null : select.value === 'true', true));
     return select;
   }
-  const kind = value === null ? 'null' : typeof value;
+  const kind = value === null ? 'null' : isExactNumber(value) ? 'number' : typeof value;
   const input = document.createElement('input');
   input.type = 'text';
   input.className = `nested-input nested-input-${kind}`;
-  input.value = value === null ? '' : String(value);
+  input.value = value === null ? '' : isExactNumber(value) ? value.rawJSON : String(value);
   input.placeholder = 'null';
   input.spellcheck = false;
   input.setAttribute('aria-label', label);
@@ -250,8 +251,9 @@ export function parseLeaf(text, kind) {
   if (kind === 'string') { return { ok: true, value: text }; }
   if (trimmed === '') { return { ok: true, value: null }; }
   const number = /^-?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(trimmed) ? Number(trimmed) : NaN;
-  if (kind === 'number') { return Number.isFinite(number) ? { ok: true, value: number } : { ok: false, value: null }; }
-  if (Number.isFinite(number)) { return { ok: true, value: number }; }
+  // A number JavaScript can't hold is kept as typed (see parseExact)
+  if (kind === 'number') { return Number.isFinite(number) ? { ok: true, value: exactNumber(trimmed) } : { ok: false, value: null }; }
+  if (Number.isFinite(number)) { return { ok: true, value: exactNumber(trimmed) }; }
   if (trimmed === 'true' || trimmed === 'false') { return { ok: true, value: trimmed === 'true' }; }
   return { ok: true, value: text };
 }
@@ -260,7 +262,7 @@ export function parseLeaf(text, kind) {
 function showTreeEditor(body, value, onSave) {
   body.innerHTML = '';
   body.classList.add('nested-editing');
-  const draft = JSON.parse(JSON.stringify(value));
+  const draft = parseExact(JSON.stringify(value));
   const invalid = new Set();
   const error = el('div', 'nested-editor-error');
   const save = button('Save', () => {
@@ -306,13 +308,14 @@ function showEditor(body, value, onSave) {
   textarea.value = JSON.stringify(value, null, 2);
   const error = el('div', 'nested-editor-error');
   const save = button('Save', () => {
+    let edited;
     try {
-      JSON.parse(textarea.value);
+      edited = parseExact(textarea.value);
     } catch (err) {
       error.textContent = `Not valid JSON: ${err.message}`;
       return;
     }
-    onSave(JSON.stringify(JSON.parse(textarea.value)));
+    onSave(JSON.stringify(edited));
     closeInspector();
   });
   const cancel = button('Cancel', () => showTree(body, value));

@@ -26,6 +26,7 @@ export function formatCompact(value, budget = MAX_PREVIEW) {
       }
       return write(']');
     }
+    if (isExactNumber(v)) { return write(v.rawJSON); }
     if (typeof v === 'object') {
       const keys = Object.keys(v);
       if (!write('{')) { return false; }
@@ -45,7 +46,52 @@ export function formatCompact(value, budget = MAX_PREVIEW) {
 /** Parse the JSON of a cell; undefined when there is none (or it isn't valid). */
 export function parseNested(json) {
   if (json === undefined || json === null || json === '') { return undefined; }
-  try { return { value: JSON.parse(json) }; } catch { return undefined; }
+  try { return { value: parseExact(json) }; } catch { return undefined; }
+}
+
+/**
+ * JSON.parse keeping exactly the numbers JavaScript can't hold (a BIGINT id
+ * of 19 digits, a DECIMAL(38,9)): as their text (JSON.rawJSON), which
+ * JSON.stringify writes back as is. JSON.parse alone rounded them
+ * (1234567890123456789 → 1234567890123456800): shown, copied and written
+ * back by an edit of the value rounded.
+ */
+export function parseExact(json) {
+  if (typeof JSON.rawJSON !== 'function') { return JSON.parse(json); }
+  return JSON.parse(json, (_key, value, context) =>
+    typeof value === 'number' && context?.source !== undefined && !sameNumber(context.source, value)
+      ? JSON.rawJSON(context.source)
+      : value);
+}
+
+/** A number kept as its text (see parseExact). */
+export function isExactNumber(value) {
+  return typeof JSON.isRawJSON === 'function' && JSON.isRawJSON(value);
+}
+
+/** A number typed: kept as typed when JavaScript can't hold it (see parseExact). */
+export function exactNumber(text) {
+  const number = Number(text);
+  return typeof JSON.rawJSON === 'function' && JSON_NUMBER.test(text) && !sameNumber(text, number) ? JSON.rawJSON(text) : number;
+}
+
+const JSON_NUMBER = /^-?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?$/;
+
+/** Is `number` the number written `text`? (3.0 is 3; 1234567890123456789 is not 1234567890123456800) */
+function sameNumber(text, number) {
+  return canonicalNumber(text) === canonicalNumber(String(number));
+}
+
+/** A number's significant digits and where its point goes: 3.0 → 3e1, 0.10 → 1e0, -1.5e3 → -15e4. */
+function canonicalNumber(text) {
+  const m = /^(-?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/.exec(text);
+  if (!m) { return text; }
+  const [, sign, int, frac = '', exp = '0'] = m;
+  const all = int + frac;
+  const significant = all.replace(/^0+/, '');
+  const digits = significant.replace(/0+$/, '');
+  if (!digits) { return '0'; }
+  return `${sign}${digits}e${int.length - (all.length - significant.length) + Number(exp)}`;
 }
 
 /**
