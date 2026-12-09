@@ -339,9 +339,14 @@ export abstract class BasePanel {
     await this.sendCurrentPage();
   }
 
-  /** Reset inline query state (call after engine cancel/restart). */
-  protected clearInlineQuery(): void {
-    this.inlineQuery.reset();
+  /**
+   * The query's result goes (the tables changed): dropped from DuckDB — only
+   * forgotten, it kept the whole result in memory — and the table's view is back.
+   */
+  protected async dropInlineQuery(): Promise<void> {
+    if (!this.inlineQuery.isActive()) { return; }
+    await this.inlineQuery.clear();
+    this.viewState.leaveQuery();
   }
 
   protected async handleFetchPage(requestId: number, offset: number, limit: number): Promise<void> {

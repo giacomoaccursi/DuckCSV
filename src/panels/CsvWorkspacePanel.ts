@@ -162,7 +162,7 @@ export class CsvWorkspacePanel extends BasePanel {
 
   private async addTableFromUri(uri: vscode.Uri): Promise<void> {
     const fileName = fileNameOf(uri.fsPath) || 'file';
-    this.clearInlineQuery();
+    await this.dropInlineQuery();
     this.postMessage({ type: 'loading', loading: true, message: `Loading ${fileName}...` });
 
     try {
@@ -195,7 +195,7 @@ export class CsvWorkspacePanel extends BasePanel {
     });
     if (!uris || uris.length === 0) { return; }
 
-    this.clearInlineQuery();
+    await this.dropInlineQuery();
     this.postMessage({ type: 'loading', loading: true });
     const looking = this.activeTable;
     try {
@@ -223,7 +223,7 @@ export class CsvWorkspacePanel extends BasePanel {
 
   private async handleRemoveTable(tableName: string): Promise<void> {
     await this.tableManager.dropTable(tableName);
-    this.clearInlineQuery();
+    await this.dropInlineQuery();
 
     if (this.activeTable === tableName) {
       const tables = this.tableManager.getLoadedTables();
@@ -243,7 +243,7 @@ export class CsvWorkspacePanel extends BasePanel {
   private async handleSwitchTable(tableName: string): Promise<void> {
     const meta = this.tableManager.getTableMeta(tableName);
     if (!meta) { return; }
-    this.clearInlineQuery();
+    await this.dropInlineQuery();
     this.activeTable = tableName;
     this.viewState.reset();
     await this.sendCurrentPage();
