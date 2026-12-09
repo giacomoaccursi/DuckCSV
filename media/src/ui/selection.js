@@ -327,10 +327,12 @@ function scrollCellIntoView(row, col) {
   const thead = wrapper.querySelector('thead');
   const headerOffset = thead ? thead.offsetHeight : 0;
 
+  // Rows of millions scroll faster than a pixel per pixel (see the scroller)
+  const scrollRowsBy = (pixels) => { if (scroller) { scroller.scrollRowsBy(pixels); } else { wrapper.scrollTop += pixels; } };
   if (tdRect.top < wrapperRect.top + headerOffset) {
-    wrapper.scrollTop -= (wrapperRect.top + headerOffset - tdRect.top);
+    scrollRowsBy(tdRect.top - (wrapperRect.top + headerOffset));
   } else if (tdRect.bottom > wrapperRect.bottom) {
-    wrapper.scrollTop += (tdRect.bottom - wrapperRect.bottom);
+    scrollRowsBy(tdRect.bottom - wrapperRect.bottom);
   }
 }
 

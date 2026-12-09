@@ -12,6 +12,14 @@
 const DEFAULT_ROW_HEIGHT = 33;
 const DEFAULT_BUFFER_SIZE = 20;
 
+/**
+ * The tallest the rows make the table. Chromium makes no element taller than
+ * 33,554,432 px (measured): with rows of 33 px, past about 1,016,800 rows the
+ * scroll bar ended before the table did, and the rows after could not be
+ * shown. Taller tables scroll faster instead (see ratio).
+ */
+export const MAX_ROWS_HEIGHT = 33_000_000;
+
 export function createVirtualScroller(options) {
   const {
     scrollContainer,
@@ -28,6 +36,7 @@ export function createVirtualScroller(options) {
   let totalItems = initialTotal;
   let currentStart = -1;
   let currentEnd = -1;
+  let currentOffset = 0;
   let lockedRow = -1;
 
   // Create spacer elements
@@ -45,6 +54,9 @@ export function createVirtualScroller(options) {
   spacerBottomTd.style.cssText = 'padding:0;border:none;height:0px;';
   spacerBottom.appendChild(spacerBottomTd);
 
+  // Rows placed again as it scrolls (see ratio) must not make the browser move the scroll position
+  scrollContainer.style.overflowAnchor = 'none';
+
   let pool = [];
   /** Row index each pooled <tr> shows. */
   const rowOf = new Map();
@@ -58,23 +70,62 @@ export function createVirtualScroller(options) {
     return cachedHeaderHeight;
   }
 
+  /** The height the rows take: all of theirs, or at most MAX_ROWS_HEIGHT. */
+  function rowsHeight() {
+    return Math.min(totalItems * itemHeight, MAX_ROWS_HEIGHT);
+  }
+
+  /**
+   * Pixels of rows per pixel of scroll: 1, unless the rows are taller than
+   * MAX_ROWS_HEIGHT. Then the scroll bar still goes from the first row to the
+   * last one, faster (2,000,000 rows: two pixels of rows per pixel).
+   */
+  function ratio() {
+    const full = totalItems * itemHeight;
+    if (full <= MAX_ROWS_HEIGHT) { return 1; }
+    const view = rowsView();
+    return (full - view) / (MAX_ROWS_HEIGHT - view);
+  }
+
+  /**
+   * The height of the view below the sticky header, measured now (to a
+   * fraction of a pixel): scaled, a header measured too short as it was being
+   * drawn left the last row out.
+   */
+  function rowsView() {
+    const thead = scrollContainer.querySelector('thead');
+    return Math.max(0, scrollContainer.clientHeight - (thead ? thead.getBoundingClientRect().height : 0));
+  }
+
+  /**
+   * Rows [start, end] to show and how far above its own place (index ×
+   * itemHeight) each is put: none, unless the rows are taller than they can
+   * be (see ratio). The tbody starts at scrollTop = 0 visually (the thead is
+   * sticky): the first row in view is the one at scrollTop × ratio.
+   */
   function computeRange() {
     const scrollTop = scrollContainer.scrollTop;
     const containerHeight = scrollContainer.clientHeight;
     const headerHeight = getHeaderHeight();
 
-    // How far into the tbody area have we scrolled?
-    // The thead is sticky so it doesn't scroll away, but it takes space in the initial layout.
-    // scrollTop = 0 means we see the thead + first rows.
-    // The tbody starts at scrollTop = 0 visually (thead is sticky overlay).
-    // So firstVisible row = scrollTop / itemHeight (the thead doesn't affect row calculation
-    // because it's sticky and the spacers control the tbody height).
-    const firstVisible = Math.floor(scrollTop / itemHeight);
+    const scale = ratio();
+    // Where the view is among the rows. At the end of the scroll bar: the last rows, exactly
+    // (scaled, a pixel of scroll short of the end is pixels of rows short of the last one)
+    const atEnd = scale > 1 && scrollTop >= scrollContainer.scrollHeight - containerHeight - 1;
+    const rowsTop = atEnd ? totalItems * itemHeight - rowsView() : scrollTop * scale;
+    const firstVisible = Math.floor(rowsTop / itemHeight);
     const visibleCount = Math.ceil((containerHeight - headerHeight) / itemHeight);
+    // Each row is put `offset` px above its own place, so that the first row in view is at
+    // the top of the view (near the very top, where the rows above it can't all fit, a little lower)
+    const offset = Math.min(firstVisible * itemHeight, rowsTop - scrollTop);
 
-    const start = Math.max(0, firstVisible - bufferSize);
-    const end = Math.min(totalItems - 1, firstVisible + visibleCount + bufferSize);
-    return { start, end };
+    // Rows are put from 0 to rowsHeight(), give or take a row (the header's height measured
+    // to a fraction of a pixel: the last row must not be left out for it)
+    const first = Math.ceil(offset / itemHeight);
+    const last = Math.floor((rowsHeight() + offset) / itemHeight);
+    const start = Math.max(0, first, firstVisible - bufferSize);
+    const end = Math.min(totalItems - 1, last, firstVisible + visibleCount + bufferSize);
+    return { start, end, offset };
   }
 
   /**
@@ -84,7 +135,7 @@ export function createVirtualScroller(options) {
    * (a Parquet file with 205 columns: ~70 × 205 cells per step).
    * `all`: refill every row (new data, new column widths).
    */
-  function renderRange(start, end, all = false) {
+  function renderRange(start, end, offset, all = false) {
     if (end < start) { return; }
     const kept = new Map();
     const free = [];
@@ -112,9 +163,7 @@ export function createVirtualScroller(options) {
     for (const tr of free) { rowOf.delete(tr); }
     pool = next;
 
-    // Set spacer heights
-    spacerTopTd.style.height = (start * itemHeight) + 'px';
-    spacerBottomTd.style.height = (Math.max(0, totalItems - end - 1) * itemHeight) + 'px';
+    placeRows(start, end, offset);
 
     // Put the rows in order between the spacers, moving only those that aren't
     if (spacerTop.parentNode !== tbody || spacerBottom.parentNode !== tbody) {
@@ -132,11 +181,20 @@ export function createVirtualScroller(options) {
     currentEnd = end;
   }
 
+  /** The spacers around rows [start, end], put `offset` px above their place (see computeRange). */
+  function placeRows(start, end, offset) {
+    spacerTopTd.style.height = (start * itemHeight - offset) + 'px';
+    spacerBottomTd.style.height = Math.max(0, rowsHeight() - (end + 1) * itemHeight + offset) + 'px';
+    currentOffset = offset;
+  }
+
   function onScroll() {
-    const { start, end } = computeRange();
+    const { start, end, offset } = computeRange();
     if (start !== currentStart || end !== currentEnd) {
-      renderRange(start, end);
+      renderRange(start, end, offset);
       if (onRangeChange) { onRangeChange(start, end); }
+    } else if (offset !== currentOffset) {
+      placeRows(start, end, offset);
     }
   }
 
@@ -155,14 +213,15 @@ export function createVirtualScroller(options) {
       return;
     }
 
-    const { start, end } = computeRange();
-    renderRange(start, end);
+    const { start, end, offset } = computeRange();
+    renderRange(start, end, offset);
   }
 
   // --- Public API ---
 
   function update(newTotal) {
-    const savedScrollTop = scrollContainer.scrollTop;
+    // Where the rows in view are (in pixels of rows: a scroll position means other rows with another total)
+    const rowsTop = scrollContainer.scrollTop * ratio();
     totalItems = newTotal;
     pool = [];
     rowOf.clear();
@@ -170,13 +229,18 @@ export function createVirtualScroller(options) {
     currentEnd = -1;
     initialRender();
     // Restore scroll position after data update (insert/delete/sort/filter)
-    scrollContainer.scrollTop = savedScrollTop;
+    scrollContainer.scrollTop = rowsTop / ratio();
     // Trigger a re-render at the restored position
     onScroll();
   }
 
   function scrollToRow(index) {
-    scrollContainer.scrollTop = index * itemHeight;
+    scrollContainer.scrollTop = (index * itemHeight) / ratio();
+  }
+
+  /** Scroll the rows by `pixels` (more rows than pixels of scroll, see ratio). */
+  function scrollRowsBy(pixels) {
+    scrollContainer.scrollTop += pixels / ratio();
   }
 
   function getVisibleRange() {
@@ -186,8 +250,8 @@ export function createVirtualScroller(options) {
   /** Re-render every row (e.g. column widths changed). */
   function refresh() {
     cachedHeaderHeight = 0;
-    const { start, end } = computeRange();
-    renderRange(start, end, true);
+    const { start, end, offset } = computeRange();
+    renderRange(start, end, offset, true);
     if (onRangeChange) { onRangeChange(start, end); }
   }
 
@@ -218,5 +282,5 @@ export function createVirtualScroller(options) {
   scrollContainer.addEventListener('scroll', onScroll, { passive: true });
   initialRender();
 
-  return { update, scrollToRow, getVisibleRange, refresh, softRefresh, lockRow, unlockRow, destroy };
+  return { update, scrollToRow, scrollRowsBy, getVisibleRange, refresh, softRefresh, lockRow, unlockRow, destroy };
 }
