@@ -41,7 +41,6 @@ export class CsvPreviewPanel extends BasePanel {
 
   private readonly tableExporter: TableExporter;
   private readonly commandHistory = new CommandHistory();
-  private readonly services: Services;
   /** Shown in the tab VS Code made as the file's editor (a Parquet file), not a preview of ours. */
   private inEditor = false;
 
@@ -111,7 +110,6 @@ export class CsvPreviewPanel extends BasePanel {
     const tableManager = new TableManager(services.engine);
     super(panel, extensionUri, tableManager, services.engine, defaultSidePanelOpener, buildPreviewHtml(panel.webview, extensionUri));
     this.tableExporter = new TableExporter(services.engine, tableManager);
-    this.services = services;
     this.currentUri = uri;
     this.historyService = services.queryHistory;
     this.historyKey = uri.fsPath;
@@ -282,12 +280,12 @@ export class CsvPreviewPanel extends BasePanel {
     try {
       await this.tableExporter.exportAuto(this.tableName, outputPath, { delimiter });
 
-      // An editor's tab is its file's: like VS Code's editors after Save As, the
-      // copy opens in a tab of its own and this one closes (its changes are in the copy)
+      // An editor's tab is its file's (a Parquet file saved as CSV): it stays on
+      // it, with its changes still to save there; the copy is not opened
       if (!toSource && this.inEditor) {
-        this.isDirty = false;
-        await this.openSaved(vscode.Uri.file(outputPath));
-        this.panel.dispose();
+        this.postMessage({ type: 'savedCopy', fileName: basename(outputPath) });
+        vscode.window.setStatusBarMessage(`$(check) Saved a copy: ${basename(outputPath)}`, 5000);
+        log(`saved a copy of ${this.fileName} as ${basename(outputPath)} in ${Date.now() - started} ms`);
         return;
       }
       // Like any editor: after Save As, this preview is the new file
@@ -320,15 +318,6 @@ export class CsvPreviewPanel extends BasePanel {
     } finally {
       this.saving = false;
       this.postMessage({ type: 'saving', saving: false });
-    }
-  }
-
-  /** Open a file just saved: a Parquet file in its editor, a CSV file in a preview. */
-  private async openSaved(uri: vscode.Uri): Promise<void> {
-    if (uri.fsPath.toLowerCase().endsWith('.parquet')) {
-      await vscode.commands.executeCommand('vscode.openWith', uri, PARQUET_EDITOR, vscode.ViewColumn.Active);
-    } else {
-      CsvPreviewPanel.createOrShow(this.extensionUri, this.services, uri, vscode.ViewColumn.Active);
     }
   }
 

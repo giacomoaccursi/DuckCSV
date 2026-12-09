@@ -128,7 +128,7 @@ describe('DuckCSV as the editor of Parquet files', () => {
   });
 
   it.each([['csv', 'copy.csv'], ['parquet', 'copy.parquet']])(
-    'Save As %s: the copy opens in a tab of its own, the file\'s tab closes', async (format, name) => {
+    'Save As %s: a copy is written; the tab stays on its file, its changes still to save', async (format, name) => {
       const editor = await openInEditor();
       await editor.send({ type: 'ready' });
       await editor.send({ type: 'editCell', rowid: editor.last('dataPage').data.rowids[0], columnIndex: 1, value: 'Ada' });
@@ -136,28 +136,25 @@ describe('DuckCSV as the editor of Parquet files', () => {
       vi.spyOn(vscode.window as any, 'showQuickPick').mockResolvedValue({ label: format, detail: format });
       vi.spyOn(vscode.window as any, 'showSaveDialog').mockResolvedValue(vscode.Uri.file(target));
       const executed = vi.spyOn(vscode.commands as any, 'executeCommand');
-      const warned = vi.spyOn(vscode.window as any, 'showWarningMessage');
 
       await editor.send({ type: 'saveAs' });
 
-      // The copy holds the edit
+      // The copy holds the edit, and says so next to Save
       const copy = await engine.query(format === 'csv'
         ? `SELECT name FROM read_csv('${sqlPath(target)}') ORDER BY id`
         : `SELECT name FROM read_parquet('${sqlPath(target)}') ORDER BY id`);
       expect(copy.rows.map(r => r[0])).toEqual(['Ada', 'Bob', 'Cy']);
-      // It opens: a Parquet file in its editor, a CSV file in a preview
-      if (format === 'parquet') {
-        expect(executed).toHaveBeenCalledWith('vscode.openWith', vscode.Uri.file(target), PARQUET_EDITOR, vscode.ViewColumn.Active);
-      } else {
-        expect(created).toHaveLength(1);
-        await created[0].send({ type: 'ready' });
-        expect(created[0].last('dataPage').data.fileName).toBe(name);
-      }
-      // The file's own tab goes; its changes are in the copy (no "unsaved changes were lost")
-      expect(editor.disposed).toBe(true);
-      expect(warned).not.toHaveBeenCalled();
-      // The file itself is untouched
+      expect(editor.last('savedCopy')).toEqual({ type: 'savedCopy', fileName: name });
+      expect(editor.last('saved')).toBeUndefined();
+      // Nothing else opens: the tab is still the file's, with its change not saved to it
+      expect(editor.disposed).toBe(false);
+      expect(executed).not.toHaveBeenCalledWith('vscode.openWith', expect.anything(), expect.anything(), expect.anything());
+      expect(created).toHaveLength(0);
       const original = await engine.query(`SELECT name FROM read_parquet('${sqlPath(path)}') ORDER BY id`);
       expect(original.rows.map(r => r[0])).toEqual(['Ann', 'Bob', 'Cy']);
+      await editor.send({ type: 'save' });
+      expect(editor.last('saved')).toEqual({ type: 'saved', fileName: 'orders.parquet' });
+      const saved = await engine.query(`SELECT name FROM read_parquet('${sqlPath(path)}') ORDER BY id`);
+      expect(saved.rows.map(r => r[0])).toEqual(['Ada', 'Bob', 'Cy']);
     });
 });

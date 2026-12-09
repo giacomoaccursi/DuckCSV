@@ -28,6 +28,11 @@ export function showSaved(fileName, now = new Date()) {
   show('saved', `✓ Saved ${clockTime(now)}`, `${fileName} saved at ${clockTime(now, true)}`);
 }
 
+/** @param {string} fileName - the copy written (Save As of a Parquet file: its tab stays on it) */
+export function showSavedCopy(fileName, now = new Date()) {
+  show('saved', `✓ Copy saved: ${fileName}`, `A copy saved as ${fileName} at ${clockTime(now, true)}; this file is unchanged`);
+}
+
 /** @param {string} reason - why it was not saved (the file on disk is unchanged) */
 export function showSaveFailed(reason) {
   const first = String(reason || 'unknown error').split('\n')[0];

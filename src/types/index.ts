@@ -134,6 +134,8 @@ export type ExtensionMessage =
   | { type: 'loading'; loading: boolean; message?: string }
   | { type: 'saving'; saving: boolean }
   | { type: 'saved'; fileName: string }
+  /** Save As from a file's editor: a copy was written, the tab stays on its file */
+  | { type: 'savedCopy'; fileName: string }
   | { type: 'saveFailed'; message: string }
   | { type: 'tableList'; tables: TableInfo[] }
   | { type: 'queryHistory'; history: string[] }

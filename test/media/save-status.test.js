@@ -29,6 +29,14 @@ describe('Save feedback', () => {
     expect(status.classList.contains('save-status-saved')).toBe(true);
   });
 
+  it('a copy saved (Save As of a Parquet file): its name; a new edit clears it', () => {
+    mods.showSavedCopy('orders.csv', new Date(2026, 10, 28, 9, 5, 7));
+    expect(status.textContent).toBe('✓ Copy saved: orders.csv');
+    expect(status.title).toBe('A copy saved as orders.csv at 09:05:07; this file is unchanged');
+    mods.clearSavedStatus();
+    expect(status.textContent).toBe('');
+  });
+
   it('a new edit clears "Saved"', () => {
     mods.showSaved('a.csv');
     mods.clearSavedStatus();

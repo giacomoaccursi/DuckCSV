@@ -31,7 +31,7 @@ import { on } from './core/event-bus.js';
 import { initSelectionStats, updateSelectionStats, onSelectionStatsResult } from './ui/selection-stats.js';
 import { inspectCell, isNestedCell, onCellValue } from './ui/nested-cells.js';
 import { openInfoPanel } from './ui/inspector.js';
-import { clearSavedStatus, showSaved, showSaveFailed, showSaving } from './ui/save-status.js';
+import { clearSavedStatus, showSaved, showSavedCopy, showSaveFailed, showSaving } from './ui/save-status.js';
 import { failQueryTimer } from './query/query-timer.js';
 
 // ─── Message Handler ─────────────────────────────────────────────────────────
@@ -55,6 +55,10 @@ function handleExtensionMessage(message) {
     case 'saved':
       hideLoading();
       showSaved(message.fileName);
+      break;
+    case 'savedCopy':
+      hideLoading();
+      showSavedCopy(message.fileName);
       break;
     case 'saveFailed':
       hideLoading();
