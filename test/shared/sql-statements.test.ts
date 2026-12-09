@@ -8,7 +8,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { countSqlStatements } from '../../src/shared/sqlStatements';
+import { countSqlStatements, statementText } from '../../src/shared/sqlStatements';
 
 describe('Statements in a query text', () => {
   it.each([
@@ -42,5 +42,26 @@ describe('Statements in a query text', () => {
     ['SELEC 1; DROP TABLE x', 2],
   ])('%j: %d', (sql, expected) => {
     expect(countSqlStatements(sql)).toBe(expected);
+  });
+});
+
+describe('A statement without what follows it (to put it in parentheses)', () => {
+  it.each([
+    ['SELECT 1', 'SELECT 1'],
+    ['SELECT 1;', 'SELECT 1'],
+    ['SELECT 1 ;; \n ', 'SELECT 1'],
+    ['SELECT * FROM t -- old filter', 'SELECT * FROM t'],
+    ['SELECT * FROM t\n-- WHERE x > 1\n', 'SELECT * FROM t'],
+    ['SELECT * FROM t; -- done', 'SELECT * FROM t'],
+    ['SELECT * FROM t /* a ; note */', 'SELECT * FROM t'],
+    ['-- the names\nSELECT name FROM t', '-- the names\nSELECT name FROM t'],
+    ["SELECT '--' AS x", "SELECT '--' AS x"],
+    ["SELECT 'a;' -- b", "SELECT 'a;'"],
+    ['SELECT 1 AS "x -- y"', 'SELECT 1 AS "x -- y"'],
+    ['SELECT $$ -- $$', 'SELECT $$ -- $$'],
+    ['SELECT a -- x\nFROM t -- y', 'SELECT a -- x\nFROM t'],
+    ['-- nothing', ''],
+  ])('%j → %j', (sql, expected) => {
+    expect(statementText(sql)).toBe(expected);
   });
 });

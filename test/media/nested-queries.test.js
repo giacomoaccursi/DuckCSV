@@ -39,6 +39,11 @@ describe('Struct and list types', () => {
     expect(querySource('orders', 'SELECT * FROM orders WHERE id > 1;')).toBe('(SELECT * FROM orders WHERE id > 1)');
     expect(querySource('my "t"', '')).toBe('"my ""t"""');
   });
+
+  it('a query ending with a comment: the parenthesis is not part of it', () => {
+    expect(querySource('orders', 'SELECT * FROM orders\n-- WHERE id > 1')).toBe('(SELECT * FROM orders\n-- WHERE id > 1\n)');
+    expect(querySource('orders', 'SELECT * FROM orders -- all')).toBe('(SELECT * FROM orders -- all\n)');
+  });
 });
 
 describe('Struct fields in the query suggestions', () => {

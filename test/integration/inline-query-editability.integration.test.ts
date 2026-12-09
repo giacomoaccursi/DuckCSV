@@ -25,6 +25,7 @@ import { CsvWorkspacePanel } from '../../src/panels/CsvWorkspacePanel';
 import { TableManager } from '../../src/services/TableManager';
 import { InlineQueryManager } from '../../src/services/InlineQueryManager';
 import { planEditableQuery, verifyEditablePlan } from '../../src/services/QueryEditability';
+import { statementText } from '../../src/shared/sqlStatements';
 
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
 
@@ -71,6 +72,9 @@ const EDITABLE: Case[] = [
   { label: 'window column', sql: 'SELECT name, row_number() OVER (ORDER BY id) AS rn FROM people', sources: ['name', null] },
   { label: 'QUALIFY', sql: 'SELECT name FROM people QUALIFY row_number() OVER (ORDER BY id) <= 2', sources: ['name'] },
   { label: 'trailing semicolon', sql: 'SELECT name FROM people;', sources: ['name'] },
+  { label: 'trailing comment', sql: 'SELECT name FROM people -- all of them', sources: ['name'] },
+  { label: 'last line commented out', sql: 'SELECT name, city FROM people\n-- WHERE amount > 15\n', sources: ['name', 'city'] },
+  { label: 'semicolon, then a comment', sql: 'SELECT name FROM people; -- done', sources: ['name'] },
   { label: 'a file row repeated (unnest)', sql: 'SELECT unnest([1, 2]) AS k, name FROM people', sources: [null, 'name'] },
 ];
 
@@ -142,7 +146,7 @@ describe('Inline query editability', () => {
 
   /** The original query, run directly (what the user asked for), formatted like the grid. */
   async function direct(sql: string): Promise<string[][]> {
-    const r = await engine.query(`SELECT CAST(COLUMNS(*) AS VARCHAR) FROM (${sql.trim().replace(/;+\s*$/, '')})`);
+    const r = await engine.query(`SELECT CAST(COLUMNS(*) AS VARCHAR) FROM (${statementText(sql)})`);
     const internal = r.columns.map(c => c.startsWith('__duckcsv_'));
     return r.rows.map(row => row.filter((_, i) => !internal[i]));
   }

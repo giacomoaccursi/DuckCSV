@@ -55,7 +55,9 @@ export function isListType(type) {
 /** What the queries read from: the file's table, or the query shown (as a subquery). */
 export function querySource(tableName, currentQuery) {
   const query = (currentQuery || '').trim().replace(/;+\s*$/, '');
-  return query ? `(${query})` : quoteIdent(tableName);
+  if (!query) { return quoteIdent(tableName); }
+  // A comment it ends with ("-- WHERE …" left out) would take the ")" with it
+  return query.includes('--') ? `(${query}\n)` : `(${query})`;
 }
 
 /** One column per field of `headers[index]`, in its place. */

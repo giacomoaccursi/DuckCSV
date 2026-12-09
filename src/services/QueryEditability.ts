@@ -19,6 +19,7 @@
 import { IQueryEngine } from './IQueryEngine';
 import { SqlBuilder } from './SqlBuilder';
 import { ORIG_RID_COLUMN } from '../shared/internalColumns';
+import { statementText } from '../shared/sqlStatements';
 
 /** The table a query result may edit (the panel's file table). */
 export interface EditBase {
@@ -273,7 +274,8 @@ export async function verifyEditablePlan(
   const temp = q(tempTable);
   const rid = q(base.rowIdColumn);
   const origRid = q(ORIG_RID_COLUMN);
-  const original = originalSql.trim().replace(/;+\s*$/, '');
+  // Without the comment it may end with: in parentheses below, ")" would be part of it
+  const original = statementText(originalSql);
   try {
     // Rows picked out of a table stay tied to the blocks of 2048 rows they
     // were read with: hashing or comparing their nested values went through
