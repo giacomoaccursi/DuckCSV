@@ -21,8 +21,15 @@ let selection = null;
 let selectionMode = 'none'; // 'cell' | 'row' | 'column' | 'none'
 let isDragging = false;
 let autoScrollInterval = null;
+/** During a drag near an edge of the view: pass the drag the row now under the pointer. */
+let followPointer = null;
 
-function startAutoScroll(ev) {
+/**
+ * While a drag holds the pointer near an edge of the view: scroll, and pass
+ * `follow` the element now under the pointer (the rows scrolled under it,
+ * held still), looked for within the rows' area.
+ */
+function startAutoScroll(ev, follow) {
   stopAutoScroll();
 
   const wrapper = document.querySelector('.table-wrapper');
@@ -30,10 +37,21 @@ function startAutoScroll(ev) {
 
   const rect = wrapper.getBoundingClientRect();
   const edgeSize = 40;
+  // Below the sticky header, above the horizontal scroll bar
+  const header = wrapper.querySelector('thead');
+  const rowsTop = header ? header.getBoundingClientRect().bottom : rect.top;
+  const rowsBottom = rect.top + wrapper.clientHeight;
+  followPointer = follow ? () => {
+    if (typeof document.elementFromPoint !== 'function') { return; }
+    follow(document.elementFromPoint(ev.clientX, Math.min(Math.max(ev.clientY, rowsTop + 1), rowsBottom - 1)));
+  } : null;
 
   autoScrollInterval = setInterval(() => {
     const y = ev.clientY;
     const x = ev.clientX;
+
+    // The rows scrolled there by the last step are drawn by now
+    if (followPointer) { followPointer(); }
 
     if (y < rect.top + edgeSize) {
       wrapper.scrollTop -= 20;
@@ -54,6 +72,7 @@ function stopAutoScroll() {
     clearInterval(autoScrollInterval);
     autoScrollInterval = null;
   }
+  followPointer = null;
 }
 
 export function getSelection() { return selection; }
@@ -161,21 +180,24 @@ export function handleRowNumberClick(e) {
 
   applyHighlights();
 
-  // Drag to extend row selection
-  let lastEvent = e;
-  const onMove = (ev) => {
-    lastEvent = ev;
-    startAutoScroll(ev);
-    const rowEl = ev.target.closest('tr[data-row-index]');
-    if (!rowEl) { return; }
+  // Drag to extend row selection: to the row under the pointer, also as rows scroll under it
+  const extendTo = (el) => {
+    const rowEl = el?.closest?.('tr[data-row-index]');
+    if (!rowEl || !selection) { return; }
     const newRow = parseInt(rowEl.dataset.rowIndex, 10);
-    if (isNaN(newRow)) { return; }
+    if (isNaN(newRow) || newRow === selection.endRow) { return; }
     selection.endRow = newRow;
     applyHighlights();
+  };
+  const onMove = (ev) => {
+    startAutoScroll(ev, extendTo);
+    extendTo(ev.target);
   };
 
   const onUp = () => {
     isDragging = false;
+    // The row the last step scrolled under the pointer
+    if (followPointer) { followPointer(); }
     stopAutoScroll();
     document.body.classList.remove('selecting');
     document.removeEventListener('mousemove', onMove);
