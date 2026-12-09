@@ -88,6 +88,8 @@ export class CsvWorkspacePanel extends BasePanel {
       filteredRows: result.filteredCount,
       delimiter: meta.delimiter,
       fileName: meta.name,
+      // The grid keeps column widths and the selection per table (tables with the same columns included)
+      tableName: meta.name,
       fileSize: 0,
       sort: this.viewState.sort,
       filters: this.viewState.filters,

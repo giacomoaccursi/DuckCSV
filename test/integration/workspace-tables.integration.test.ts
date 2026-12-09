@@ -90,6 +90,17 @@ describe('Adding tables to a workspace', () => {
     expect(listed(p)).toEqual([first, other]);
   });
 
+  it('each table\'s page names it: tables with the same columns keep their own widths and selection', async () => {
+    const jan = file('jan.csv', 'id,amount\n1,10\n');
+    const feb = file('feb.csv', 'id,amount\n2,20\n');
+    const p = await openWorkspace(jan);
+    await p.send({ type: 'addTable', filePath: feb });
+    const [first, second] = p.last('tableList').tables.map((t: { name: string }) => t.name);
+    expect(p.last('dataPage').data.tableName).toBe(first);
+    await p.send({ type: 'switchTable', tableName: second });
+    expect(p.last('dataPage').data.tableName).toBe(second);
+  });
+
   it('the first table of an empty workspace becomes the one looked at', async () => {
     const first = file('people.csv', 'id,name\n1,Ann\n');
     const p = await openWorkspace(first);
