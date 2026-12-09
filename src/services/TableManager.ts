@@ -1706,10 +1706,14 @@ export class TableManager {
     const types = meta ? meta.columnTypes : await this.getColumnTypes(tableName);
     const col = this.q(headers[columnIndex]);
     const withJson = isNestedType(types[columnIndex]) && await this.jsonUsable();
-    const r = await this.engine.query(
-      `SELECT ${this.cellTextSql(meta, headers, columnIndex)}, ${col} IS NULL${withJson ? `, CAST(to_json(${col}) AS VARCHAR)` : ''} ` +
-      `FROM ${this.q(tableName)} WHERE ${this.ridExpr(meta)} = ${rowid}`
-    );
+    const values = `${this.cellTextSql(meta, headers, columnIndex)}, ${col} IS NULL${withJson ? `, CAST(to_json(${col}) AS VARCHAR)` : ''}`;
+    const row = `${this.q(tableName)} WHERE ${this.ridExpr(meta)} = ${rowid}`;
+    // A row picked by id stays tied to its block of 2048 rows: the JSON of a
+    // nested value went through the whole block's (0.4–1 s for a cell of the
+    // user's Parquet file). Converted from a copy of the row: 50 ms
+    const r = await this.engine.query(withJson
+      ? `WITH ${CELL_ROW} AS MATERIALIZED (SELECT * FROM ${row}) SELECT ${values} FROM ${CELL_ROW}`
+      : `SELECT ${values} FROM ${row}`);
     if (r.rows.length === 0) { throw new Error('This row no longer exists.'); }
     const [text, isNull, json] = r.rows[0];
     return { text: isNull === 'true' ? null : text, ...(withJson ? { json } : {}) };
@@ -2460,6 +2464,8 @@ const PAGE_RANGES_MAX = 32;
 
 /** The copy of a page's rows its text is read from, and the columns added to it (see getDataPage). */
 const PAGE_ROWS = '"__duckcsv_page"';
+/** The row of a cell whose whole value is read (see getCellValue). */
+const CELL_ROW = '"__duckcsv_cell"';
 const PAGE_RID = '"__duckcsv_page_rid"';
 const PAGE_POS = '"__duckcsv_page_pos"';
 

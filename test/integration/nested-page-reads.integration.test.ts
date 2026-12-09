@@ -7,7 +7,8 @@
  * went through the whole block's values. On the user's Parquet file a page
  * of 50 rows under a sort took 0.3–0.9 s (to_json of a column whose values
  * are all too large to need it: 175 ms alone). The page's rows are copied
- * first and converted from the copy: ~0.1 s, the same text and JSON.
+ * first and converted from the copy: ~0.1 s, the same text and JSON. So is
+ * the row of a cell opened in the inspector (its JSON took 0.4–1 s: 50 ms).
  *
  * Real CsvPreviewPanel (fake webview) + real DuckDB worker.
  */
@@ -124,5 +125,18 @@ describe('Pages of a table with nested columns, read by row id', () => {
       expect(reads.every(q => /AS MATERIALIZED/.test(q))).toBe(true);
     }
     expect((await shown(2950, 100)).page.ids.length).toBe(50);
+  });
+
+  it('a cell\'s whole value (the inspector): converted from a copy of its row, the same text and JSON', async () => {
+    const page = (await p.fetchPage(2100, 10))!;
+    queries.length = 0;
+    await p.send({ type: 'cellValue', rowid: page.rowids[3], columnIndex: 3 });
+    const reads = queries.filter(q => q.includes('to_json('));
+    expect(reads.length).toBe(1);
+    expect(reads[0]).toMatch(/AS MATERIALIZED/);
+    const [text, json] = (await engine.query(
+      `SELECT CAST(heavy AS VARCHAR), CAST(to_json(heavy) AS VARCHAR) FROM "${table}" WHERE id = 2103`
+    )).rows[0];
+    expect(p.last('cellValue').data).toEqual({ rowid: page.rowids[3], columnIndex: 3, text, json });
   });
 });
