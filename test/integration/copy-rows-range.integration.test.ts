@@ -90,6 +90,11 @@ describe('Copying the rows displayed between two positions', () => {
       p.clearMessages();
       await p.send({ type: 'copyCells', startRow: 0, endRow: ROWS - 1, columns: [0, 1, 2], header: true, delimiter: ',' });
       expect(p.last('error')?.message).toMatch(/too large to copy/);
+      // The rows given by id too (whole values of rows the grid holds)
+      p.clearMessages();
+      const page = (await p.fetchPage(0, 2000))!;
+      await p.send({ type: 'copyCells', rowids: page.rowids, columns: [0, 1, 2], header: true, delimiter: ',' });
+      expect(p.last('error')?.message).toMatch(/too large to copy/);
       expect(clipboard.length).toBe(copies);
     } finally {
       TableManager.copyTextLimit = limit;

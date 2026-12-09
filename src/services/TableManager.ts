@@ -1731,18 +1731,29 @@ export class TableManager {
     const cols = columns.filter(c => c >= 0 && c < headers.length);
     if (rowids.length === 0 || cols.length === 0) { return ''; }
     const rid = this.ridExpr(meta);
-    const r = await this.engine.query(
-      `SELECT ${rid}, ${cols.map(c => `coalesce(${this.cellTextSql(meta, headers, c)}, '')`).join(', ')} ` +
-      `FROM ${this.q(tableName)} WHERE ${SqlBuilder.idsIn(rid, rowids)}`
-    );
+    const texts = cols.map(c => `coalesce(${this.cellTextSql(meta, headers, c)}, '')`);
+    const picked = `FROM ${this.q(tableName)} WHERE ${SqlBuilder.idsIn(rid, rowids)}`;
+    // Whole values: a few thousand rows of large ones can be gigabytes of text
+    this.refuseLargeCopy(Number((await this.engine.query(
+      `SELECT coalesce(sum(${texts.map(t => `length(${t})`).join(' + ')}), 0) ${picked}`
+    )).rows[0][0]));
+    const r = await this.engine.query(`SELECT ${rid}, ${texts.join(', ')} ${picked}`);
     const byId = new Map(r.rows.map(row => [Number(row[0]), row.slice(1)]));
     if (rowids.length === 1 && cols.length === 1) { return byId.get(rowids[0])?.[0] ?? ''; }
     const rows = rowids.map(id => byId.get(id)).filter((row): row is string[] => row !== undefined);
     return copiedLines(cols.map(c => headers[c]), rows, header, delimiter);
   }
 
-  /** Most text (characters) a copy of displayed rows puts on the clipboard (tests lower it). */
+  /** Most text (characters) a copy puts on the clipboard (tests lower it). */
   static copyTextLimit = 64 * 1024 * 1024;
+
+  private refuseLargeCopy(chars: number): void {
+    if (chars <= TableManager.copyTextLimit) { return; }
+    throw new Error(
+      `This selection is too large to copy (${Math.round(chars / 1024 / 1024)} MB of text). ` +
+      'Select fewer rows or columns, or save the table as a file.'
+    );
+  }
 
   /**
    * As getCopyText, for the rows displayed at positions from..to (in that
@@ -1760,13 +1771,7 @@ export class TableManager {
     const texts = cols.map(c => `coalesce(${this.cellTextSql(meta, headers, c)}, '')`);
     // A selection can be the whole table: its text measured first, too much of it refused
     const size = await this.displayedRowsSql(tableName, meta, headers, from, to, view, `${texts.map(t => `length(${t})`).join(' + ')} AS n`);
-    const chars = size ? Number((await this.engine.query(`SELECT coalesce(sum(n), 0) FROM (${size})`)).rows[0][0]) : 0;
-    if (chars > TableManager.copyTextLimit) {
-      throw new Error(
-        `This selection is too large to copy (${Math.round(chars / 1024 / 1024)} MB of text). ` +
-        'Select fewer rows or columns, or save the table as a file.'
-      );
-    }
+    this.refuseLargeCopy(size ? Number((await this.engine.query(`SELECT coalesce(sum(n), 0) FROM (${size})`)).rows[0][0]) : 0);
     const sql = await this.displayedRowsSql(tableName, meta, headers, from, to, view, texts.join(', '));
     const rows = sql ? (await this.engine.query(sql)).rows.map(row => row.slice(1)) : [];
     if (from === to && cols.length === 1) { return rows[0]?.[0] ?? ''; }
