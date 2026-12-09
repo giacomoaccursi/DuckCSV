@@ -34,9 +34,7 @@ export function buildContextMenuItems(e) {
 
     if (isReadonly || isQueryActive) {
       const cell = tr.querySelector('td.editable-cell');
-      return {
-        items: [{ label: 'Copy cell', action: () => sendMessage({ type: 'copyToClipboard', text: cell?.dataset.fullText || '' }) }],
-      };
+      return cell ? { items: [copyCellItem(cell)] } : null;
     }
 
     // Inserting at a position only makes sense in the file order
@@ -81,27 +79,36 @@ export function buildContextMenuItems(e) {
   const cell = e.target.closest('td.editable-cell');
   if (!cell) { return null; }
 
-  const text = cell.dataset.fullText || cell.textContent;
-  // A shortened value is copied whole by the extension
-  const copyCell = cell.dataset.truncated === '1'
-    ? () => sendMessage({ type: 'copyCells', rowids: [parseInt(cell.dataset.rowid, 10)], columns: [parseInt(cell.dataset.columnIndex, 10)], header: false, delimiter: ',' })
-    : () => sendMessage({ type: 'copyToClipboard', text });
-
   // A list / struct / map: inspect it, open it up into columns or rows
   const nested = nestedCellMenuItems(cell, { canEdit: !isReadonly });
 
   if (isReadonly || isQueryActive) {
     return {
-      items: [{ label: 'Copy cell', action: copyCell }, ...nested],
+      items: [copyCellItem(cell), ...nested],
     };
   }
 
   const rowid = parseInt(cell.dataset.rowid, 10);
   return {
     items: [
-      { label: 'Copy cell', action: copyCell },
+      copyCellItem(cell),
       ...nested,
       { label: 'Delete row', action: () => sendMessage({ type: 'deleteRow', rowid }) },
     ],
   };
+}
+
+/** The workspace's menu on a data cell: copy it, and its nested value's items (no editing). */
+export function buildWorkspaceContextMenuItems(e) {
+  const cell = e.target.closest('td.editable-cell');
+  if (!cell) { return null; }
+  return { items: [copyCellItem(cell), ...nestedCellMenuItems(cell, { canEdit: false })] };
+}
+
+/** "Copy cell": a shortened value (the page carried only its start) is copied whole by the extension. */
+function copyCellItem(cell) {
+  const action = cell.dataset.truncated === '1'
+    ? () => sendMessage({ type: 'copyCells', rowids: [parseInt(cell.dataset.rowid, 10)], columns: [parseInt(cell.dataset.columnIndex, 10)], header: false, delimiter: ',' })
+    : () => sendMessage({ type: 'copyToClipboard', text: cell.dataset.fullText || cell.textContent });
+  return { label: 'Copy cell', action };
 }

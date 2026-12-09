@@ -28,7 +28,8 @@ import { bindAutoPairs } from './query/auto-pairs.js';
 import { on } from './core/event-bus.js';
 import { renderHeader, renderRows, getScroller } from './ui/renderer.js';
 import { initSelectionStats, updateSelectionStats, onSelectionStatsResult } from './ui/selection-stats.js';
-import { inspectCell, isNestedCell, nestedCellMenuItems, onCellValue } from './ui/nested-cells.js';
+import { inspectCell, isNestedCell, onCellValue } from './ui/nested-cells.js';
+import { buildWorkspaceContextMenuItems } from './ui/context-menu.js';
 import { failQueryTimer } from './query/query-timer.js';
 
 let activeTableName = '';
@@ -152,14 +153,10 @@ function bindEvents() {
 
   // Workspace-specific: context menu (copy only — no editing)
   document.addEventListener('contextmenu', (e) => {
-    const cell = e.target.closest('td.editable-cell');
-    if (!cell) { return; }
+    const result = buildWorkspaceContextMenuItems(e);
+    if (!result) { return; }
     e.preventDefault();
-    const text = cell.dataset.fullText || cell.textContent;
-    showContextMenu(e.pageX, e.pageY, [
-      { label: 'Copy cell', action: () => sendMessage({ type: 'copyToClipboard', text }) },
-      ...nestedCellMenuItems(cell, { canEdit: false }),
-    ]);
+    showContextMenu(e.pageX, e.pageY, result.items);
   });
 
   // Profile button click handler
