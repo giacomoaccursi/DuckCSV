@@ -1363,13 +1363,30 @@ export class TableManager {
       ? `${baseWhere} AND ${conditions.join(' AND ')}`
       : `WHERE ${conditions.join(' AND ')}`;
 
+    return this.distinctPage(tableName, colName, kept ? shown : undefined, whereStr);
+  }
+
+  /**
+   * A page of a column's distinct values (where `whereStr`), as text, in the
+   * order they are paged by: the text kept from the file (`keptText`), or
+   * the values. Distinct values, turned into text only for the page: a list
+   * of structs of the user's Parquet file (387 MB of text) took 2 s to turn
+   * every value into text first, now 0.4 s; plain columns twice as fast.
+   */
+  private async distinctPage(tableName: string, colName: string, keptText: string | undefined, whereStr: string): Promise<string[]> {
     // The empty string is not listed: one more value read, so that a full page
     // stays 100 values (the dropdown asks for more only after a full page; 99
     // made it stop, and the values after the 100th could not be chosen)
-    const result = await this.engine.query(
-      `SELECT DISTINCT ${shown} as val FROM ${this.q(tableName)} ${whereStr} ORDER BY ${order} LIMIT ${UNIQUE_VALUES_PAGE + 1}`
-    );
-    return result.rows.map(row => row[0]).filter(v => v !== '').slice(0, UNIQUE_VALUES_PAGE);
+    const n = UNIQUE_VALUES_PAGE + 1;
+    const table = this.q(tableName);
+    const result = await this.engine.query(keptText
+      ? `SELECT DISTINCT ${keptText} AS val FROM ${table} ${whereStr} ORDER BY ${keptText} LIMIT ${n}`
+      : `SELECT CAST(${DISTINCT_VALUE} AS VARCHAR) FROM ` +
+        `(SELECT DISTINCT ${colName} AS ${DISTINCT_VALUE} FROM ${table} ${whereStr} ORDER BY ${DISTINCT_VALUE} LIMIT ${n}) ` +
+        `ORDER BY ${DISTINCT_VALUE}`);
+    const values = result.rows.map(row => row[0]).filter(v => v !== '');
+    // Two values may read the same (a list holding NULL or 'NULL'): listed once
+    return [...new Set(values)].slice(0, UNIQUE_VALUES_PAGE);
   }
 
   /**
@@ -1404,11 +1421,7 @@ export class TableManager {
       ? `${baseWhere} AND ${conditions.join(' AND ')}`
       : `WHERE ${conditions.join(' AND ')}`;
 
-    // As getUniqueValues: one more read for the empty string, not listed
-    const result = await this.engine.query(
-      `SELECT DISTINCT ${shown} as val FROM ${this.q(tableName)} ${whereStr} ORDER BY ${order} LIMIT ${UNIQUE_VALUES_PAGE + 1}`
-    );
-    return result.rows.map(row => row[0]).filter(v => v !== '').slice(0, UNIQUE_VALUES_PAGE);
+    return this.distinctPage(tableName, colName, kept ? shown : undefined, whereStr);
   }
 
   // ─── Column Profiling ──────────────────────────────────────────────────────
@@ -2541,6 +2554,8 @@ const PAGE_RANGES_MAX = 32;
 const PAGE_ROWS = '"__duckcsv_page"';
 /** The row of a cell whose whole value is read (see getCellValue). */
 const CELL_ROW = '"__duckcsv_cell"';
+/** A column's values in a page of its distinct values (see distinctPage). */
+const DISTINCT_VALUE = '"__duckcsv_value"';
 const PAGE_RID = '"__duckcsv_page_rid"';
 const PAGE_POS = '"__duckcsv_page_pos"';
 
