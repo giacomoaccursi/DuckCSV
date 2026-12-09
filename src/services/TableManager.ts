@@ -79,6 +79,16 @@ export interface TableMeta {
   parquet?: ParquetWriteOptions;
 }
 
+/** A CSV file's dialect as DuckDB sniffed it. */
+interface CsvDialect {
+  delimiter: string;
+  quote: string;
+  newline?: CsvLayout['newline'];
+  header?: boolean;
+  /** The line limit it was sniffed with, when its lines are longer than DuckDB reads by default. */
+  lineLimit?: number;
+}
+
 /**
  * How a CSV file is laid out, so that saving writes it back the same way
  * (see TableExporter): only the edited values change.
@@ -190,6 +200,32 @@ interface CachedView {
 
 /** Values of a column the filter dropdown gets at a time (it asks for more after a full page). */
 const UNIQUE_VALUES_PAGE = 100;
+
+/** How long a CSV line DuckDB reads by default (max_line_size). */
+const DEFAULT_LINE_LIMIT = 2_000_000;
+/** The longest CSV lines read (longer: the error is shown). */
+const MAX_LINE_LIMIT = 1 << 30;
+
+/**
+ * How long a line of a CSV file DuckDB found too long (its error, or a row it
+ * skipped, says so): a Parquet file saved as CSV has rows of megabytes (its
+ * nested values as text), and could not be opened. Undefined for other errors.
+ */
+function tooLongLine(message: string): number | undefined {
+  const m = /Maximum line size of \d+ bytes exceeded\. Actual Size:\s*(\d+) bytes/.exec(message);
+  return m ? Number(m[1]) : undefined;
+}
+
+/** The line limit to read a file again with: twice its longest line found, so that a little longer ones further down need no other read. */
+function lineLimitFor(longest: number, current: number | undefined): number | undefined {
+  const limit = Math.max(2 * longest, 2 * (current ?? DEFAULT_LINE_LIMIT));
+  return limit <= MAX_LINE_LIMIT ? limit : undefined;
+}
+
+/** read_csv's option for a line limit (none: DuckDB's default). */
+function lineOption(limit: number | undefined): string {
+  return limit ? `, max_line_size=${limit}` : '';
+}
 
 /** Views kept at most (see TableManager.viewCache). */
 const VIEW_CACHE_SIZE = 4;
@@ -344,7 +380,7 @@ export class TableManager {
     uri: vscode.Uri, tableName: string, rawPath: string, safeFilePath: string, isParquet: boolean, knownMtime?: number
   ): Promise<TableMeta> {
     const mtime = knownMtime ?? (await vscode.workspace.fs.stat(uri)).mtime;
-    let rejected: { count: number; samples: { line: number; error: string }[] } = { count: 0, samples: [] };
+    let rejected: { count: number; samples: { line: number; error: string }[]; lineLimit?: number } = { count: 0, samples: [] };
     // Dialect as detected by DuckDB (quotes taken into account), CSV only
     const dialect = isParquet ? undefined : await this.sniffDialect(safeFilePath);
 
@@ -366,8 +402,10 @@ export class TableManager {
     } else {
       // Same parsing as before (unreadable rows are skipped), but DuckDB also
       // records which rows it skipped, so the user can be told about them.
-      rejected = await this.loadCsvRecordingRejects(tableName, safeFilePath);
+      rejected = await this.loadCsvRecordingRejects(tableName, safeFilePath, dialect?.lineLimit);
     }
+    // The line limit the file was read with (its lines can be longer than DuckDB reads by default)
+    const lineLimit = rejected.lineLimit;
     LOADED_TABLE_BYTES.set(tableName, Math.max(0, (await this.memoryBytes()) - memoryBefore));
 
     // Get schema + row count in minimal queries
@@ -422,11 +460,11 @@ export class TableManager {
     if (dialect && dialect.quote === '') {
       quoteSuspectCells = await this.countQuoteStartingCells(tableName, headers, columnTypes);
       if (quoteSuspectCells > 0) {
-        quoteIssueLine = await this.locateQuoteProblem(safeFilePath, headers, delimiterChar);
+        quoteIssueLine = await this.locateQuoteProblem(safeFilePath, headers, delimiterChar, lineLimit);
       }
     }
 
-    const layout = isParquet ? undefined : await this.readLayout(uri.fsPath, safeFilePath, headers, dialect);
+    const layout = isParquet ? undefined : await this.readLayout(uri.fsPath, safeFilePath, headers, dialect, lineLimit);
     const parquet = isParquet ? await this.readParquetWriteOptions(safeFilePath) : undefined;
 
     const meta: TableMeta = {
@@ -448,7 +486,7 @@ export class TableManager {
     };
     // The file's own text of the cells DuckDB would rewrite (rows read one to one only)
     if (!isParquet && rejected.count === 0 && quoteSuspectCells === 0) {
-      await this.keepOriginalText(meta, safeFilePath, dialect);
+      await this.keepOriginalText(meta, safeFilePath, dialect, lineLimit);
       if (meta.textColumns) { LOADED_TABLE_BYTES.set(tableName, Math.max(0, (await this.memoryBytes()) - memoryBefore)); }
     }
     this.ownTable(meta);
@@ -491,7 +529,7 @@ export class TableManager {
    * read as usual); otherwise cells are shown in DuckDB's form, as before.
    */
   private async keepOriginalText(
-    meta: TableMeta, safeFilePath: string, dialect: { delimiter: string; quote: string } | undefined
+    meta: TableMeta, safeFilePath: string, dialect: { delimiter: string; quote: string } | undefined, lineLimit?: number
   ): Promise<void> {
     const typed = meta.headers.map((_, i) => i).filter(i => meta.columnTypes[i] !== 'VARCHAR' && !isNestedType(meta.columnTypes[i]));
     if (typed.length === 0) { return; }
@@ -508,7 +546,7 @@ export class TableManager {
       const columns = [...typed, ...(textual >= 0 ? [textual] : [])].map(i => this.q(meta.headers[i]));
       // Only the typed columns (and one text column, to check the rows match): about half a full read
       await this.engine.query(
-        `CREATE TEMP TABLE ${readQ} AS SELECT ${columns.join(', ')}, 1 AS __m FROM read_csv('${safeFilePath}', ${options.join(', ')})`
+        `CREATE TEMP TABLE ${readQ} AS SELECT ${columns.join(', ')}, 1 AS __m FROM read_csv('${safeFilePath}', ${options.join(', ')}${lineOption(lineLimit)})`
       );
       // One pass, row by row in file order: the same rows (as many, the text
       // column read alike), and how many cells of each typed column differ
@@ -573,25 +611,29 @@ export class TableManager {
   }
 
   /** Delimiter and quote character DuckDB detects for the file ('' = no quoting). */
-  private async sniffDialect(safeFilePath: string): Promise<
-    { delimiter: string; quote: string; newline?: CsvLayout['newline']; header?: boolean } | undefined
-  > {
-    try {
-      const r = await this.engine.query(
-        `SELECT Delimiter, Quote, NewLineDelimiter, CAST(HasHeader AS VARCHAR) FROM sniff_csv('${safeFilePath}', ignore_errors=true)`
-      );
-      const [delimiter, quote, newline, header] = r.rows[0] ?? [];
-      if (!delimiter || delimiter.length !== 1) { return undefined; }
-      // NewLineDelimiter is written with backslashes: "\r\n"
-      const newlines: Record<string, CsvLayout['newline']> = { '\\n': '\n', '\\r\\n': '\r\n', '\\r': '\r' };
-      return {
-        delimiter,
-        quote: quote && quote !== '(empty)' ? quote : '',
-        newline: newlines[newline],
-        header: header === undefined || header === null || header === '' ? undefined : header === 'true',
-      };
-    } catch {
-      return undefined;
+  private async sniffDialect(safeFilePath: string): Promise<CsvDialect | undefined> {
+    // Lines longer than DuckDB reads by default: sniffed again with a limit as long as they are
+    for (let lineLimit: number | undefined; ;) {
+      try {
+        const r = await this.engine.query(
+          `SELECT Delimiter, Quote, NewLineDelimiter, CAST(HasHeader AS VARCHAR) FROM sniff_csv('${safeFilePath}', ignore_errors=true${lineOption(lineLimit)})`
+        );
+        const [delimiter, quote, newline, header] = r.rows[0] ?? [];
+        if (!delimiter || delimiter.length !== 1) { return undefined; }
+        // NewLineDelimiter is written with backslashes: "\r\n"
+        const newlines: Record<string, CsvLayout['newline']> = { '\\n': '\n', '\\r\\n': '\r\n', '\\r': '\r' };
+        return {
+          delimiter,
+          quote: quote && quote !== '(empty)' ? quote : '',
+          newline: newlines[newline],
+          header: header === undefined || header === null || header === '' ? undefined : header === 'true',
+          lineLimit,
+        };
+      } catch (error) {
+        const longest = tooLongLine(error instanceof Error ? error.message : String(error));
+        lineLimit = longest === undefined ? undefined : lineLimitFor(longest, lineLimit);
+        if (lineLimit === undefined) { return undefined; }
+      }
     }
   }
 
@@ -701,8 +743,7 @@ export class TableManager {
    * same way. Best effort: anything unknown falls back to the usual layout.
    */
   private async readLayout(
-    filePath: string, safeFilePath: string, headers: string[],
-    dialect: { delimiter: string; quote: string; newline?: CsvLayout['newline']; header?: boolean } | undefined
+    filePath: string, safeFilePath: string, headers: string[], dialect: CsvDialect | undefined, lineLimit?: number
   ): Promise<CsvLayout> {
     let start = Buffer.alloc(0);
     let size = 0;
@@ -737,7 +778,7 @@ export class TableManager {
       const quoting = dialect.quote ? `quote=${str(dialect.quote)}, escape=${str(dialect.quote)}` : `quote=''`;
       const r = await this.engine.query(
         `SELECT * FROM read_csv('${safeFilePath}', header=false, all_varchar=true, delim=${str(dialect.delimiter)}, ${quoting}, ` +
-        `null_padding=true, ignore_errors=true) LIMIT 1`
+        `null_padding=true, ignore_errors=true${lineOption(lineLimit)}) LIMIT 1`
       );
       const names = (r.rows[0] ?? []).map((v, i) => (i === 0 ? (v ?? '').replace(/^\ufeff/, '') : v ?? ''));
       if (names.length === headers.length && names.some((n, i) => n !== headers[i])) { layout.headerNames = names; }
@@ -757,7 +798,7 @@ export class TableManager {
    * Best effort: read the file with standard quoting to find the first line
    * that breaks it (typically an unterminated quote).
    */
-  private async locateQuoteProblem(safeFilePath: string, headers: string[], delimiter: string): Promise<number | undefined> {
+  private async locateQuoteProblem(safeFilePath: string, headers: string[], delimiter: string, lineLimit?: number): Promise<number | undefined> {
     const rejectsTable = uniqueTempName('__duckcsv_quote_rejects_');
     const rejectsScan = uniqueTempName('__duckcsv_quote_scan_');
     const str = (v: string) => `'${v.replace(/'/g, "''")}'`;
@@ -766,7 +807,7 @@ export class TableManager {
       await this.engine.query(
         `SELECT count(*) FROM read_csv('${safeFilePath}', auto_detect=false, header=true, columns=${columns}, ` +
         `delim=${str(delimiter)}, quote='"', escape='"', ignore_errors=true, store_rejects=true, ` +
-        `rejects_table='${rejectsTable}', rejects_scan='${rejectsScan}')`
+        `rejects_table='${rejectsTable}', rejects_scan='${rejectsScan}'${lineOption(lineLimit)})`
       );
       const r = await this.engine.query(`SELECT min(line) FROM ${this.q(rejectsTable)}`);
       const line = Number(r.rows[0]?.[0]);
@@ -799,14 +840,22 @@ export class TableManager {
    * lenient parser accepts and returns how many (and which) were skipped.
    */
   private async loadCsvRecordingRejects(
-    tableName: string, safeFilePath: string
-  ): Promise<{ count: number; samples: { line: number; error: string }[] }> {
+    tableName: string, safeFilePath: string, sniffedLineLimit?: number
+  ): Promise<{ count: number; samples: { line: number; error: string }[]; lineLimit?: number }> {
     // DuckDB guesses each column's type from a sample: a row whose value
     // doesn't fit it (text far down a column of numbers) was skipped — and
     // lost on save. Such columns are read as text instead (their text is what
     // the grid shows anyway), and the file read again: only rows that can't
     // be read at all (a wrong number of fields…) are skipped.
     let asText: string[] = [];
+    // A line longer than DuckDB read (an error, or a row skipped: lost on save)
+    // means reading the file again with a limit as long as it
+    let lineLimit = sniffedLineLimit;
+    const longer = (longest: number | undefined): boolean => {
+      const limit = longest === undefined ? undefined : lineLimitFor(longest, lineLimit);
+      if (limit !== undefined) { lineLimit = limit; }
+      return limit !== undefined;
+    };
     const internal = await this.csvInternalColumns();
     for (let attempt = 0; ; attempt++) {
       const rejectsTable = uniqueTempName('__duckcsv_rejects_');
@@ -817,15 +866,21 @@ export class TableManager {
         try {
           await this.engine.query(
             `CREATE TABLE ${this.q(tableName)} AS SELECT *, ${internal.select} FROM read_csv_auto('${safeFilePath}', ignore_errors=true, ` +
-            `store_rejects=true, rejects_table='${rejectsTable}', rejects_scan='${rejectsScan}'${types})`
+            `store_rejects=true, rejects_table='${rejectsTable}', rejects_scan='${rejectsScan}'${types}${lineOption(lineLimit)})`
           );
         } catch (error) {
+          if (longer(tooLongLine(error instanceof Error ? error.message : String(error)))) { attempt--; continue; }
           if (asText.length === 0) { throw error; }
           // Never worse than before: read it as DuckDB guessed (those rows reported)
           asText = [];
           attempt = 3;
           continue;
         }
+        const skipped = (await this.engine.query(
+          `SELECT max(TRY_CAST(regexp_extract(error_message, 'Actual Size:\\s*(\\d+)', 1) AS BIGINT)) ` +
+          `FROM ${this.q(rejectsTable)} WHERE error_type = 'LINE SIZE OVER MAXIMUM'`
+        )).rows[0]?.[0];
+        if (skipped && longer(Number(skipped))) { attempt--; continue; }
         const casts = (await this.engine.query(
           `SELECT DISTINCT column_name FROM ${this.q(rejectsTable)} WHERE error_type = 'CAST' AND column_name IS NOT NULL`
         )).rows.map(r => r[0]).filter(c => !asText.includes(c));
@@ -846,6 +901,7 @@ export class TableManager {
         return {
           count: Number(count.rows[0][0]),
           samples: samples.rows.map(r => ({ line: Number(r[0]), error: r[1] })),
+          lineLimit,
         };
       } finally {
         await this.engine.query(`DROP TABLE IF EXISTS ${this.q(rejectsTable)}`).catch(() => { /* best effort */ });
