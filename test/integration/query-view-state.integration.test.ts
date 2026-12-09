@@ -99,6 +99,35 @@ describe("The table's view around an inline query", () => {
     expect(await ids()).toEqual(['5', '3', '1']);
   });
 
+  it("an undo makes the query fail (it runs again on the rows back): the file's view, not the result's", async () => {
+    // Dee's row removed, then a query that fails on it
+    const page = shown();
+    await p.send({ type: 'deleteRow', rowid: page.rowids[page.rows.findIndex((r: string[]) => r[1] === 'Dee')] });
+    await p.send({ type: 'setFilters', filters: { 2: ['Rome'] } });
+    await p.send({ type: 'sort', columnIndex: 1, direction: 'desc' });
+    await p.send({
+      type: 'executeQuery', mode: 'inline',
+      sql: `SELECT city, name FROM "${table}" WHERE CASE WHEN name = 'Dee' THEN error('Dee is back') ELSE true END`,
+    });
+    expect(p.last('queryError')).toBeUndefined();
+    await p.send({ type: 'sort', columnIndex: 0, direction: 'asc' });
+    await p.send({ type: 'setFilters', filters: { 0: ['Milan'] } });
+
+    await p.send({ type: 'undo' });
+    expect(p.last('queryError')?.message).toContain('Dee is back');
+    expect(shown().isQueryResult).toBeFalsy();
+    expect(shown().sort).toEqual({ columnIndex: 1, direction: 'desc' });
+    expect(shown().filters).toEqual({ 2: ['Rome'] });
+    expect(await ids()).toEqual(['5', '3', '1']);
+
+    // A query run later, then cleared: the file's view still
+    await p.send({ type: 'executeQuery', sql: `SELECT name FROM "${table}"`, mode: 'inline' });
+    await p.send({ type: 'sort', columnIndex: 0, direction: 'asc' });
+    await p.send({ type: 'clearQuery' });
+    expect(shown().sort).toEqual({ columnIndex: 1, direction: 'desc' });
+    expect(await ids()).toEqual(['5', '3', '1']);
+  });
+
   it('a search made on the result goes with it; the one on the file comes back', async () => {
     await p.send({ type: 'search', term: 'ro' });
     expect(await ids()).toEqual(['1', '3', '5']);

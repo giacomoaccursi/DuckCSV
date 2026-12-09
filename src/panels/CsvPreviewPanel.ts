@@ -599,8 +599,8 @@ export class CsvPreviewPanel extends BasePanel {
     const sql = this.inlineQuery.getQuery()!;
     const result = await this.inlineQuery.executeInline(sql, this.getInlineEditBase());
     if (result.error) {
-      // The query no longer runs: back to the table data, and say why
-      await this.inlineQuery.clear();
+      // The query no longer runs: back to the table data (and its view), and say why
+      await this.dropInlineQuery();
       this.postMessage({ type: 'queryError', message: result.error });
     }
   }
@@ -616,7 +616,7 @@ export class CsvPreviewPanel extends BasePanel {
     if (!sql) { return false; }
     const result = await this.inlineQuery.executeInline(sql, this.getInlineEditBase());
     if (result.error) {
-      await this.inlineQuery.clear();
+      await this.dropInlineQuery();
       this.postMessage({ type: 'queryError', message: result.error });
     }
     this.markDirty();
