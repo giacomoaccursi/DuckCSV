@@ -1470,12 +1470,15 @@ export class TableManager {
     return profile;
   }
 
+  /** A number (a list of numbers, INTEGER[], is not one: no sum or average of it). */
   private isNumericType(type: string): boolean {
+    if (isNestedType(type)) { return false; }
     const numericTypes = ['BIGINT', 'DOUBLE', 'INTEGER', 'FLOAT', 'SMALLINT', 'TINYINT', 'DECIMAL', 'NUMERIC', 'REAL', 'HUGEINT', 'UBIGINT', 'UINTEGER', 'USMALLINT', 'UTINYINT'];
     return numericTypes.some(t => type.toUpperCase().startsWith(t));
   }
 
   private isDateType(type: string): boolean {
+    if (isNestedType(type)) { return false; }
     const dateTypes = ['DATE', 'TIMESTAMP', 'TIMESTAMPTZ', 'TIMESTAMP WITH TIME ZONE'];
     return dateTypes.some(t => type.toUpperCase().startsWith(t));
   }
