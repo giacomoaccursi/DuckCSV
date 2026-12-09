@@ -48,6 +48,7 @@ export const workspace = {
 
 export const window = {
   createWebviewPanel: () => ({}),
+  registerCustomEditorProvider: () => ({ dispose: () => {} }),
   createOutputChannel: (_name: string) => ({ appendLine: (_line: string) => {}, dispose: () => {} }),
   setStatusBarMessage: (_text: string, _ms?: number) => ({ dispose: () => {} }),
   showOpenDialog: async () => undefined,

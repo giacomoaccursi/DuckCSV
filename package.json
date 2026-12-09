@@ -47,11 +47,23 @@
                 "icon": "$(multiple-windows)"
             }
         ],
+        "customEditors": [
+            {
+                "viewType": "duckcsv.parquet",
+                "displayName": "DuckCSV",
+                "selector": [
+                    {
+                        "filenamePattern": "*.parquet"
+                    }
+                ],
+                "priority": "default"
+            }
+        ],
         "menus": {
             "editor/title": [
                 {
                     "command": "duckcsv.preview",
-                    "when": "resourceExtname == .csv || resourceExtname == .tsv || resourceExtname == .parquet || resourceLangId == csv",
+                    "when": "(resourceExtname == .csv || resourceExtname == .tsv || resourceExtname == .parquet || resourceLangId == csv) && activeCustomEditorId != 'duckcsv.parquet'",
                     "group": "navigation"
                 }
             ],

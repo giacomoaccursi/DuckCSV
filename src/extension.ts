@@ -11,6 +11,7 @@ import { DuckDbEngine } from './services/DuckDbEngine';
 import { QueryHistoryService } from './services/QueryHistoryService';
 import { Services } from './services/Services';
 import { registerPreviewCommands } from './commands/previewCommand';
+import { registerParquetEditor } from './panels/ParquetEditorProvider';
 import { setLogSink } from './shared/log';
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -33,6 +34,7 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(engine);
 
   registerPreviewCommands(context, services);
+  registerParquetEditor(context, services);
 }
 
 export function deactivate(): void {

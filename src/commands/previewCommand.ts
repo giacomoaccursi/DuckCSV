@@ -6,6 +6,7 @@ import * as vscode from 'vscode';
 import { extname, basename } from 'path';
 import { CsvPreviewPanel } from '../panels/CsvPreviewPanel';
 import { CsvWorkspacePanel } from '../panels/CsvWorkspacePanel';
+import { PARQUET_EDITOR } from '../panels/ParquetEditorProvider';
 import { Services } from '../services/Services';
 
 const SUPPORTED_EXTENSIONS = new Set(['.csv', '.tsv', '.parquet']);
@@ -55,6 +56,11 @@ async function openPreview(
     return;
   }
 
+  // A Parquet file in its editor (DuckCSV's): one tab per file, the one VS Code opens it in
+  if (ext === '.parquet') {
+    await vscode.commands.executeCommand('vscode.openWith', resolvedUri, PARQUET_EDITOR, viewColumn);
+    return;
+  }
   CsvPreviewPanel.createOrShow(context.extensionUri, services, resolvedUri, viewColumn);
 }
 

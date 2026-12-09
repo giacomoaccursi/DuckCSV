@@ -21,6 +21,9 @@ import { buildPreviewHtml } from './buildPreviewHtml';
 import { BasePanel } from './BasePanel';
 import { log } from '../shared/log';
 
+/** The editor DuckCSV is for Parquet files (see ParquetEditorProvider, package.json customEditors). */
+export const PARQUET_EDITOR = 'duckcsv.parquet';
+
 const RELOAD_FROM_DISK = 'Reload from Disk';
 const KEEP_MY_CHANGES = 'Keep My Changes';
 const OVERWRITE = 'Overwrite';
@@ -38,6 +41,9 @@ export class CsvPreviewPanel extends BasePanel {
 
   private readonly tableExporter: TableExporter;
   private readonly commandHistory = new CommandHistory();
+  private readonly services: Services;
+  /** Shown in the tab VS Code made as the file's editor (a Parquet file), not a preview of ours. */
+  private inEditor = false;
 
   private currentUri: vscode.Uri;
   private tableName: string = '';
@@ -83,6 +89,15 @@ export class CsvPreviewPanel extends BasePanel {
     CsvPreviewPanel.panels.set(key, instance);
   }
 
+  /** Show `uri` in the panel VS Code made as its editor (a Parquet file, see ParquetEditorProvider). */
+  static showInEditor(panel: vscode.WebviewPanel, extensionUri: vscode.Uri, services: Services, uri: vscode.Uri): void {
+    // Before the page: its script must be allowed to run
+    panel.webview.options = { enableScripts: true, localResourceRoots: [vscode.Uri.joinPath(extensionUri, 'media')] };
+    const instance = new CsvPreviewPanel(panel, extensionUri, services, uri);
+    instance.inEditor = true;
+    CsvPreviewPanel.panels.set(uri.toString(), instance);
+  }
+
   // ─── Constructor ─────────────────────────────────────────────────────────
 
   private constructor(
@@ -96,6 +111,7 @@ export class CsvPreviewPanel extends BasePanel {
     const tableManager = new TableManager(services.engine);
     super(panel, extensionUri, tableManager, services.engine, defaultSidePanelOpener, buildPreviewHtml(panel.webview, extensionUri));
     this.tableExporter = new TableExporter(services.engine, tableManager);
+    this.services = services;
     this.currentUri = uri;
     this.historyService = services.queryHistory;
     this.historyKey = uri.fsPath;
@@ -266,6 +282,14 @@ export class CsvPreviewPanel extends BasePanel {
     try {
       await this.tableExporter.exportAuto(this.tableName, outputPath, { delimiter });
 
+      // An editor's tab is its file's: like VS Code's editors after Save As, the
+      // copy opens in a tab of its own and this one closes (its changes are in the copy)
+      if (!toSource && this.inEditor) {
+        this.isDirty = false;
+        await this.openSaved(vscode.Uri.file(outputPath));
+        this.panel.dispose();
+        return;
+      }
       // Like any editor: after Save As, this preview is the new file
       if (!toSource) { this.switchDocument(vscode.Uri.file(outputPath)); }
 
@@ -296,6 +320,15 @@ export class CsvPreviewPanel extends BasePanel {
     } finally {
       this.saving = false;
       this.postMessage({ type: 'saving', saving: false });
+    }
+  }
+
+  /** Open a file just saved: a Parquet file in its editor, a CSV file in a preview. */
+  private async openSaved(uri: vscode.Uri): Promise<void> {
+    if (uri.fsPath.toLowerCase().endsWith('.parquet')) {
+      await vscode.commands.executeCommand('vscode.openWith', uri, PARQUET_EDITOR, vscode.ViewColumn.Active);
+    } else {
+      CsvPreviewPanel.createOrShow(this.extensionUri, this.services, uri, vscode.ViewColumn.Active);
     }
   }
 
