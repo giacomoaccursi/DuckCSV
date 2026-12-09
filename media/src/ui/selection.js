@@ -248,8 +248,8 @@ export function handleCopyShortcut(e) {
 
   e.preventDefault();
 
-  // Long values: the page carried only their start, the extension copies them whole
-  if (copyWholeValuesIfShortened()) { return; }
+  // Long values (the page carried only their start) or rows not loaded here: the extension copies them
+  if (copyInExtension()) { return; }
   const text = getSelectionText();
   if (text) {
     sendMessage({ type: 'copyToClipboard', text });
@@ -334,14 +334,31 @@ function scrollCellIntoView(row, col) {
   }
 }
 
-/** If the selection holds shortened cells, ask the extension to copy it (whole values). */
-function copyWholeValuesIfShortened() {
+/**
+ * Copies the extension makes (true when it was asked to):
+ *  - rows not loaded here among those selected (a whole column of a large
+ *    file: the grid holds at most 20 blocks of rows): the rows displayed from
+ *    the first selected to the last, all of them — only those loaded were
+ *    copied, with no word of the others;
+ *  - shortened cells (the page carried only their start): their whole values.
+ */
+function copyInExtension() {
   const minRow = Math.min(selection.startRow, selection.endRow);
   const maxRow = Math.max(selection.startRow, selection.endRow);
   const minCol = Math.min(selection.startCol, selection.endCol);
   const maxCol = Math.max(selection.startCol, selection.endCol);
   const dw = getDataWindow();
   if (!dw) { return false; }
+  const columns = [];
+  for (let c = minCol; c <= maxCol; c++) { columns.push(c); }
+  const single = minRow === maxRow && minCol === maxCol;
+  const copy = { type: 'copyCells', columns, header: !single, delimiter: getDelimiterChar(state.delimiter) };
+  for (let r = minRow; r <= maxRow; r++) {
+    if (!dw.isLoaded(r)) {
+      sendMessage({ ...copy, startRow: minRow, endRow: maxRow });
+      return true;
+    }
+  }
   let shortened = false;
   const rowids = [];
   for (let r = minRow; r <= maxRow; r++) {
@@ -351,10 +368,7 @@ function copyWholeValuesIfShortened() {
     for (let c = minCol; c <= maxCol; c++) { if ((row[c] || '').length > CELL_TEXT_LIMIT) { shortened = true; } }
   }
   if (!shortened) { return false; }
-  const columns = [];
-  for (let c = minCol; c <= maxCol; c++) { columns.push(c); }
-  const single = minRow === maxRow && minCol === maxCol;
-  sendMessage({ type: 'copyCells', rowids, columns, header: !single, delimiter: getDelimiterChar(state.delimiter) });
+  sendMessage({ ...copy, rowids });
   return true;
 }
 

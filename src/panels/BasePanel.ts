@@ -164,7 +164,7 @@ export abstract class BasePanel {
         return this.handleCellValue(message.rowid, message.columnIndex);
 
       case 'copyCells':
-        return this.handleCopyCells(message.rowids, message.columns, message.header, message.delimiter);
+        return this.handleCopyCells(message);
 
       default:
         return;
@@ -405,11 +405,16 @@ export abstract class BasePanel {
     }
   }
 
-  protected async handleCopyCells(rowids: number[], columns: number[], header: boolean, delimiter: string): Promise<void> {
+  protected async handleCopyCells(
+    { rowids, startRow, endRow, columns, header, delimiter }: Extract<WebviewMessage, { type: 'copyCells' }>
+  ): Promise<void> {
     const tableName = this.getEffectiveTable();
     if (!tableName) { return; }
     try {
-      await vscode.env.clipboard.writeText(await this.tableManager.getCopyText(tableName, rowids, columns, header, delimiter || ','));
+      const text = startRow !== undefined && endRow !== undefined
+        ? await this.tableManager.getRangeCopyText(tableName, startRow, endRow, columns, header, delimiter || ',', this.viewState)
+        : await this.tableManager.getCopyText(tableName, rowids ?? [], columns, header, delimiter || ',');
+      await vscode.env.clipboard.writeText(text);
     } catch (error: unknown) {
       this.postError(error);
     }

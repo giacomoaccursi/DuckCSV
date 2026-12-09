@@ -1737,14 +1737,62 @@ export class TableManager {
     );
     const byId = new Map(r.rows.map(row => [Number(row[0]), row.slice(1)]));
     if (rowids.length === 1 && cols.length === 1) { return byId.get(rowids[0])?.[0] ?? ''; }
-    // Quoted like a CSV field (a line break alone, \r, too: pasted, it split the row)
-    const quote = (v: string) => quoteCsvField(v, delimiter);
-    const lines = header ? [cols.map(c => quote(headers[c])).join(delimiter)] : [];
-    for (const id of rowids) {
-      const row = byId.get(id);
-      if (row) { lines.push(row.map(quote).join(delimiter)); }
+    const rows = rowids.map(id => byId.get(id)).filter((row): row is string[] => row !== undefined);
+    return copiedLines(cols.map(c => headers[c]), rows, header, delimiter);
+  }
+
+  /** Most text (characters) a copy of displayed rows puts on the clipboard (tests lower it). */
+  static copyTextLimit = 64 * 1024 * 1024;
+
+  /**
+   * As getCopyText, for the rows displayed at positions from..to (in that
+   * order, under the view's sort, filters and search): a selection larger
+   * than the rows the grid holds (a whole column of a large file).
+   */
+  async getRangeCopyText(
+    tableName: string, from: number, to: number, columns: number[], header: boolean, delimiter: string,
+    view: { filters: ColumnFilters; sort: SortState; searchTerm: string }
+  ): Promise<string> {
+    const meta = this.tables.get(tableName);
+    const headers = meta ? meta.headers : await this.getHeaders(tableName);
+    const cols = columns.filter(c => c >= 0 && c < headers.length);
+    if (to < from || cols.length === 0) { return ''; }
+    const texts = cols.map(c => `coalesce(${this.cellTextSql(meta, headers, c)}, '')`);
+    // A selection can be the whole table: its text measured first, too much of it refused
+    const size = await this.displayedRowsSql(tableName, meta, headers, from, to, view, `${texts.map(t => `length(${t})`).join(' + ')} AS n`);
+    const chars = size ? Number((await this.engine.query(`SELECT coalesce(sum(n), 0) FROM (${size})`)).rows[0][0]) : 0;
+    if (chars > TableManager.copyTextLimit) {
+      throw new Error(
+        `This selection is too large to copy (${Math.round(chars / 1024 / 1024)} MB of text). ` +
+        'Select fewer rows or columns, or save the table as a file.'
+      );
     }
-    return lines.join('\n');
+    const sql = await this.displayedRowsSql(tableName, meta, headers, from, to, view, texts.join(', '));
+    const rows = sql ? (await this.engine.query(sql)).rows.map(row => row.slice(1)) : [];
+    if (from === to && cols.length === 1) { return rows[0]?.[0] ?? ''; }
+    return copiedLines(cols.map(c => headers[c]), rows, header, delimiter);
+  }
+
+  /**
+   * The rows displayed at positions from..to (inclusive), in that order —
+   * those of the grid's pages: their id (__rid), then `select` (expressions
+   * over the table's columns). Null when a newer view took over.
+   */
+  private async displayedRowsSql(
+    tableName: string, meta: TableMeta | undefined, headers: string[], from: number, to: number,
+    view: { filters: ColumnFilters; sort: SortState; searchTerm: string }, select: string
+  ): Promise<string | null> {
+    const types = await this.whereTypes(tableName, view.filters, view.searchTerm, headers);
+    const whereStr = SqlBuilder.buildWhere(view.filters, view.searchTerm, headers, types, undefined, this.shownTextOf(meta));
+    const orderClause = SqlBuilder.buildOrderBy(view.sort, headers);
+    if (!whereStr && !orderClause && meta?.inOrder !== false) {
+      return `SELECT ${this.ridExpr(meta)} AS __rid, ${select} FROM ${this.q(tableName)} ` +
+        `ORDER BY ${this.positionExpr(meta)} LIMIT ${to - from + 1} OFFSET ${from}`;
+    }
+    const shown = await this.ensureView(tableName, whereStr, orderClause);
+    if (!shown) { return null; }
+    return `SELECT v.__rid, ${select} FROM ${this.viewRange(shown.viewName, from, to + 1)} ` +
+      `JOIN ${this.q(tableName)} t ON t.rowid = v.__key ORDER BY v.__pos`;
   }
 
   /** Current value of one cell, or undefined when the row doesn't exist (null = SQL NULL). */
@@ -2436,6 +2484,14 @@ const MIN_PAGE_SIZE = 50;
  * PAGE_TARGET_MS. Rows just under 1 ms each used to count as fast, their
  * pages of BLOCK_SIZE rows taking ~2 s; pages also aimed at 250 ms.
  */
+/** Rows as copied: a header line (if asked), one line per row; fields quoted like CSV (a line break alone, \r, too: pasted, it split the row). */
+function copiedLines(names: string[], rows: string[][], header: boolean, delimiter: string): string {
+  const quote = (v: string) => quoteCsvField(v, delimiter);
+  const lines = header ? [names.map(quote).join(delimiter)] : [];
+  for (const row of rows) { lines.push(row.map(quote).join(delimiter)); }
+  return lines.join('\n');
+}
+
 export function pageSizeFor(sampleMs: number, sampleRows: number): number {
   if (sampleRows < PAGE_SAMPLE_ROWS) { return BLOCK_SIZE; }
   const rowMs = Math.max(0, sampleMs - PAGE_OVERHEAD_MS) / sampleRows;

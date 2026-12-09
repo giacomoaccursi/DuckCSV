@@ -177,4 +177,5 @@ export type WebviewMessage =
   | { type: 'profileColumn'; columnIndex: number }
   | { type: 'selectionStats'; columns: number[]; startRow: number; endRow: number }
   | { type: 'cellValue'; rowid: number; columnIndex: number }
-  | { type: 'copyCells'; rowids: number[]; columns: number[]; header: boolean; delimiter: string };
+  // The rows given (rowids), or the rows displayed at positions startRow..endRow (a selection larger than the grid holds)
+  | { type: 'copyCells'; rowids?: number[]; startRow?: number; endRow?: number; columns: number[]; header: boolean; delimiter: string };
