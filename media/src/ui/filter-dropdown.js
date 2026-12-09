@@ -1,27 +1,37 @@
 /**
  * Column filter dropdown: shows unique values with checkboxes.
  * Search queries the backend with debounce for large datasets.
+ *
+ * The column's values and a search's matches are separate lists, each loaded
+ * a page at a time as it is scrolled: the matches of a search are not the
+ * column's values (clearing the search shows those again, still loadable),
+ * and the answer to a search no longer shown is ignored.
  */
 
 import { state } from '../core/state.js';
 import { sendMessage } from '../core/messaging.js';
 
 const SEARCH_DEBOUNCE_MS = 300;
+/** Values per answer (see TableManager.getUniqueValues): fewer means there are no more. */
+const VALUES_PAGE = 100;
 
 let activeDropdown = null;
 let activeColumnIndex = -1;
 let selectionSet = new Set();
-let allLoadedValues = [];
-let isLoadingMore = false;
-let hasMore = true;
+/** The lists loaded, by search term ('' = the column's values): only that and the search shown are kept. */
+let lists = new Map();
+/** The search whose matches are shown ('' = none). */
+let shownTerm = '';
+
+const newList = () => ({ values: [], hasMore: true, loading: true });
 
 export function openFilterDropdown(columnIndex, anchorEl) {
   closeFilterDropdown();
 
   activeColumnIndex = columnIndex;
   selectionSet = new Set(state.filters[columnIndex] || []);
-  isLoadingMore = false;
-  hasMore = true;
+  lists = new Map([['', newList()]]);
+  shownTerm = '';
 
   sendMessage({ type: 'getColumnValues', columnIndex });
 
@@ -46,28 +56,18 @@ export function onColumnValuesReceived(data) {
   if (!activeDropdown) { return; }
   if (activeColumnIndex !== data.columnIndex) { return; }
 
-  isLoadingMore = false;
+  const term = data.term ?? '';
+  const loaded = lists.get(term);
+  if (!loaded) { return; } // a search no longer shown
+  loaded.loading = false;
+  loaded.hasMore = data.values.length >= VALUES_PAGE;
+  loaded.values = data.isAppend ? loaded.values.concat(data.values) : data.values;
 
-  if (data.values.length < 100) { hasMore = false; }
-
-  if (data.isAppend) {
-    // Append to existing list
-    allLoadedValues = allLoadedValues.concat(data.values);
-    const list = activeDropdown.querySelector('.filter-values-list');
-    if (list) { appendToList(list, data.values); }
-    return;
-  }
-
-  // If the dropdown is already rendered (search response), just update the list
-  const existingList = activeDropdown.querySelector('.filter-values-list');
-  if (existingList && allLoadedValues.length > 0) {
-    updateList(existingList, data.values);
-    return;
-  }
-
+  const list = activeDropdown.querySelector('.filter-values-list');
   // First load: render the full content
-  allLoadedValues = data.values;
-  renderContent(data.columnIndex, data.values);
+  if (!list) { renderContent(data.columnIndex); return; }
+  if (term !== shownTerm) { return; }
+  if (data.isAppend) { appendToList(list, data.values); } else { updateList(list, loaded.values); }
 }
 
 export function closeFilterDropdown() {
@@ -76,7 +76,8 @@ export function closeFilterDropdown() {
     activeDropdown = null;
   }
   activeColumnIndex = -1;
-  allLoadedValues = [];
+  lists = new Map();
+  shownTerm = '';
   document.removeEventListener('mousedown', handleOutsideClick);
 }
 
@@ -128,7 +129,7 @@ function createValueItem(value) {
   return item;
 }
 
-function renderContent(columnIndex, values) {
+function renderContent(columnIndex) {
   if (!activeDropdown) { return; }
 
   activeDropdown.innerHTML = '';
@@ -167,22 +168,19 @@ function renderContent(columnIndex, values) {
   applyBtn.textContent = 'Apply';
   activeDropdown.appendChild(applyBtn);
 
-  // Render the list of values
-  function renderList(vals) {
-    updateList(list, vals);
-  }
+  updateList(list, lists.get(shownTerm)?.values ?? []);
 
-  renderList(values);
-
-  // Lazy load on scroll (cursor-based: uses last value instead of offset)
+  // Lazy load on scroll (cursor-based: after the last value of the list shown)
   list.addEventListener('scroll', () => {
-    if (isLoadingMore || !hasMore) { return; }
+    const shown = lists.get(shownTerm);
+    if (!shown || shown.loading || !shown.hasMore) { return; }
     if (list.scrollTop + list.clientHeight >= list.scrollHeight - 20) {
-      isLoadingMore = true;
-      const lastValue = allLoadedValues[allLoadedValues.length - 1];
-      if (lastValue !== undefined) {
-        sendMessage({ type: 'getColumnValues', columnIndex, afterValue: lastValue });
-      }
+      const afterValue = shown.values[shown.values.length - 1];
+      if (afterValue === undefined) { return; }
+      shown.loading = true;
+      sendMessage(shownTerm
+        ? { type: 'searchColumnValues', columnIndex, term: shownTerm, afterValue }
+        : { type: 'getColumnValues', columnIndex, afterValue });
     }
   });
 
@@ -193,16 +191,27 @@ function renderContent(columnIndex, values) {
     if (searchTimeout) { clearTimeout(searchTimeout); }
 
     if (!term) {
-      // Empty search: show the initial values
-      renderList(allLoadedValues);
+      // Empty search: the column's values again
+      showList('');
       return;
     }
 
     searchTimeout = setTimeout(() => {
       // Query backend for matching values
+      showList(term);
       sendMessage({ type: 'searchColumnValues', columnIndex, term });
     }, SEARCH_DEBOUNCE_MS);
   });
+
+  /** Show the list of `term`: the column's values as loaded, or a new search (its matches replace the list when they come). */
+  function showList(term) {
+    for (const key of [...lists.keys()]) {
+      if (key !== '') { lists.delete(key); }
+    }
+    if (term) { lists.set(term, newList()); }
+    shownTerm = term;
+    if (!term) { updateList(list, lists.get('')?.values ?? []); }
+  }
 
   // Select All / Clear operate on currently visible values
   selectAllBtn.addEventListener('click', () => {

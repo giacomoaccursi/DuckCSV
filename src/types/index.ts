@@ -78,6 +78,8 @@ export interface ColumnValuesPayload {
   values: string[];
   totalCount: number;
   isAppend?: boolean;
+  /** The search these values match (a search's answer), absent for the column's values. */
+  term?: string;
 }
 
 export interface QueryResultPayload {
@@ -149,7 +151,7 @@ export type WebviewMessage =
   | { type: 'sort'; columnIndex: number; direction: SortDirection }
   | { type: 'search'; term: string }
   | { type: 'getColumnValues'; columnIndex: number; afterValue?: string }
-  | { type: 'searchColumnValues'; columnIndex: number; term: string }
+  | { type: 'searchColumnValues'; columnIndex: number; term: string; afterValue?: string }
   | { type: 'setFilters'; filters: ColumnFilters }
   | { type: 'editCell'; rowid: number; columnIndex: number; value: string }
   | { type: 'addRow' }

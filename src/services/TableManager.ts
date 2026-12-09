@@ -1372,8 +1372,13 @@ export class TableManager {
     return result.rows.map(row => row[0]).filter(v => v !== '').slice(0, UNIQUE_VALUES_PAGE);
   }
 
-  /** Search unique values in a column matching a search term. Used by filter dropdown search. */
-  async searchUniqueValues(tableName: string, columnIndex: number, valueTerm: string, filters: ColumnFilters = {}, searchTerm: string = ''): Promise<string[]> {
+  /**
+   * Search unique values in a column matching a search term. Used by filter
+   * dropdown search: a page at a time like getUniqueValues (after `afterValue`).
+   */
+  async searchUniqueValues(
+    tableName: string, columnIndex: number, valueTerm: string, filters: ColumnFilters = {}, searchTerm: string = '', afterValue?: string
+  ): Promise<string[]> {
     const meta = this.tables.get(tableName);
     const headers = meta ? meta.headers : await this.getHeaders(tableName);
     if (columnIndex < 0 || columnIndex >= headers.length) { return []; }
@@ -1391,16 +1396,19 @@ export class TableManager {
     const [columnType] = kept ? ['VARCHAR'] : await this.currentTypes(tableName, [headers[columnIndex]]);
     if (!SqlBuilder.canContain(columnType, valueTerm)) { return []; }
     const shown = kept ? this.shownTextOf(meta)!(columnIndex, '') : `CAST(${colName} AS VARCHAR)`;
+    const order = kept ? shown : colName;
     const notNull = `${colName} IS NOT NULL`;
     const conditions = [notNull, SqlBuilder.textContains(shown, valueTerm)];
+    if (afterValue !== undefined) { conditions.push(`${order} > '${afterValue.replace(/'/g, "''")}'`); }
     const whereStr = baseWhere
       ? `${baseWhere} AND ${conditions.join(' AND ')}`
       : `WHERE ${conditions.join(' AND ')}`;
 
+    // As getUniqueValues: one more read for the empty string, not listed
     const result = await this.engine.query(
-      `SELECT DISTINCT ${shown} as val FROM ${this.q(tableName)} ${whereStr} ORDER BY ${kept ? shown : colName} LIMIT 100`
+      `SELECT DISTINCT ${shown} as val FROM ${this.q(tableName)} ${whereStr} ORDER BY ${order} LIMIT ${UNIQUE_VALUES_PAGE + 1}`
     );
-    return result.rows.map(row => row[0]).filter(v => v !== '');
+    return result.rows.map(row => row[0]).filter(v => v !== '').slice(0, UNIQUE_VALUES_PAGE);
   }
 
   // ─── Column Profiling ──────────────────────────────────────────────────────

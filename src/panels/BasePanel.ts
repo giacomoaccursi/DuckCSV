@@ -124,7 +124,7 @@ export abstract class BasePanel {
         return this.handleGetColumnValues(message.columnIndex, message.afterValue);
 
       case 'searchColumnValues':
-        return this.handleSearchColumnValues(message.columnIndex, message.term);
+        return this.handleSearchColumnValues(message.columnIndex, message.term, message.afterValue);
 
       case 'setFilters':
         this.viewState.applyFilters(message.filters);
@@ -275,17 +275,18 @@ export abstract class BasePanel {
     }
   }
 
-  protected async handleSearchColumnValues(columnIndex: number, term: string): Promise<void> {
+  protected async handleSearchColumnValues(columnIndex: number, term: string, afterValue?: string): Promise<void> {
     const tableName = this.getEffectiveTable();
     if (!tableName) { return; }
 
     try {
       const values = await this.tableManager.searchUniqueValues(
-        tableName, columnIndex, term, this.viewState.filters, this.viewState.searchTerm
+        tableName, columnIndex, term, this.viewState.filters, this.viewState.searchTerm, afterValue
       );
+      // The search answered: the dropdown keeps its matches apart from the column's values
       this.postMessage({
         type: 'columnValues',
-        data: { columnIndex, values, totalCount: values.length },
+        data: { columnIndex, values, totalCount: values.length, term, isAppend: afterValue !== undefined },
       });
     } catch (error: unknown) {
       this.postError(error);
