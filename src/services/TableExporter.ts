@@ -224,7 +224,8 @@ export class TableExporter {
     // be replaced ("in use by another program": DuckCSV itself), and a later
     // read could see what DuckDB kept of the old file. Released first.
     await this.engine.dropFile?.(outputPath).catch(() => { /* best effort */ });
-    if (outputPath.endsWith('.parquet')) {
+    // Any case, like when it was opened (DATA.PARQUET is a Parquet file)
+    if (outputPath.toLowerCase().endsWith('.parquet')) {
       return this.exportAsParquet(tableName, outputPath);
     }
     return this.exportTable(tableName, outputPath, options);
