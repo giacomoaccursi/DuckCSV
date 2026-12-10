@@ -23,7 +23,16 @@ const SHORTCUTS = [
 
 let overlay = null;
 
+/** The toolbar's tooltips are written with Cmd: name Ctrl where that is the key. */
+function showPlatformKeys() {
+  if (IS_MAC) { return; }
+  for (const el of document.querySelectorAll('[data-tooltip*="Cmd+"]')) {
+    el.dataset.tooltip = el.dataset.tooltip.replace('Cmd+', 'Ctrl+');
+  }
+}
+
 export function bindShortcutsButton() {
+  showPlatformKeys();
   const btn = document.getElementById('shortcutsBtn');
   if (!btn) { return; }
 

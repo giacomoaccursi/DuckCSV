@@ -55,6 +55,19 @@ describe('Shortcuts overlay', () => {
     }
   });
 
+  it.each([
+    ['Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)', ['Save to original file (Cmd+S)', 'Save to a different file (Cmd+Shift+S)']],
+    ['Mozilla/5.0 (Windows NT 10.0; Win64; x64)', ['Save to original file (Ctrl+S)', 'Save to a different file (Ctrl+Shift+S)']],
+  ])("the toolbar's tooltips name this platform's keys (%s)", async (userAgent, expected) => {
+    setup(userAgent);
+    document.getElementById('app').insertAdjacentHTML('afterbegin',
+      '<button id="saveBtn" data-tooltip="Save to original file (Cmd+S)"></button>' +
+      '<button id="saveAsBtn" data-tooltip="Save to a different file (Cmd+Shift+S)"></button>');
+    const { bindShortcutsButton } = await import('../../media/src/ui/shortcuts-overlay.js');
+    bindShortcutsButton();
+    expect(['saveBtn', 'saveAsBtn'].map(id => document.getElementById(id).dataset.tooltip)).toEqual(expected);
+  });
+
   it('the "open preview" shortcut is Cmd+K V on macOS and Ctrl+K V elsewhere', async () => {
     const fs = await import('fs');
     const { contributes } = JSON.parse(fs.readFileSync('package.json', 'utf8'));
