@@ -13,12 +13,14 @@ const DEFAULT_ROW_HEIGHT = 33;
 const DEFAULT_BUFFER_SIZE = 20;
 
 /**
- * The tallest the rows make the table. Chromium makes no element taller than
- * 33,554,432 px (measured): with rows of 33 px, past about 1,016,800 rows the
- * scroll bar ended before the table did, and the rows after could not be
- * shown. Taller tables scroll faster instead (see ratio).
+ * The tallest the rows make the table. Chromium cuts a too tall element:
+ * Chrome at 33,554,432 px (measured), VS Code's webview at 2^24, 16,777,216
+ * px (the user's 1M-row file stopped at row 508,399, cut in the middle).
+ * With rows of 33 px, the rows past the cut could not be shown. Below it,
+ * with room for the header and the row saying the grid ends; taller tables
+ * scroll faster instead (see ratio).
  */
-export const MAX_ROWS_HEIGHT = 33_000_000;
+export const MAX_ROWS_HEIGHT = 15_000_000;
 
 export function createVirtualScroller(options) {
   const {

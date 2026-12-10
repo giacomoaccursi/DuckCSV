@@ -1,16 +1,17 @@
 /**
- * Webview: scrolling a table of millions of rows. Chromium makes no element
- * taller than 33,554,432 px (measured in Chrome: a taller one is cut there),
- * and the grid's rows are 33 px: past about 1,016,800 rows the scroll bar
- * ended before the table did — the rows after could never be shown. Taller
- * than that, a pixel of scroll moves more than a pixel of rows.
+ * Webview: scrolling a table of millions of rows. Chromium cuts a too tall
+ * element: Chrome at 33,554,432 px (measured), VS Code's webview at 2^24,
+ * 16,777,216 (the user's 1M-row file stopped at row 508,399, cut in the
+ * middle: 2^24 / 33). The grid's rows are 33 px: past about 508,000 rows the
+ * scroll bar ended before the table did — the rows after could never be
+ * shown. Taller than that, a pixel of scroll moves more than a pixel of rows.
  */
 
 import { describe, it, expect, beforeEach } from 'vitest';
 import { JSDOM } from 'jsdom';
 
-/** What Chromium does with heights (measured): at most this tall. */
-const BROWSER_MAX_HEIGHT = 33_554_432;
+/** What VS Code's webview does with heights: at most this tall. */
+const BROWSER_MAX_HEIGHT = 16_777_216;
 const ROW = 33;
 const VIEW = 330;
 
@@ -68,7 +69,7 @@ describe('Scrolling millions of rows', () => {
     return { scroller, scroll, inView, rows, wanted, spacerTop, spacerBottom, container };
   }
 
-  it.each([2_000_000, 5_000_000, 100_000_000])('%d rows: the end of the scroll bar shows the last rows', (total) => {
+  it.each([1_000_000, 2_000_000, 5_000_000, 100_000_000])('%d rows: the end of the scroll bar shows the last rows', (total) => {
     const { scroll, inView, wanted } = make(total);
     scroll(Infinity);
     const view = inView();
@@ -104,7 +105,7 @@ describe('Scrolling millions of rows', () => {
   it('2,000,000 rows: scrolling down a little at a time goes through the rows in order, none skipped by much', () => {
     const { scroll, inView, spacerTop, spacerBottom } = make(2_000_000);
     let previous = -1;
-    for (let y = 0; y < 30_000_000; y += 1_234_567) {
+    for (let y = 0; y < 15_000_000; y += 617_283) {
       for (const step of [0, 1, 50, 100]) {
         scroll(y + step);
         const view = inView();
@@ -122,7 +123,7 @@ describe('Scrolling millions of rows', () => {
 
   it('2,000,000 rows: scrolling the rows by a row (an arrow key at the edge of the view) moves one row', () => {
     const { scroller, scroll, inView, container } = make(2_000_000);
-    scroll(16_000_000);
+    scroll(7_000_000);
     const [row, y] = inView()[0];
     scroller.scrollRowsBy(ROW);
     container.dispatchEvent(new window.Event('scroll'));
@@ -131,10 +132,10 @@ describe('Scrolling millions of rows', () => {
   });
 
   it('a table the browser can make tall enough scrolls a pixel of rows per pixel, as before', () => {
-    const { scroller, container, scroll, inView } = make(1_000_000);
-    scroller.scrollToRow(500_000);
-    expect(container.scrollTop).toBe(500_000 * ROW);
-    scroll(999_990 * ROW);
-    expect(inView()[0]).toEqual([999_990, 0]);
+    const { scroller, container, scroll, inView } = make(400_000);
+    scroller.scrollToRow(200_000);
+    expect(container.scrollTop).toBe(200_000 * ROW);
+    scroll(399_990 * ROW);
+    expect(inView()[0]).toEqual([399_990, 0]);
   });
 });
