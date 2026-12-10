@@ -23,12 +23,16 @@ export function initResize(e) {
   }
 
   const wrapper = document.querySelector('.table-wrapper');
+  const table = th.closest('table');
 
   resizeState = {
     th,
     wrapper,
+    table,
     startX: e.pageX,
     startWidth: th.offsetWidth,
+    // The width the table takes, with the room left after its last column (see onMove)
+    span: table ? table.offsetWidth + (parseFloat(table.style.marginRight) || 0) : 0,
   };
 
   document.body.classList.add('resizing');
@@ -39,7 +43,7 @@ export function initResize(e) {
 function onMove(e) {
   if (!resizeState) { return; }
 
-  const { th, wrapper, startX, startWidth } = resizeState;
+  const { th, wrapper, table, startX, startWidth, span } = resizeState;
   const newWidth = Math.max(40, startWidth + (e.pageX - startX));
   const widthStr = newWidth + 'px';
 
@@ -69,6 +73,14 @@ function onMove(e) {
       td.style.minWidth = widthStr;
       td.style.maxWidth = widthStr;
     });
+  }
+
+  // A column shrunk makes the table narrower: scrolled to its right end, the
+  // browser brought the scroll position back with it, and the columns on the
+  // left moved right instead of the border following the pointer. The table
+  // keeps the width it took (room after its last column) until it is wider.
+  if (table) {
+    table.style.marginRight = Math.max(0, span - table.offsetWidth) + 'px';
   }
 
   // Restore scroll position to prevent visual shift

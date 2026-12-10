@@ -26,6 +26,9 @@ export function renderHeader() {
   if (!dom.tableHeader) { return; }
 
   dom.tableHeader.innerHTML = '';
+  // Drawn again: no room left after the last column from shrinking one (see resize.js)
+  const table = dom.tableHeader.closest('table');
+  if (table) { table.style.marginRight = ''; }
   dom.tableHeader.appendChild(createLetterRow());
 
   const headerRow = createHeaderRow();
