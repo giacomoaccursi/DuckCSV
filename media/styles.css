@@ -700,8 +700,12 @@ body {
     font-size: 11px;
 }
 
+/* Over the opaque background, not instead of it: VS Code's hover color is
+   see-through in dark themes, and the cells scrolled under the sticky row
+   number showed through it */
 #csvTable tbody tr:hover td.row-number {
-    background-color: var(--hover-bg);
+    background-color: var(--header-bg);
+    background-image: linear-gradient(var(--hover-bg), var(--hover-bg));
 }
 
 #csvTable thead th.sortable-header {

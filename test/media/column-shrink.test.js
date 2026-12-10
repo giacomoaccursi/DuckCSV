@@ -111,6 +111,16 @@ describe('Shrinking a column at the right end of a wide table', () => {
     expect(header).toMatch(/overflow: hidden/);
   });
 
+  it('the row number under the pointer stays opaque: the columns scrolled under it do not show through', async () => {
+    // VS Code's hover color is see-through in dark themes: on its own, the
+    // sticky row number showed the cells scrolled beneath it
+    const { readFileSync } = await import('fs');
+    const css = readFileSync(new URL('../../media/styles.css', import.meta.url), 'utf8');
+    const hover = /#csvTable tbody tr:hover td\.row-number \{([^}]*)\}/.exec(css)[1];
+    expect(hover).toMatch(/background-color: var\(--header-bg\)/);
+    expect(hover).toMatch(/background-image: linear-gradient\(var\(--hover-bg\), var\(--hover-bg\)\)/);
+  });
+
   it('the grid drawn again (another sort, a query…): no room left after the last column', () => {
     wrapper.scrollLeft = 1e9;
     drag(2, [-100]);
