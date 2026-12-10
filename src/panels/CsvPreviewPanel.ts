@@ -41,8 +41,6 @@ export class CsvPreviewPanel extends BasePanel {
 
   private readonly tableExporter: TableExporter;
   private readonly commandHistory = new CommandHistory();
-  /** Shown in the tab VS Code made as the file's editor (a Parquet file), not a preview of ours. */
-  private inEditor = false;
 
   private currentUri: vscode.Uri;
   private tableName: string = '';
@@ -93,7 +91,6 @@ export class CsvPreviewPanel extends BasePanel {
     // Before the page: its script must be allowed to run
     panel.webview.options = { enableScripts: true, localResourceRoots: [vscode.Uri.joinPath(extensionUri, 'media')] };
     const instance = new CsvPreviewPanel(panel, extensionUri, services, uri);
-    instance.inEditor = true;
     CsvPreviewPanel.panels.set(uri.toString(), instance);
   }
 
@@ -280,16 +277,15 @@ export class CsvPreviewPanel extends BasePanel {
     try {
       await this.tableExporter.exportAuto(this.tableName, outputPath, { delimiter });
 
-      // An editor's tab is its file's (a Parquet file saved as CSV): it stays on
-      // it, with its changes still to save there; the copy is not opened
-      if (!toSource && this.inEditor) {
+      // Save As another file writes a copy (a CSV file saved as Parquet…): the
+      // preview stays on its file, with its changes still to save there; the
+      // copy is not opened (it became the preview: the file was gone from it)
+      if (!toSource) {
         this.postMessage({ type: 'savedCopy', fileName: basename(outputPath) });
         vscode.window.setStatusBarMessage(`$(check) Saved a copy: ${basename(outputPath)}`, 5000);
         log(`saved a copy of ${this.fileName} as ${basename(outputPath)} in ${Date.now() - started} ms`);
         return;
       }
-      // Like any editor: after Save As, this preview is the new file
-      if (!toSource) { this.switchDocument(vscode.Uri.file(outputPath)); }
 
       // The file now holds exactly the table: no unreadable rows / quote issues
       // left, and its mtime is the one we know (no "changed on disk" prompt)
@@ -319,17 +315,6 @@ export class CsvPreviewPanel extends BasePanel {
       this.saving = false;
       this.postMessage({ type: 'saving', saving: false });
     }
-  }
-
-  /** Point this preview at another file (after Save As). */
-  private switchDocument(uri: vscode.Uri): void {
-    const oldKey = this.currentUri.toString();
-    if (CsvPreviewPanel.panels.get(oldKey) === this) { CsvPreviewPanel.panels.delete(oldKey); }
-    this.currentUri = uri;
-    this.fileName = basename(uri.fsPath);
-    this.historyKey = uri.fsPath;
-    CsvPreviewPanel.panels.set(uri.toString(), this);
-    this.sendHistory();
   }
 
   /**

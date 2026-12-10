@@ -89,7 +89,7 @@ describe('Save As and CSV dialect', () => {
   describe('Save As', () => {
     const ORIGINAL = 'id,name\n1,Alice\n2,Bob\n';
 
-    it('the preview becomes the new file; later saves go there, the original is untouched', async () => {
+    it('a copy is written; the preview stays on its file, its changes still to save there', async () => {
       const path = file('people.csv', ORIGINAL);
       const copy = join(tmp, 'copy.csv');
       const p = await open(path);
@@ -97,17 +97,19 @@ describe('Save As and CSV dialect', () => {
       chooseSaveAs(copy);
       await p.send({ type: 'saveAs' });
 
-      expect(p.title).toBe('copy.csv');
       expect(readFileSync(copy, 'utf8')).toBe('id,name\n1,Zara\n2,Bob\n');
       expect(readFileSync(path, 'utf8')).toBe(ORIGINAL);
+      expect(p.last('savedCopy')).toEqual({ type: 'savedCopy', fileName: 'copy.csv' });
+      expect(p.title).toBe('● people.csv');
 
+      // Save: the file gets its changes; the copy is left as it was written
       await edit(p, 1, 1, 'Ben');
       await p.send({ type: 'save' });
-      expect(readFileSync(copy, 'utf8')).toBe('id,name\n1,Zara\n2,Ben\n');
-      expect(readFileSync(path, 'utf8')).toBe(ORIGINAL);
+      expect(readFileSync(path, 'utf8')).toBe('id,name\n1,Zara\n2,Ben\n');
+      expect(readFileSync(copy, 'utf8')).toBe('id,name\n1,Zara\n2,Bob\n');
     });
 
-    it('opening the new file reveals the same preview; the original opens on its own', async () => {
+    it('opening the copy opens a preview of its own', async () => {
       const path = file('people.csv', ORIGINAL);
       const copy = join(tmp, 'copy.csv');
       const p = await open(path);
@@ -115,57 +117,42 @@ describe('Save As and CSV dialect', () => {
       chooseSaveAs(copy);
       await p.send({ type: 'saveAs' });
 
-      expect(await open(copy)).toBeUndefined(); // revealed, not created
-      const original = await open(path);
-      expect(original).toBeDefined();
-      expect((await original.fetchPage(0, 10))!.rows).toEqual([['1', 'Alice'], ['2', 'Bob']]);
+      const other = await open(copy);
+      expect(other).toBeDefined();
+      expect(other).not.toBe(p);
+      expect((await other!.fetchPage(0, 10))!.rows).toEqual([['1', 'Zara'], ['2', 'Bob']]);
     });
 
-    it('closing after Save As (no further edits) reports no lost changes', async () => {
+    it('changes on disk are still tracked on the file', async () => {
       const path = file('people.csv', ORIGINAL);
       const p = await open(path);
-      await edit(p, 0, 1, 'Zara');
       chooseSaveAs(join(tmp, 'copy.csv'));
       await p.send({ type: 'saveAs' });
-      warn.mockClear();
 
-      p.dispose();
-
-      expect(warnings().filter(w => /unsaved/i.test(w))).toEqual([]);
-    });
-
-    it('changes on disk are now tracked on the new file', async () => {
-      const path = file('people.csv', ORIGINAL);
-      const copy = join(tmp, 'copy.csv');
-      const p = await open(path);
-      chooseSaveAs(copy);
-      await p.send({ type: 'saveAs' });
-
-      writeFileSync(copy, 'id,name\n1,Ann\n');
+      writeFileSync(path, 'id,name\n1,Ann\n');
       const later = new Date(Date.now() + 60_000);
-      utimesSync(copy, later, later);
+      utimesSync(path, later, later);
       await p.setVisible(true);
 
       expect((await p.fetchPage(0, 10))!.rows).toEqual([['1', 'Ann']]);
     });
 
-    it('Save As Parquet: the preview becomes the Parquet file and Save writes Parquet', async () => {
+    it('Save As Parquet: a Parquet copy; the preview stays on the CSV file, Save writes it', async () => {
       const path = file('people.csv', ORIGINAL);
       const out = join(tmp, 'people.parquet');
       const p = await open(path);
       chooseSaveAs(out, 'parquet');
       await p.send({ type: 'saveAs' });
-      expect(p.title).toBe('people.parquet');
+      const r = await engine.query(`SELECT CAST(id AS VARCHAR), name FROM read_parquet('${sqlPath(out)}') ORDER BY id`);
+      expect(r.rows).toEqual([['1', 'Alice'], ['2', 'Bob']]);
+      expect(p.title).toBe('people.csv');
 
       await edit(p, 0, 1, 'Zara');
       await p.send({ type: 'save' });
-
-      const r = await engine.query(`SELECT CAST(id AS VARCHAR), name FROM read_parquet('${sqlPath(out)}') ORDER BY id`);
-      expect(r.rows).toEqual([['1', 'Zara'], ['2', 'Bob']]);
-      expect(readFileSync(path, 'utf8')).toBe(ORIGINAL);
+      expect(readFileSync(path, 'utf8')).toBe('id,name\n1,Zara\n2,Bob\n');
     });
 
-    it('to .tsv writes tabs, and later saves keep them', async () => {
+    it('to .tsv writes tabs; the file keeps its commas', async () => {
       const path = file('people.csv', ORIGINAL);
       const out = join(tmp, 'people.tsv');
       const p = await open(path);
@@ -175,7 +162,7 @@ describe('Save As and CSV dialect', () => {
 
       await edit(p, 0, 1, 'Zara');
       await p.send({ type: 'save' });
-      expect(readFileSync(out, 'utf8')).toBe('id\tname\n1\tZara\n2\tBob\n');
+      expect(readFileSync(path, 'utf8')).toBe('id,name\n1,Zara\n2,Bob\n');
     });
 
     it('a TSV saved as .csv writes commas', async () => {
