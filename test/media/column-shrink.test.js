@@ -103,6 +103,14 @@ describe('Shrinking a column at the right end of a wide table', () => {
     expect(table.style.marginRight).toBe('0px');
   });
 
+  it("a header narrower than its name and buttons is cut at the column's border", async () => {
+    // jsdom lays nothing out: the stylesheet itself (Chrome showed the last column's buttons past its border)
+    const { readFileSync } = await import('fs');
+    const css = readFileSync(new URL('../../media/styles.css', import.meta.url), 'utf8');
+    const header = /#csvTable thead th\.sortable-header \{([^}]*)\}/.exec(css)[1];
+    expect(header).toMatch(/overflow: hidden/);
+  });
+
   it('the grid drawn again (another sort, a query…): no room left after the last column', () => {
     wrapper.scrollLeft = 1e9;
     drag(2, [-100]);

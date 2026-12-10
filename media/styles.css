@@ -707,6 +707,9 @@ body {
 #csvTable thead th.sortable-header {
     cursor: pointer;
     transition: background-color 0.15s;
+    /* A column narrower than its name and buttons: cut at its border (they went
+       past it, over the next column's header and past the table's end) */
+    overflow: hidden;
 }
 
 #csvTable thead th.sortable-header:hover {

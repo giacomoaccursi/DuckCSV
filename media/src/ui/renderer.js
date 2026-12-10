@@ -154,7 +154,8 @@ function lockColumnWidths(headerRow) {
   headerRow.querySelectorAll('th.sortable-header').forEach(th => {
     const colIdx = Number(th.dataset.columnIndex);
     if (columnWidth(colIdx)) { return; }
-    setColumnWidth(colIdx, th.offsetWidth + 'px');
+    // Rounded up: offsetWidth rounds down, and the header (cut at its border) lost its last button
+    setColumnWidth(colIdx, Math.ceil(th.getBoundingClientRect().width) + 'px');
     applyColumnWidth(th, colIdx);
   });
 }
