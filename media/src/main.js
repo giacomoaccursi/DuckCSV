@@ -32,6 +32,7 @@ import { initSelectionStats, updateSelectionStats, onSelectionStatsResult } from
 import { inspectCell, isNestedCell, onCellValue } from './ui/nested-cells.js';
 import { openInfoPanel } from './ui/inspector.js';
 import { clearSavedStatus, onSaveMessage } from './ui/save-status.js';
+import { handleEditShortcut } from './ui/edit-shortcuts.js';
 import { failQueryTimer } from './query/query-timer.js';
 
 // ─── Message Handler ─────────────────────────────────────────────────────────
@@ -120,25 +121,8 @@ function bindEvents() {
   const fileInfoBtn = document.getElementById('fileInfoBtn');
   if (fileInfoBtn) { fileInfoBtn.addEventListener('click', () => sendMessage({ type: 'fileInfo' })); }
 
-  // Cmd+S / Ctrl+S to save, Cmd+Z / Cmd+Shift+Z for undo/redo
-  document.addEventListener('keydown', (e) => {
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
-      e.preventDefault();
-      if (e.shiftKey) {
-        sendMessage({ type: 'saveAs' });
-      } else {
-        sendMessage({ type: 'save' });
-      }
-    }
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
-      e.preventDefault();
-      if (e.shiftKey) {
-        sendMessage({ type: 'redo' });
-      } else {
-        sendMessage({ type: 'undo' });
-      }
-    }
-  });
+  // Save, Save As, Undo and Redo (see ui/edit-shortcuts.js)
+  document.addEventListener('keydown', handleEditShortcut);
 
   if (dom.colorBtn) { dom.colorBtn.addEventListener('click', toggleColumnColors); }
 
