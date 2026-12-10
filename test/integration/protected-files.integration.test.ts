@@ -85,7 +85,7 @@ describe.skipIf(skip)('Files that can be read but not written', () => {
     expect(readFileSync(path, 'utf8')).toBe('id,name\n1,Ann\n');
 
     const copy = join(tmp, 'copy.csv');
-    vi.spyOn(vscode.window as any, 'showQuickPick').mockResolvedValue({ label: 'csv', detail: 'csv' });
+    vi.spyOn(vscode.window as any, 'showQuickPick').mockImplementation(async (items: any) => (items.some((i: any) => i.codec) ? items[0] : { label: 'csv', detail: 'csv' }));
     vi.spyOn(vscode.window as any, 'showSaveDialog').mockResolvedValue(vscode.Uri.file(copy));
     await p.send({ type: 'saveAs' });
     expect(readFileSync(copy, 'utf8')).toBe('id,name\n1,Zoe\n');

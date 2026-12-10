@@ -391,7 +391,7 @@ describe('Save safety', () => {
 
   describe('Save As', () => {
     function chooseSaveAs(target: string, format: 'csv' | 'parquet' = 'csv') {
-      vi.spyOn(vscode.window as any, 'showQuickPick').mockResolvedValue({ label: format, detail: format });
+      vi.spyOn(vscode.window as any, 'showQuickPick').mockImplementation(async (items: any) => (items.some((i: any) => i.codec) ? items[0] : { label: format, detail: format }));
       vi.spyOn(vscode.window as any, 'showSaveDialog').mockResolvedValue(vscode.Uri.file(target));
     }
 

@@ -252,18 +252,19 @@ export class CsvPreviewPanel extends BasePanel {
   }
 
   private async handleSaveAs(): Promise<void> {
-    const uri = await pickFormatAndSave({
+    const target = await pickFormatAndSave({
       defaultName: this.currentUri.fsPath,
       defaultExtension: this.currentUri.fsPath.endsWith('.tsv') ? 'tsv' : 'csv',
+      compression: this.tableManager.getTableMeta(this.tableName)?.parquet?.compression,
     });
-    if (!uri) { return; }
-    await this.doExport(uri.fsPath);
+    if (!target) { return; }
+    await this.doExport(target.uri.fsPath, target.compression);
   }
 
   /** A save is being written (an engine restart meanwhile means it was not). */
   private saving = false;
 
-  private async doExport(outputPath: string): Promise<void> {
+  private async doExport(outputPath: string, compression?: string): Promise<void> {
     const toSource = await samePath(outputPath, this.currentUri.fsPath);
     if (toSource && !(await this.confirmOverwriteSource())) { return; }
 
@@ -275,7 +276,7 @@ export class CsvPreviewPanel extends BasePanel {
     this.saving = true;
     const started = Date.now();
     try {
-      await this.tableExporter.exportAuto(this.tableName, outputPath, { delimiter });
+      await this.tableExporter.exportAuto(this.tableName, outputPath, { delimiter, compression });
 
       // Save As another file writes a copy (a CSV file saved as Parquet…): the
       // preview stays on its file, with its changes still to save there; the

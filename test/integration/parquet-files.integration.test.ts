@@ -121,7 +121,7 @@ describe('Parquet files', () => {
     const path = await parquet();
     const p = await open(path);
     const copy = join(tmp, 'copy.parquet');
-    vi.spyOn(vscode.window as any, 'showQuickPick').mockResolvedValue({ label: 'parquet', detail: 'parquet' });
+    vi.spyOn(vscode.window as any, 'showQuickPick').mockImplementation(async (items: any) => (items.some((i: any) => i.codec) ? items[0] : { label: 'parquet', detail: 'parquet' }));
     vi.spyOn(vscode.window as any, 'showSaveDialog').mockResolvedValue(vscode.Uri.file(copy));
     await p.send({ type: 'saveAs' });
     expect((await fileMeta(copy)).codecs).toEqual(['SNAPPY']);

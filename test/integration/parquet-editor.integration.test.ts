@@ -133,7 +133,7 @@ describe('DuckCSV as the editor of Parquet files', () => {
       await editor.send({ type: 'ready' });
       await editor.send({ type: 'editCell', rowid: editor.last('dataPage').data.rowids[0], columnIndex: 1, value: 'Ada' });
       const target = join(tmp, name);
-      vi.spyOn(vscode.window as any, 'showQuickPick').mockResolvedValue({ label: format, detail: format });
+      vi.spyOn(vscode.window as any, 'showQuickPick').mockImplementation(async (items: any) => (items.some((i: any) => i.codec) ? items[0] : { label: format, detail: format }));
       vi.spyOn(vscode.window as any, 'showSaveDialog').mockResolvedValue(vscode.Uri.file(target));
       const executed = vi.spyOn(vscode.commands as any, 'executeCommand');
 

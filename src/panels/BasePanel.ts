@@ -320,12 +320,12 @@ export abstract class BasePanel {
     if (inlineTable) {
       const meta = this.tableManager.getTableMeta(this.getActiveTableName());
       const baseName = meta?.filePath ? baseNameOf(meta.filePath) : 'query';
-      const uri = await pickFormatAndSave({ defaultName: `${baseName}_query_result` });
-      if (!uri) { return; }
+      const target = await pickFormatAndSave({ defaultName: `${baseName}_query_result` });
+      if (!target) { return; }
       try {
         const exporter = new TableExporter(this.engine, this.tableManager);
-        await exporter.exportAuto(inlineTable, uri.fsPath);
-        vscode.window.showInformationMessage(`Exported to ${uri.fsPath}`);
+        await exporter.exportAuto(inlineTable, target.uri.fsPath, { compression: target.compression });
+        vscode.window.showInformationMessage(`Exported to ${target.uri.fsPath}`);
       } catch (error: unknown) {
         this.postError(error);
       }

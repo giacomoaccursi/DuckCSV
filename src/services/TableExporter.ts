@@ -205,20 +205,21 @@ export class TableExporter {
     return pieces;
   }
 
-  async exportAsParquet(tableName: string, outputPath: string): Promise<void> {
+  async exportAsParquet(tableName: string, outputPath: string, compression?: string): Promise<void> {
     const meta = this.tableManager.getTableMeta(tableName);
     if (!meta) { throw new Error(`Table "${tableName}" not found`); }
 
     // Only the visible columns, in the displayed order
     const columns = meta.headers.map(h => SqlBuilder.quote(h)).join(', ');
     const pieces = await this.inPositionOrder(meta, columns);
-    // The same compression, row groups and key-value metadata as the file loaded (if it was a Parquet file)
+    // The same compression (unless one was chosen), row groups and key-value metadata as the file loaded (if it was a Parquet file)
+    const options = { ...(meta.parquet ?? {}), ...(compression ? { compression } : {}) };
     await replaceFileAtomic(outputPath, tmp =>
-      this.engine.writeParquet(pieces[0], tmp, { ...(meta.parquet ?? {}), pieces: pieces.length > 1 ? pieces : undefined }));
+      this.engine.writeParquet(pieces[0], tmp, { ...options, pieces: pieces.length > 1 ? pieces : undefined }));
   }
 
   /** Export a table to the given path, choosing format based on file extension. */
-  async exportAuto(tableName: string, outputPath: string, options: { delimiter?: string } = {}): Promise<void> {
+  async exportAuto(tableName: string, outputPath: string, options: { delimiter?: string; compression?: string } = {}): Promise<void> {
     // A query of the user's may have read the file itself (SELECT * FROM
     // 'data.parquet'): DuckDB then has it open — on Windows the file could not
     // be replaced ("in use by another program": DuckCSV itself), and a later
@@ -226,7 +227,7 @@ export class TableExporter {
     await this.engine.dropFile?.(outputPath).catch(() => { /* best effort */ });
     // Any case, like when it was opened (DATA.PARQUET is a Parquet file)
     if (outputPath.toLowerCase().endsWith('.parquet')) {
-      return this.exportAsParquet(tableName, outputPath);
+      return this.exportAsParquet(tableName, outputPath, options.compression);
     }
     return this.exportTable(tableName, outputPath, options);
   }

@@ -158,15 +158,15 @@ export class QueryResultPanel extends BasePanel {
   }
 
   private async handleExport(): Promise<void> {
-    const uri = await pickFormatAndSave({
+    const target = await pickFormatAndSave({
       defaultName: `${this.sourceFileName}_query_result`,
     });
-    if (!uri) { return; }
+    if (!target) { return; }
 
     try {
       const exporter = new TableExporter(this.engine, this.tableManager);
-      await exporter.exportAuto(this.tableName, uri.fsPath);
-      vscode.window.showInformationMessage(`Exported to ${uri.fsPath}`);
+      await exporter.exportAuto(this.tableName, target.uri.fsPath, { compression: target.compression });
+      vscode.window.showInformationMessage(`Exported to ${target.uri.fsPath}`);
     } catch (error: unknown) {
       this.postError(error);
     }

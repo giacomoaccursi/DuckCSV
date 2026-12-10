@@ -12,6 +12,38 @@ export type ExportFormat = 'csv' | 'parquet';
 interface FormatPickerOptions {
   defaultName: string;
   defaultExtension?: string;
+  /** The compression of the Parquet file saved from, offered first (otherwise ZSTD). */
+  compression?: string;
+}
+
+/** Where to save, and for a Parquet file its compression. */
+export interface SaveTarget {
+  uri: vscode.Uri;
+  compression?: string;
+}
+
+/**
+ * The Parquet codecs DuckDB writes. Measured on the user's files (a 1M-row
+ * CSV / a nested Parquet file): ZSTD 59 / 20 MB, Snappy 99 / 119, GZIP 61 /
+ * 70 (10 s), LZ4 102 / 90, Brotli 50 / 15 (1–2 minutes), none 156 / 437.
+ */
+const COMPRESSIONS: (vscode.QuickPickItem & { codec: string })[] = [
+  { codec: 'ZSTD', label: 'ZSTD', description: 'Small files, quick to write' },
+  { codec: 'SNAPPY', label: 'Snappy', description: 'Larger files; read by every tool, even old ones' },
+  { codec: 'GZIP', label: 'GZIP', description: 'Read by every tool; slower to write' },
+  { codec: 'LZ4_RAW', label: 'LZ4', description: 'Larger files, quick to write' },
+  { codec: 'BROTLI', label: 'Brotli', description: 'Smallest files; very slow to write (minutes for large tables)' },
+  { codec: 'UNCOMPRESSED', label: 'None', description: 'Largest files' },
+];
+
+/** The compression to write a Parquet file with: the file's own (or ZSTD) first. Undefined: cancelled. */
+async function pickCompression(current?: string): Promise<string | undefined> {
+  const own = COMPRESSIONS.find(c => c.codec === current?.toUpperCase() || (current?.toUpperCase() === 'LZ4' && c.codec === 'LZ4_RAW'));
+  const items = own
+    ? [{ ...own, description: `As the file — ${own.description}` }, ...COMPRESSIONS.filter(c => c !== own)]
+    : COMPRESSIONS;
+  const picked = await vscode.window.showQuickPick(items, { placeHolder: 'Choose the Parquet compression', title: 'Parquet Compression' });
+  return picked?.codec;
 }
 
 const FORMAT_ITEMS: vscode.QuickPickItem[] = [
@@ -20,9 +52,10 @@ const FORMAT_ITEMS: vscode.QuickPickItem[] = [
 ];
 
 /**
- * Show a format picker then a save dialog. Returns the chosen URI or undefined if cancelled.
+ * Show a format picker (for Parquet, then its compression), then a save
+ * dialog. Returns where to save, or undefined if cancelled.
  */
-export async function pickFormatAndSave(options: FormatPickerOptions): Promise<vscode.Uri | undefined> {
+export async function pickFormatAndSave(options: FormatPickerOptions): Promise<SaveTarget | undefined> {
   const picked = await vscode.window.showQuickPick(FORMAT_ITEMS, {
     placeHolder: 'Choose export format',
     title: 'Export Format',
@@ -30,6 +63,8 @@ export async function pickFormatAndSave(options: FormatPickerOptions): Promise<v
   if (!picked) { return undefined; }
 
   const format = picked.detail as ExportFormat;
+  const compression = format === 'parquet' ? await pickCompression(options.compression) : undefined;
+  if (format === 'parquet' && !compression) { return undefined; }
   const ext = format === 'parquet' ? 'parquet' : (options.defaultExtension || 'csv');
   const baseName = options.defaultName.replace(/\.[^.]+$/, '') + '.' + ext;
 
@@ -43,9 +78,10 @@ export async function pickFormatAndSave(options: FormatPickerOptions): Promise<v
     ? { 'Parquet Files': ['parquet'], 'All Files': ['*'] }
     : { 'CSV Files': ['csv', 'tsv'], 'All Files': ['*'] };
 
-  return vscode.window.showSaveDialog({
+  const uri = await vscode.window.showSaveDialog({
     defaultUri: vscode.Uri.file(defaultPath),
     filters,
     title: `Save as ${format.toUpperCase()}`,
   });
+  return uri ? { uri, compression } : undefined;
 }
