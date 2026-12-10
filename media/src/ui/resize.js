@@ -42,6 +42,8 @@ export function initResize(e) {
 
 function onMove(e) {
   if (!resizeState) { return; }
+  // No button pressed: it was released outside the window (no mouseup came)
+  if (e.buttons === 0) { onEnd(); return; }
 
   const { th, wrapper, table, startX, startWidth, span } = resizeState;
   const newWidth = Math.max(40, startWidth + (e.pageX - startX));

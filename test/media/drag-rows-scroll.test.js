@@ -53,7 +53,7 @@ describe('Dragging over row numbers past the edge of the view', () => {
   afterEach(() => { vi.useRealTimers(); });
 
   const number = (row) => document.querySelector(`tr[data-row-index="${row}"] td.row-number`);
-  const moveTo = (row, y) => number(row).dispatchEvent(new window.MouseEvent('mousemove', { clientX: 20, clientY: y, bubbles: true }));
+  const moveTo = (row, y) => number(row).dispatchEvent(new window.MouseEvent('mousemove', { clientX: 20, clientY: y, bubbles: true, buttons: 1 }));
   const selected = () => {
     const s = mods.selection.getSelection();
     return [s.startRow, s.endRow];

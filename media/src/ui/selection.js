@@ -190,6 +190,8 @@ export function handleRowNumberClick(e) {
     applyHighlights();
   };
   const onMove = (ev) => {
+    // No button pressed: it was released outside the window (no mouseup came)
+    if (ev.buttons === 0) { onUp(); return; }
     startAutoScroll(ev, extendTo);
     extendTo(ev.target);
   };
@@ -245,6 +247,8 @@ export function handleHeaderClickForSelection(colIdx, e) {
 
   // Drag to extend column selection
   const onMove = (ev) => {
+    // No button pressed: it was released outside the window (no mouseup came)
+    if (ev.buttons === 0) { onUp(); return; }
     const selCell = ev.target.closest('.column-select-cell');
     if (!selCell) { return; }
     const newCol = parseInt(selCell.dataset.columnIndex, 10);
