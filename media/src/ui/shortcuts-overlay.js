@@ -12,11 +12,17 @@ const SHORTCUTS = [
   { keys: `${MOD} ${SHIFT} S`, desc: 'Save As (choose format)' },
   { keys: `${MOD} Z`, desc: 'Undo' },
   { keys: `${MOD} ${SHIFT} Z`, desc: 'Redo' },
+  // Windows' own redo (see edit-shortcuts.js)
+  ...(IS_MAC ? [] : [{ keys: 'Ctrl Y', desc: 'Redo' }]),
   { keys: `${MOD} C`, desc: 'Copy selection' },
+  { keys: '↑ ↓ ← → Tab', desc: 'Navigate cells' },
+  { keys: 'Enter', desc: 'Edit cell (a list, struct or map: inspect it)' },
+  { keys: 'Enter  Tab', desc: 'Confirm the edit' },
+  { keys: 'Esc', desc: 'Cancel the edit, close the inspector' },
   { keys: `${MOD} Enter`, desc: 'Run query inline' },
   { keys: `${MOD} ${SHIFT} Enter`, desc: 'Run query in side panel' },
   { keys: 'Enter', desc: 'New line in query bar' },
-  { keys: '↑ ↓ ← → Tab', desc: 'Navigate cells' },
+  { keys: 'Esc', desc: 'Clear the query and its result (in the query bar)' },
   { keys: 'Double-click cell', desc: 'Edit cell' },
   { keys: 'Double-click header', desc: 'Insert column in query' },
 ];

@@ -43,16 +43,34 @@ describe('Shortcuts overlay', () => {
 
   it('uses ⌘ and ⇧ on macOS', async () => {
     const keys = await shownKeys('Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)');
-    expect(keys.slice(0, 4)).toEqual(['⌘ S', '⌘ ⇧ S', '⌘ Z', '⌘ ⇧ Z']);
+    expect(keys.slice(0, 5)).toEqual(['⌘ S', '⌘ ⇧ S', '⌘ Z', '⌘ ⇧ Z', '⌘ C']);
+    expect(keys).toContain('⌘ Enter');
+    expect(keys).toContain('⌘ ⇧ Enter');
     expect(keys.join(' ')).not.toContain('Ctrl');
   });
 
-  it('uses Ctrl and Shift on Windows and Linux', async () => {
+  it('uses Ctrl and Shift on Windows and Linux, and Ctrl Y redoes', async () => {
     for (const ua of ['Mozilla/5.0 (Windows NT 10.0; Win64; x64)', 'Mozilla/5.0 (X11; Linux x86_64)']) {
       const keys = await shownKeys(ua);
-      expect(keys.slice(0, 7)).toEqual(['Ctrl S', 'Ctrl Shift S', 'Ctrl Z', 'Ctrl Shift Z', 'Ctrl C', 'Ctrl Enter', 'Ctrl Shift Enter']);
+      expect(keys.slice(0, 6)).toEqual(['Ctrl S', 'Ctrl Shift S', 'Ctrl Z', 'Ctrl Shift Z', 'Ctrl Y', 'Ctrl C']);
+      expect(keys).toContain('Ctrl Enter');
+      expect(keys).toContain('Ctrl Shift Enter');
       expect(keys.join(' ')).not.toMatch(/[⌘⇧]/);
     }
+  });
+
+  it('lists the keys of editing a cell and of the query bar', async () => {
+    setup('Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)');
+    const { bindShortcutsButton } = await import('../../media/src/ui/shortcuts-overlay.js');
+    bindShortcutsButton();
+    document.getElementById('shortcutsBtn').click();
+    const rows = [...document.querySelectorAll('.shortcuts-row')].map(r => r.textContent);
+    expect(rows).toEqual(expect.arrayContaining([
+      'EnterEdit cell (a list, struct or map: inspect it)',
+      'Enter  TabConfirm the edit',
+      'EscCancel the edit, close the inspector',
+      'EscClear the query and its result (in the query bar)',
+    ]));
   });
 
   it.each([
