@@ -122,6 +122,8 @@ jobs:
         with:
           tag_name: v${{ needs.version.outputs.version }}
           files: duckcsv-*.vsix
+          # The notes written for this version, if any, before GitHub's own
+          body_path: .github/release-notes/v${{ needs.version.outputs.version }}.md
           generate_release_notes: true
 
       - name: Sync develop branch
