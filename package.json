@@ -2,7 +2,7 @@
     "name": "duckcsv",
     "displayName": "DuckCSV",
     "description": "High-performance CSV/TSV/Parquet viewer powered by DuckDB — edit, query, filter, and profile your data directly in VS Code",
-    "version": "1.1.0-0",
+    "version": "1.1.0",
     "license": "Apache-2.0",
     "publisher": "giacomoaccursi",
     "repository": {
@@ -125,7 +125,10 @@
             "properties": {
                 "duckcsv.engine": {
                     "type": "string",
-                    "enum": ["auto", "wasm"],
+                    "enum": [
+                        "auto",
+                        "wasm"
+                    ],
                     "enumDescriptions": [
                         "Native DuckDB (every core but one, no memory cap, spills to disk) where this platform has it; DuckDB-WASM otherwise or if it can't start.",
                         "Always DuckDB-WASM (one core, at most 4 GB of memory)."
