@@ -23,6 +23,8 @@
 
 import { IQueryEngine } from './IQueryEngine';
 import { SqlBuilder, TextOf } from './SqlBuilder';
+import { attachDatabase, databaseTables } from './databaseSource';
+import { OWN_CATALOGS } from '../shared/internalColumns';
 import { SortState, ColumnFilters, ColumnProfile, SelectionStatsPayload, NestedValues, FileInfo } from '../types';
 import * as vscode from 'vscode';
 import { basename, extname } from 'path';
@@ -32,6 +34,14 @@ import { BLOCK_SIZE, CELL_TEXT_LIMIT, NESTED_JSON_LIMIT } from '../shared/consta
 import { isInternalColumn, INTERNAL_PREFIX, ROW_ID_COLUMN, ROW_POS_COLUMN } from '../shared/internalColumns';
 import { log } from '../shared/log';
 import { quoteCsvField } from '../shared/csvUtils';
+
+/** Where a database's table comes from, and whether the grid can show it yet (see openDatabaseTable). */
+export interface DatabaseTableSource {
+  schema: string;
+  table: string;
+  isView: boolean;
+  opened: boolean;
+}
 
 export interface TableMeta {
   name: string;
@@ -44,6 +54,10 @@ export interface TableMeta {
   rowCount: number;
   useOrigRid?: boolean; // Use __orig_rid column as rowid in view (for query results)
   mtime?: number; // mtime of the file when it was loaded into DuckDB
+  /** A table of a database file (filePath), read from it: read-only, see loadDatabase. */
+  database?: DatabaseTableSource;
+  /** Column addressing its rows where DuckDB's own rowid can't (a view over a database's table). */
+  keyColumn?: string;
   /** Internal stable row id column (tables loaded from files). */
   rowIdColumn?: string;
   /** Internal row position column (tables loaded from files). */
@@ -306,8 +320,10 @@ export class TableManager {
    * Pick a table name: keep `base` if this manager already owns it (reload),
    * otherwise the first of base, base_2, base_3… not used by any manager.
    */
-  private allocateName(base: string): string {
-    if (this.tables.has(base) || !this.usedNames.has(base)) { return base; }
+  private allocateName(base: string, fresh = false): string {
+    // Loaded again under its name; never over a database's table, which another file can't replace
+    const own = this.tables.get(base);
+    if ((own && !own.database && !fresh) || !this.usedNames.has(base)) { return base; }
     let counter = 2;
     while (this.usedNames.has(`${base}_${counter}`)) { counter++; }
     return `${base}_${counter}`;
@@ -415,7 +431,7 @@ export class TableManager {
     // Get schema + row count in minimal queries
     const escaped = tableName.replace(/'/g, "''");
     const schemaResult = await this.engine.query(
-      `SELECT column_name, data_type FROM information_schema.columns WHERE table_name = '${escaped}' ORDER BY ordinal_position`
+      `SELECT column_name, data_type FROM information_schema.columns WHERE table_name = '${escaped}' AND ${OWN_CATALOGS} ORDER BY ordinal_position`
     );
     const fileColumns = schemaResult.rows.filter(row => row[0] !== ROW_ID_COLUMN && row[0] !== ROW_POS_COLUMN);
     const headers = fileColumns.map(row => row[0]);
@@ -439,7 +455,7 @@ export class TableManager {
 
     // Get row count from DuckDB table statistics (avoids full scan)
     const countResult = await this.engine.query(
-      `SELECT estimated_size FROM duckdb_tables() WHERE table_name = '${escaped}'`
+      `SELECT estimated_size FROM duckdb_tables() WHERE table_name = '${escaped}' AND database_name = current_database()`
     );
     let rowCount: number;
     if (countResult.rows.length > 0 && countResult.rows[0][0]) {
@@ -934,7 +950,20 @@ export class TableManager {
   async reloadAfterRestart(): Promise<TableMeta[]> {
     this.resetViewState();
     const failed: TableMeta[] = [];
-    for (const meta of [...this.tables.values()]) {
+    const databases = [...this.databases.keys()];
+    this.databases.clear(); // detached with the engine
+    for (const path of databases) {
+      const tables = [...this.tables.values()].filter(t => t.database && t.filePath === path);
+      const opened = tables.filter(t => t.database!.opened).map(t => t.name);
+      try {
+        await this.loadDatabase(vscode.Uri.file(path));
+        for (const name of opened) { await this.openDatabaseTable(name); }
+      } catch {
+        for (const meta of tables) { this.releaseTable(meta.name); }
+        failed.push(...tables.slice(0, 1));
+      }
+    }
+    for (const meta of [...this.tables.values()].filter(t => !t.database)) {
       if (!meta.filePath) {
         this.releaseTable(meta.name);
         continue;
@@ -965,14 +994,109 @@ export class TableManager {
     // Only drop tables this manager owns: another panel may use the same name
     if (!this.tables.has(name)) { return; }
     this.dropViewFor(name);
+    const database = this.tables.get(name)?.database;
+    const isDatabaseView = !!database && !(database.isView && database.opened); // see loadDatabase
     this.releaseTable(name);
-    await this.engine.query(`DROP TABLE IF EXISTS ${this.q(name)}`);
+    await this.engine.query(`DROP ${isDatabaseView ? 'VIEW' : 'TABLE'} IF EXISTS ${this.q(name)}`);
   }
 
   async dropAllTables(): Promise<void> {
     for (const name of [...this.tables.keys()]) {
       await this.dropTable(name);
     }
+    for (const path of [...this.databases.keys()]) { await this.detachDatabase(path); }
+  }
+
+  // ─── Databases ───────────────────────────────────────────────────────────
+
+  /** Databases attached, by file: the name DuckDB knows each by. */
+  private databases = new Map<string, string>();
+
+  /**
+   * Open a database file (or read it again): each of its tables gets a name
+   * here, and is read from the file — a view over it, nothing copied in
+   * memory. They can be queried at once; showing one needs openDatabaseTable.
+   * Returns the names, those of the main schema first.
+   */
+  async loadDatabase(uri: vscode.Uri): Promise<string[]> {
+    const path = uri.fsPath;
+    const mtime = (await vscode.workspace.fs.stat(uri)).mtime;
+    const id = (schema: string, table: string) => JSON.stringify([schema, table]);
+    const before = new Map<string, string>(); // read again: the same names for the same tables
+    const close = async () => {
+      for (const meta of [...this.tables.values()]) {
+        if (!meta.database || meta.filePath !== path) { continue; }
+        before.set(id(meta.database.schema, meta.database.table), meta.name);
+        await this.dropTable(meta.name).catch(() => this.releaseTable(meta.name)); // gone with a restarted engine
+      }
+      await this.detachDatabase(path);
+    };
+    // Closed once the file could be opened again — DuckDB-WASM would see its old content: before
+    const native = await this.engine.engineKind?.().catch(() => undefined) === 'native';
+    if (!native) { await close(); }
+    const alias = await attachDatabase(this.engine, path);
+    const tables = await databaseTables(this.engine, alias).catch(async (error: unknown) => {
+      await this.engine.query(`DETACH ${this.q(alias)}`).catch(() => { /* best effort */ });
+      throw error;
+    });
+    if (native) { await close(); }
+    this.databases.set(path, alias);
+
+    const names: string[] = [];
+    for (const table of tables) {
+      if (table.columns.length === 0) { continue; }
+      const name = this.allocateName(
+        before.get(id(table.schema, table.name)) ?? (table.schema === 'main' ? table.name : `${table.schema}_${table.name}`),
+        true
+      );
+      const source = [alias, table.schema, table.name].map(part => this.q(part)).join('.');
+      // The rows of a table are known by DuckDB's row id; a database's view has none (see openDatabaseTable)
+      await this.engine.query(
+        `CREATE VIEW ${this.q(name)} AS SELECT ${table.isView ? '' : `rowid AS ${this.q(ROW_ID_COLUMN)}, `}* FROM ${source}`
+      );
+      const columnTypes = table.columns.map(c => c.type);
+      this.ownTable({
+        name, filePath: path, mtime,
+        delimiter: 'Comma', delimiterChar: ',',
+        headers: table.columns.map(c => c.name), columnTypes, originalTypes: [...columnTypes],
+        rowCount: table.estimatedRows ?? 0,
+        database: { schema: table.schema, table: table.name, isView: table.isView, opened: false },
+        ...(table.isView ? {} : { rowIdColumn: ROW_ID_COLUMN, rowPosColumn: ROW_ID_COLUMN, keyColumn: ROW_ID_COLUMN }),
+      });
+      names.push(name);
+    }
+    return names;
+  }
+
+  /**
+   * Make a database's table ready for the grid: its exact number of rows; a
+   * view of the database is run once, its rows kept in memory (they have no
+   * id, and each page would run it again). Nothing to do for other tables.
+   */
+  async openDatabaseTable(name: string): Promise<void> {
+    const meta = this.tables.get(name);
+    if (!meta?.database || meta.database.opened) { return; }
+    const { schema, table, isView } = meta.database;
+    if (isView) {
+      const source = [this.databases.get(meta.filePath)!, schema, table].map(part => this.q(part)).join('.');
+      // Run before the name changes hands: a view that fails stays as it is
+      const rows = this.q(uniqueTempName('__duckcsv_view_'));
+      await this.engine.query(`CREATE TABLE ${rows} AS SELECT *, ${this.internalColumnsSelect()} FROM ${source}`);
+      await this.engine.query(`DROP VIEW IF EXISTS ${this.q(name)}`);
+      await this.engine.query(`ALTER TABLE ${rows} RENAME TO ${this.q(name)}`);
+      meta.rowIdColumn = ROW_ID_COLUMN;
+      meta.rowPosColumn = ROW_POS_COLUMN;
+    }
+    meta.rowCount = await this.getRowCount(name);
+    meta.database.opened = true;
+  }
+
+  private async detachDatabase(path: string): Promise<void> {
+    const alias = this.databases.get(path);
+    if (!alias) { return; }
+    this.databases.delete(path);
+    await this.engine.query(`DETACH DATABASE IF EXISTS ${this.q(alias)}`).catch(() => { /* gone with a restarted engine */ });
+    await this.engine.dropFile?.(path.replace(/\\/g, '/')).catch(() => { /* best effort */ });
   }
 
   getLoadedTables(): TableMeta[] {
@@ -999,7 +1123,7 @@ export class TableManager {
   async getHeaders(tableName: string): Promise<string[]> {
     const escaped = tableName.replace(/'/g, "''");
     const result = await this.engine.query(
-      `SELECT column_name FROM information_schema.columns WHERE table_name = '${escaped}' ORDER BY ordinal_position`
+      `SELECT column_name FROM information_schema.columns WHERE table_name = '${escaped}' AND ${OWN_CATALOGS} ORDER BY ordinal_position`
     );
     return result.rows.map(row => row[0]).filter(h => !isInternalColumn(h));
   }
@@ -1011,7 +1135,7 @@ export class TableManager {
   private async currentTypes(tableName: string, headers: string[]): Promise<(string | undefined)[]> {
     const escaped = tableName.replace(/'/g, "''");
     const result = await this.engine.query(
-      `SELECT column_name, data_type FROM information_schema.columns WHERE table_name = '${escaped}'`
+      `SELECT column_name, data_type FROM information_schema.columns WHERE table_name = '${escaped}' AND ${OWN_CATALOGS}`
     );
     const byName = new Map(result.rows.map(row => [row[0], row[1]]));
     return headers.map(h => byName.get(h));
@@ -1032,12 +1156,17 @@ export class TableManager {
   async getColumnTypes(tableName: string): Promise<string[]> {
     const escaped = tableName.replace(/'/g, "''");
     const result = await this.engine.query(
-      `SELECT column_name, data_type FROM information_schema.columns WHERE table_name = '${escaped}' ORDER BY ordinal_position`
+      `SELECT column_name, data_type FROM information_schema.columns WHERE table_name = '${escaped}' AND ${OWN_CATALOGS} ORDER BY ordinal_position`
     );
     return result.rows.filter(row => !isInternalColumn(row[0])).map(row => row[1]);
   }
 
   // ─── Row Identity Helpers ────────────────────────────────────────────────
+
+  /** Expression finding a row fast in its table (`prefix`: the table's alias and a dot): DuckDB's rowid. */
+  private keyExpr(meta: TableMeta | undefined, prefix = ''): string {
+    return `${prefix}${meta?.keyColumn ? this.q(meta.keyColumn) : 'rowid'}`;
+  }
 
   /** Expression giving the id sent to the webview as "rowid". */
   private ridExpr(meta: TableMeta | undefined): string {
@@ -1141,9 +1270,9 @@ export class TableManager {
         const range = this.viewRange(viewName, params.offset + from, params.offset + from + count);
         return copied
           ? `WITH ${PAGE_ROWS} AS MATERIALIZED (SELECT v.__rid AS ${PAGE_RID}, v.__pos AS ${PAGE_POS}, t.* ` +
-            `FROM ${range} JOIN ${this.q(tableName)} t ON t.rowid = v.__key) ` +
+            `FROM ${range} JOIN ${this.q(tableName)} t ON ${this.keyExpr(meta, 't.')} = v.__key) ` +
             `SELECT t.${PAGE_RID}, ${select}${json(headers, 't')} FROM ${PAGE_ROWS} t ORDER BY t.${PAGE_POS}`
-          : `SELECT v.__rid, ${select}${json(headers, 't')} FROM ${range} JOIN ${this.q(tableName)} t ON t.rowid = v.__key ORDER BY v.__pos`;
+          : `SELECT v.__rid, ${select}${json(headers, 't')} FROM ${range} JOIN ${this.q(tableName)} t ON ${this.keyExpr(meta, 't.')} = v.__key ORDER BY v.__pos`;
       });
       return { ...this.splitPage(result.rows, headers.length, result.nestedColumns), filteredCount: view.totalRows };
     }
@@ -1164,7 +1293,7 @@ export class TableManager {
   ): Promise<{ rows: string[][]; nestedColumns: number[] }> {
     const rid = this.ridExpr(meta);
     if (hasNested) {
-      const keys = (await this.engine.query(`SELECT ${rid}, rowid FROM ${this.q(tableName)} LIMIT ${limit} OFFSET ${offset}`)).rows;
+      const keys = (await this.engine.query(`SELECT ${rid}, ${this.keyExpr(meta)} FROM ${this.q(tableName)} LIMIT ${limit} OFFSET ${offset}`)).rows;
       if (runsOf(keys.map(k => Number(k[1]))) <= PAGE_RANGES_MAX) {
         return this.readByKeys(tableName, headers, select, nestedColumns, true, keys);
       }
@@ -1186,12 +1315,13 @@ export class TableManager {
   private async readByKeys(
     tableName: string, headers: string[], select: string, nestedColumns: number[], copied: boolean, keys: string[][]
   ): Promise<{ rows: string[][]; nestedColumns: number[] }> {
+    const key = this.keyExpr(this.tables.get(tableName), 't.');
     const result = await this.queryPage(tableName, nestedColumns, keys.length, (json, from, count) => {
-      const ids = SqlBuilder.idsIn('t.rowid', keys.slice(from, from + count).map(k => Number(k[1])));
+      const ids = SqlBuilder.idsIn(key, keys.slice(from, from + count).map(k => Number(k[1])));
       return copied
-        ? `WITH ${PAGE_ROWS} AS MATERIALIZED (SELECT t.rowid AS ${PAGE_RID}, t.* FROM ${this.q(tableName)} t WHERE ${ids}) ` +
+        ? `WITH ${PAGE_ROWS} AS MATERIALIZED (SELECT ${key} AS ${PAGE_RID}, t.* FROM ${this.q(tableName)} t WHERE ${ids}) ` +
           `SELECT t.${PAGE_RID}, ${select}${json(headers, 't')} FROM ${PAGE_ROWS} t`
-        : `SELECT t.rowid, ${select}${json(headers, 't')} FROM ${this.q(tableName)} t WHERE ${ids}`;
+        : `SELECT ${key}, ${select}${json(headers, 't')} FROM ${this.q(tableName)} t WHERE ${ids}`;
     });
     // In the order of the keys, each with its row id
     const byKey = new Map(result.rows.map(r => [Number(r[0]), r]));
@@ -1608,7 +1738,7 @@ export class TableManager {
       const view = await this.ensureView(tableName, whereStr, orderClause, stillWanted);
       if (!view) { return { count, hasNumeric: false }; } // superseded
       // Same position range as getDataPage
-      source = `(SELECT t.* FROM ${this.viewRange(view.viewName, startRow, endRow + 1)} JOIN ${this.q(tableName)} t ON t.rowid = v.__key) ranked`;
+      source = `(SELECT t.* FROM ${this.viewRange(view.viewName, startRow, endRow + 1)} JOIN ${this.q(tableName)} t ON ${this.keyExpr(meta, 't.')} = v.__key) ranked`;
     }
 
     // Build aggregate expressions. As DOUBLE: DuckDB-WASM gives a DECIMAL's
@@ -1896,7 +2026,7 @@ export class TableManager {
     const shown = await this.ensureView(tableName, whereStr, orderClause);
     if (!shown) { return null; }
     return `SELECT v.__rid${select ? `, ${select}` : ''} FROM ${this.viewRange(shown.viewName, from, to + 1)} ` +
-      `JOIN ${this.q(tableName)} t ON t.rowid = v.__key ORDER BY v.__pos`;
+      `JOIN ${this.q(tableName)} t ON ${this.keyExpr(meta, 't.')} = v.__key ORDER BY v.__pos`;
   }
 
   /** Current value of one cell, or undefined when the row doesn't exist (null = SQL NULL). */
@@ -1987,7 +2117,7 @@ export class TableManager {
   async restoreStash(tableName: string, stash: RowStash): Promise<void> {
     const meta = this.requireEditable(tableName);
     const stashed = new Set((await this.engine.query(
-      `SELECT column_name FROM information_schema.columns WHERE table_name = '${stash.table.replace(/'/g, "''")}'`
+      `SELECT column_name FROM information_schema.columns WHERE table_name = '${stash.table.replace(/'/g, "''")}' AND ${OWN_CATALOGS}`
     )).rows.map(r => r[0]));
     // By name: a column whose type changed since takes the values as they convert;
     // the file's text kept for a cell comes back with it
@@ -2247,8 +2377,8 @@ export class TableManager {
     await this.engine.query(
       `CREATE TEMP TABLE ${this.q(viewName)} AS ` +
       `SELECT (ROW_NUMBER() OVER (ORDER BY v.__pos) - 1) AS __pos, v.__rid, v.__key FROM ${previous} v ` +
-      `WHERE v.__key IN (SELECT t.rowid FROM ${this.q(tableName)} t ` +
-      `WHERE CASE WHEN t.rowid IN (SELECT __key FROM ${previous}) THEN ${search.match} ELSE false END)`
+      `WHERE v.__key IN (SELECT ${this.keyExpr(this.tables.get(tableName), 't.')} FROM ${this.q(tableName)} t ` +
+      `WHERE CASE WHEN ${this.keyExpr(this.tables.get(tableName), 't.')} IN (SELECT __key FROM ${previous}) THEN ${search.match} ELSE false END)`
     );
     await this.retireCurrentView(); // the shorter term's result: back to it with Backspace
     this.viewTable = viewName;
@@ -2287,7 +2417,7 @@ export class TableManager {
     const windowOrder = [sortExpr, this.positionExpr(meta)].filter(Boolean).join(', ');
     await this.engine.query(
       `CREATE TEMP TABLE ${this.q(viewName)} AS ` +
-      `SELECT (ROW_NUMBER() OVER (ORDER BY ${windowOrder}) - 1) as __pos, ${this.ridExpr(meta)} as __rid, rowid as __key ` +
+      `SELECT (ROW_NUMBER() OVER (ORDER BY ${windowOrder}) - 1) as __pos, ${this.ridExpr(meta)} as __rid, ${this.keyExpr(meta)} as __key ` +
       `FROM ${this.q(tableName)} ${whereStr}`
     );
 

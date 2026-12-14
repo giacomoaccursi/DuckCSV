@@ -20,6 +20,8 @@ export interface TableInfo {
   name: string;
   headers: string[];
   rowCount: number;
+  /** Set when `rowCount` is not the exact number: about that many, or not known. */
+  rows?: 'estimated' | 'unknown';
   filePath: string;
 }
 
@@ -137,7 +139,7 @@ export type ExtensionMessage =
   /** Save As from a file's editor: a copy was written, the tab stays on its file */
   | { type: 'savedCopy'; fileName: string }
   | { type: 'saveFailed'; message: string }
-  | { type: 'tableList'; tables: TableInfo[] }
+  | { type: 'tableList'; tables: TableInfo[]; activeTable: string }
   | { type: 'queryHistory'; history: string[] }
   | { type: 'fileInfo'; data: FileInfo }
   | { type: 'cellValue'; data: { rowid: number; columnIndex: number; text: string | null; json?: string } }

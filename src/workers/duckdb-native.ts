@@ -243,7 +243,7 @@ async function compact(msg: { id: number; minBytes: number; tableBytes: Record<s
     const before = await memory();
     if (!(before >= msg.minBytes)) { reply3([[String(before), '', 'small']]); return; }
     const q = (name: unknown) => `"${String(name).replace(/"/g, '""')}"`;
-    for (const [database, schema, table] of await rows('SELECT database_name, schema_name, table_name FROM duckdb_tables() WHERE NOT temporary')) {
+    for (const [database, schema, table] of await rows('SELECT database_name, schema_name, table_name FROM duckdb_tables() WHERE NOT temporary AND database_name = current_database()')) {
       const [count, end] = (await rows(`SELECT count(*), coalesce(max(rowid) + 1, 0) FROM ${q(database)}.${q(schema)}.${q(table)}`))[0];
       const tableRows = Number(count);
       const rowids = Number(end);

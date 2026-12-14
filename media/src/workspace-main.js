@@ -33,7 +33,6 @@ import { inspectCell, isNestedCell, onCellValue } from './ui/nested-cells.js';
 import { buildWorkspaceContextMenuItems } from './ui/context-menu.js';
 import { failQueryTimer } from './query/query-timer.js';
 
-let activeTableName = '';
 
 // ─── Message Handler ─────────────────────────────────────────────────────────
 
@@ -43,7 +42,7 @@ function handleExtensionMessage(message) {
     case 'pageData': onPageDataReceived(message); break;
     case 'cellValue': onCellValue(message.data); break;
     case 'columnValues': onColumnValuesReceived(message.data); break;
-    case 'tableList': onTableListReceived(message.tables); break;
+    case 'tableList': onTableListReceived(message.tables, message.activeTable); break;
     case 'loading':
       if (message.loading) { showLoading(message.message); setSystemLoading(true); }
       else { hideLoading(); setSystemLoading(false); }
@@ -59,13 +58,9 @@ function onDataPageReceived(data) {
   applyDataPage(data, { setOriginalHeaders: false, trackDirty: false });
 }
 
-function onTableListReceived(tables) {
+function onTableListReceived(tables, activeTable) {
   renderTablesBar(tables);
-  updateTableDropdown(tables, activeTableName);
-
-  if (tables.length > 0 && !activeTableName) {
-    activeTableName = tables[0].name;
-  }
+  updateTableDropdown(tables, activeTable);
 
   // Update autocomplete with all table columns
   const allHeaders = [];

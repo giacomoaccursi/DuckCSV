@@ -11,7 +11,7 @@
 import { IQueryEngine } from './IQueryEngine';
 import { TableManager, TableMeta, uniqueTempName, movesRowsOnUpdate } from './TableManager';
 import { SqlBuilder } from './SqlBuilder';
-import { isInternalColumn, ORIG_RID_COLUMN } from '../shared/internalColumns';
+import { isInternalColumn, ORIG_RID_COLUMN, OWN_CATALOGS } from '../shared/internalColumns';
 import { ColumnRefresh, planEditableQuery, verifyEditablePlan } from './QueryEditability';
 import { multipleStatementsError } from '../shared/singleStatement';
 
@@ -340,7 +340,7 @@ export class InlineQueryManager {
   private async visibleColumns(table: string): Promise<{ name: string; type: string }[]> {
     const escaped = table.replace(/'/g, "''");
     const schema = await this.engine.query(
-      `SELECT column_name, data_type FROM information_schema.columns WHERE table_name = '${escaped}' ORDER BY ordinal_position`
+      `SELECT column_name, data_type FROM information_schema.columns WHERE table_name = '${escaped}' AND ${OWN_CATALOGS} ORDER BY ordinal_position`
     );
     return schema.rows.filter(r => !isInternalColumn(r[0])).map(r => ({ name: r[0], type: r[1] }));
   }

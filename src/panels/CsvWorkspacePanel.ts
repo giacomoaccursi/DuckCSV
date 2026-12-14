@@ -14,6 +14,8 @@ import { EngineRestartReason } from '../services/IQueryEngine';
 import { buildWorkspaceHtml } from './buildWorkspaceHtml';
 import { BasePanel } from './BasePanel';
 import { fileNameOf } from '../shared/fileName';
+import { DATABASE_EXTENSIONS, databaseKind } from '../services/databaseSource';
+import { extname } from 'path';
 
 export class CsvWorkspacePanel extends BasePanel {
   private static readonly viewType = 'csvWorkspace';
@@ -42,6 +44,13 @@ export class CsvWorkspacePanel extends BasePanel {
 
     const tableManager = new TableManager(services.engine);
     new CsvWorkspacePanel(panel, extensionUri, tableManager, services.engine, initialUri);
+  }
+
+  /** Show the database `uri` in the panel VS Code made as its editor (see DatabaseEditorProvider). */
+  static showInEditor(panel: vscode.WebviewPanel, extensionUri: vscode.Uri, services: Services, uri: vscode.Uri): void {
+    // Before the page: its script must be allowed to run
+    panel.webview.options = { enableScripts: true, localResourceRoots: [vscode.Uri.joinPath(extensionUri, 'media')] };
+    new CsvWorkspacePanel(panel, extensionUri, new TableManager(services.engine), services.engine, uri);
   }
 
   // ─── Constructor ─────────────────────────────────────────────────────────
@@ -168,10 +177,10 @@ export class CsvWorkspacePanel extends BasePanel {
     this.postMessage({ type: 'loading', loading: true, message: `Loading ${fileName}...` });
 
     try {
-      const meta = await this.tableManager.loadTable(uri);
-      this.warnAboutRejectedRows(uri, meta);
+      const name = await this.loadFile(uri);
       if (!this.activeTable) {
-        this.activeTable = meta.name;
+        await this.tableManager.openDatabaseTable(name);
+        this.activeTable = name;
         this.viewState.reset();
       }
       this.sendTableList();
@@ -184,6 +193,24 @@ export class CsvWorkspacePanel extends BasePanel {
     }
   }
 
+  /** Load a file: its table, or every table of a database. Returns the (first) table's name. */
+  private async loadFile(uri: vscode.Uri): Promise<string> {
+    const kind = await databaseKind(uri.fsPath).catch(() => undefined);
+    if (!kind) {
+      const extension = extname(uri.fsPath).slice(1).toLowerCase();
+      if (DATABASE_EXTENSIONS.includes(extension)) {
+        throw new Error(`"${fileNameOf(uri.fsPath)}" is not a DuckDB database.`);
+      }
+      const meta = await this.tableManager.loadTable(uri);
+      this.warnAboutRejectedRows(uri, meta);
+      return meta.name;
+    }
+    if (kind === 'sqlite') { throw new Error(`"${fileNameOf(uri.fsPath)}" is a SQLite database: not supported yet.`); }
+    const names = await this.tableManager.loadDatabase(uri);
+    if (names.length === 0) { throw new Error(`"${fileNameOf(uri.fsPath)}" has no tables.`); }
+    return names[0];
+  }
+
   private async handleAddTable(filePath: string): Promise<void> {
     if (filePath) {
       await this.addTableFromUri(vscode.Uri.file(filePath));
@@ -192,7 +219,7 @@ export class CsvWorkspacePanel extends BasePanel {
 
     const uris = await vscode.window.showOpenDialog({
       canSelectMany: true,
-      filters: { 'Data Files': ['csv', 'tsv', 'parquet'] },
+      filters: { 'Data Files': ['csv', 'tsv', 'parquet', ...DATABASE_EXTENSIONS] },
       title: 'Add tables to workspace',
     });
     if (!uris || uris.length === 0) { return; }
@@ -204,9 +231,11 @@ export class CsvWorkspacePanel extends BasePanel {
       for (const uri of uris) {
         // One that can't be read doesn't stop the others (they were loaded but not listed)
         try {
-          const meta = await this.tableManager.loadTable(uri);
-          this.warnAboutRejectedRows(uri, meta);
-          if (!this.activeTable) { this.activeTable = meta.name; }
+          const name = await this.loadFile(uri);
+          if (!this.activeTable) {
+            await this.tableManager.openDatabaseTable(name);
+            this.activeTable = name;
+          }
         } catch (error: unknown) {
           this.postError(error);
         }
@@ -229,7 +258,8 @@ export class CsvWorkspacePanel extends BasePanel {
 
     if (this.activeTable === tableName) {
       const tables = this.tableManager.getLoadedTables();
-      this.activeTable = tables.length > 0 ? tables[0].name : '';
+      const next = tables.length > 0 ? tables[0].name : '';
+      this.activeTable = next && await this.openTable(next) ? next : '';
       this.viewState.reset();
     }
 
@@ -245,10 +275,31 @@ export class CsvWorkspacePanel extends BasePanel {
   private async handleSwitchTable(tableName: string): Promise<void> {
     const meta = this.tableManager.getTableMeta(tableName);
     if (!meta) { return; }
+    if (!(await this.openTable(tableName))) {
+      this.sendTableList(); // the list back on the table shown
+      return;
+    }
     await this.dropInlineQuery();
     this.activeTable = tableName;
     this.viewState.reset();
+    this.sendTableList();
     await this.sendCurrentPage();
+  }
+
+  /** Make a table ready to be shown (a database's: see openDatabaseTable); says why when it can't be. */
+  private async openTable(name: string): Promise<boolean> {
+    const database = this.tableManager.getTableMeta(name)?.database;
+    if (!database || database.opened) { return true; }
+    this.postMessage({ type: 'loading', loading: true, message: `Opening ${name}...` });
+    try {
+      await this.tableManager.openDatabaseTable(name);
+      return true;
+    } catch (error: unknown) {
+      this.postError(error);
+      return false;
+    } finally {
+      this.postMessage({ type: 'loading', loading: false });
+    }
   }
 
   /** Parts of the file that could not be read exactly: say so (and offer to show them). */
@@ -261,9 +312,11 @@ export class CsvWorkspacePanel extends BasePanel {
       name: meta.name,
       headers: meta.headers,
       rowCount: meta.rowCount,
+      // A database's table not shown yet: DuckDB's estimate, none for a view
+      ...(meta.database && !meta.database.opened ? { rows: meta.database.isView ? 'unknown' as const : 'estimated' as const } : {}),
       filePath: meta.filePath,
     }));
-    this.postMessage({ type: 'tableList', tables });
+    this.postMessage({ type: 'tableList', tables, activeTable: this.activeTable });
   }
 
   private emptyPayload(): DataPagePayload {
@@ -284,12 +337,12 @@ export class CsvWorkspacePanel extends BasePanel {
     if (tables.length === 0) { return; }
 
     // Find which files have changed
-    const changed: { filePath: string; name: string }[] = [];
+    const changed: { filePath: string; name: string; database: boolean }[] = [];
     for (const meta of tables) {
       try {
         const stat = await vscode.workspace.fs.stat(vscode.Uri.file(meta.filePath));
         if (meta.mtime !== undefined && stat.mtime !== meta.mtime) {
-          changed.push({ filePath: meta.filePath, name: meta.name });
+          changed.push({ filePath: meta.filePath, name: meta.name, database: !!meta.database });
         }
       } catch { /* file may not exist */ }
     }
@@ -300,11 +353,22 @@ export class CsvWorkspacePanel extends BasePanel {
     // other tables and other panels are not touched).
     this.postMessage({ type: 'loading', loading: true });
     try {
-      for (const t of changed) {
+      for (const t of changed.filter(c => !c.database)) {
         await this.tableManager.loadTable(vscode.Uri.file(t.filePath), t.name);
       }
+      const databases = new Set(changed.filter(c => c.database).map(c => c.filePath));
+      if (databases.size > 0) {
+        await this.dropInlineQuery();
+        for (const path of databases) { await this.tableManager.loadDatabase(vscode.Uri.file(path)); }
+        // The table shown can be gone from the database
+        if (!this.tableManager.getTableMeta(this.activeTable)) {
+          this.activeTable = this.tableManager.getLoadedTables()[0]?.name ?? '';
+          this.viewState.reset();
+        }
+        if (this.activeTable) { await this.tableManager.openDatabaseTable(this.activeTable); }
+      }
       this.sendTableList();
-      await this.sendCurrentPage();
+      if (this.activeTable) { await this.sendCurrentPage(); } else { this.postMessage({ type: 'dataPage', data: this.emptyPayload() }); }
     } catch (error: unknown) {
       this.postError(error);
     } finally {

@@ -9,6 +9,12 @@ const dom = {
   tablesBarList: () => document.getElementById('tablesBarList'),
 };
 
+/** How many rows a table has: "12", "~12" (an estimate: a database's table not opened yet), '' (not known). */
+export function rowsText(table) {
+  if (table.rows === 'unknown') { return ''; }
+  return `${table.rows === 'estimated' ? '~' : ''}${table.rowCount.toLocaleString('en-US')}`;
+}
+
 export function renderTablesBar(tables) {
   const list = dom.tablesBarList();
   if (!list) { return; }
@@ -23,11 +29,12 @@ export function renderTablesBar(tables) {
   tables.forEach(table => {
     const chip = document.createElement('div');
     chip.className = 'table-chip';
-    chip.title = `${table.name} (${table.rowCount} rows) — ${table.headers.join(', ')}`;
+    const rows = rowsText(table);
+    chip.title = `${table.name}${rows && ` (${rows} rows)`} — ${table.headers.join(', ')}`;
 
     const name = document.createElement('span');
     name.className = 'table-chip-name';
-    name.textContent = `${table.name} (${table.rowCount})`;
+    name.textContent = `${table.name}${rows && ` (${rows})`}`;
     chip.appendChild(name);
 
     const removeBtn = document.createElement('button');

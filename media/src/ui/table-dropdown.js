@@ -3,6 +3,7 @@
  */
 
 import { sendMessage } from '../core/messaging.js';
+import { rowsText } from './tables-bar.js';
 
 export function updateTableDropdown(tables, activeTable) {
   const dropdown = document.getElementById('tableDropdown');
@@ -21,7 +22,8 @@ export function updateTableDropdown(tables, activeTable) {
   tables.forEach(table => {
     const opt = document.createElement('option');
     opt.value = table.name;
-    opt.textContent = `${table.name} (${table.rowCount} rows)`;
+    const rows = rowsText(table);
+    opt.textContent = `${table.name}${rows && ` (${rows} rows)`}`;
     opt.selected = table.name === activeTable;
     dropdown.appendChild(opt);
   });

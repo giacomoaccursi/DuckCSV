@@ -21,3 +21,9 @@ export const ORIG_RID_COLUMN = '__orig_rid';
 export function isInternalColumn(name: string): boolean {
   return name === ORIG_RID_COLUMN || name.startsWith(INTERNAL_PREFIX);
 }
+
+/**
+ * For information_schema: DuckCSV's own tables (in memory, temporary ones
+ * too) — not those of a database attached, which can have the same names.
+ */
+export const OWN_CATALOGS = `table_catalog IN (current_database(), 'temp')`;

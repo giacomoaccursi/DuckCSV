@@ -57,6 +57,16 @@
                     }
                 ],
                 "priority": "default"
+            },
+            {
+                "viewType": "duckcsv.database",
+                "displayName": "DuckCSV Database",
+                "selector": [
+                    { "filenamePattern": "*.duckdb" },
+                    { "filenamePattern": "*.ddb" },
+                    { "filenamePattern": "*.db" }
+                ],
+                "priority": "default"
             }
         ],
         "menus": {

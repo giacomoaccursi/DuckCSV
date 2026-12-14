@@ -13,7 +13,7 @@ import { defaultSidePanelOpener } from './SidePanelOpener';
 import { pickFormatAndSave } from '../shared/formatPicker';
 import { WebviewMessage, DataPagePayload } from '../types';
 import { BasePanel } from './BasePanel';
-import { isInternalColumn } from '../shared/internalColumns';
+import { isInternalColumn, OWN_CATALOGS } from '../shared/internalColumns';
 import { escapeHtml } from '../shared/csvUtils';
 import { EngineRestartReason } from '../services/IQueryEngine';
 import { buildQueryResultHtml } from './buildQueryResultHtml';
@@ -62,7 +62,7 @@ export class QueryResultPanel extends BasePanel {
 
     // Get metadata
     const schemaResult = await engine.query(
-      `SELECT column_name, data_type FROM information_schema.columns WHERE table_name = '${tableName}' ORDER BY ordinal_position`
+      `SELECT column_name, data_type FROM information_schema.columns WHERE table_name = '${tableName}' AND ${OWN_CATALOGS} ORDER BY ordinal_position`
     );
     // Internal bookkeeping columns (e.g. from SELECT *) are never shown
     const visible = schemaResult.rows.filter(r => !isInternalColumn(r[0]));

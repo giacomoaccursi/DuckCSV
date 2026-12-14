@@ -325,7 +325,7 @@ function compact(msg: CompactRequest): void {
   try {
     const before = memory();
     if (!(before >= minBytes)) { reply([[String(before), '', 'small']]); return; }
-    const tables = conn.query("SELECT database_name, schema_name, table_name FROM duckdb_tables() WHERE NOT temporary");
+    const tables = conn.query("SELECT database_name, schema_name, table_name FROM duckdb_tables() WHERE NOT temporary AND database_name = current_database()");
     const q = (name: unknown) => `"${String(name).replace(/"/g, '""')}"`;
     for (let i = 0; i < tables.numRows; i++) {
       const table = String(tables.getChildAt(2).get(i));

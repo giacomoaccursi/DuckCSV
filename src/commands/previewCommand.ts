@@ -7,9 +7,12 @@ import { extname, basename } from 'path';
 import { CsvPreviewPanel } from '../panels/CsvPreviewPanel';
 import { CsvWorkspacePanel } from '../panels/CsvWorkspacePanel';
 import { PARQUET_EDITOR } from '../panels/ParquetEditorProvider';
+import { DATABASE_EDITOR } from '../panels/DatabaseEditorProvider';
+import { DATABASE_EXTENSIONS } from '../services/databaseSource';
 import { Services } from '../services/Services';
 
-const SUPPORTED_EXTENSIONS = new Set(['.csv', '.tsv', '.parquet']);
+const DATABASES = new Set(DATABASE_EXTENSIONS.map(e => `.${e}`));
+const SUPPORTED_EXTENSIONS = new Set(['.csv', '.tsv', '.parquet', ...DATABASES]);
 
 /**
  * Register all commands.
@@ -41,7 +44,7 @@ async function openPreview(
   if (!resolvedUri) {
     const picked = await vscode.window.showOpenDialog({
       canSelectMany: false,
-      filters: { 'Data Files': ['csv', 'tsv', 'parquet'] },
+      filters: { 'Data Files': ['csv', 'tsv', 'parquet', ...DATABASE_EXTENSIONS] },
       title: 'Select a file to preview',
     });
     if (!picked || picked.length === 0) { return; }
@@ -51,7 +54,7 @@ async function openPreview(
   const ext = extname(resolvedUri.fsPath).toLowerCase();
   if (!SUPPORTED_EXTENSIONS.has(ext)) {
     vscode.window.showWarningMessage(
-      `File "${basename(resolvedUri.fsPath)}" is not a supported file (CSV, TSV, or Parquet).`
+      `File "${basename(resolvedUri.fsPath)}" is not a supported file (CSV, TSV, Parquet, or DuckDB database).`
     );
     return;
   }
@@ -59,6 +62,10 @@ async function openPreview(
   // A Parquet file in its editor (DuckCSV's): one tab per file, the one VS Code opens it in
   if (ext === '.parquet') {
     await vscode.commands.executeCommand('vscode.openWith', resolvedUri, PARQUET_EDITOR, viewColumn);
+    return;
+  }
+  if (DATABASES.has(ext)) {
+    await vscode.commands.executeCommand('vscode.openWith', resolvedUri, DATABASE_EDITOR, viewColumn);
     return;
   }
   CsvPreviewPanel.createOrShow(context.extensionUri, services, resolvedUri, viewColumn);
