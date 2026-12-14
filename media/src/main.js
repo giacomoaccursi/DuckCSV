@@ -102,14 +102,15 @@ function bindEvents() {
   });
 
   bindSelectionAndTooltip({ handleCellClick, handleRowNumberClick, handleCopyShortcut, handleArrowNavigation, isEditing, showTooltip, hideTooltip, onEnterCell: () => {
-    if (document.body.dataset.readonly) { return; }
     const sel = getSelection();
     if (!sel) { return; }
     const row = sel.endRow;
     const col = sel.endCol;
     const td = document.querySelector(`tr[data-row-index="${row}"] td[data-column-index="${col}"]`);
     // A list / struct / map opens in the inspector
-    if (isNestedCell(td) && inspectCell(td, { canEdit: true })) { return; }
+    const readonly = !!document.body.dataset.readonly;
+    if (isNestedCell(td) && inspectCell(td, { canEdit: !readonly })) { return; }
+    if (readonly) { return; }
     // Read-only columns of a query result: keep the selection, don't edit
     if (td && isColumnEditable(col)) { clearSelection(); startCellEdit(td); }
   }});
@@ -168,11 +169,12 @@ function bindEvents() {
     });
   }
 
-  // Preview-specific: cell editing (disabled in readonly mode only)
+  // Preview-specific: cell editing (in readonly mode, a whole value is only shown)
   document.addEventListener('dblclick', (e) => {
-    if (document.body.dataset.readonly) { return; }
+    const readonly = !!document.body.dataset.readonly;
     const td = e.target.closest('td.editable-cell');
-    if (isNestedCell(td) && inspectCell(td, { canEdit: true })) { return; }
+    if (isNestedCell(td) && inspectCell(td, { canEdit: !readonly })) { return; }
+    if (readonly) { return; }
     if (td && isColumnEditable(parseInt(td.dataset.columnIndex, 10))) { clearSelection(); startCellEdit(td); }
   });
 

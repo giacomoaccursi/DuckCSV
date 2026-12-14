@@ -20,6 +20,7 @@ import { WebviewMessage, DataPagePayload, RowMutationPayload } from '../types';
 import { buildPreviewHtml } from './buildPreviewHtml';
 import { BasePanel } from './BasePanel';
 import { log } from '../shared/log';
+import { isReadOnlyFormat } from '../shared/fileFormat';
 
 /** The editor DuckCSV is for Parquet files (see ParquetEditorProvider, package.json customEditors). */
 export const PARQUET_EDITOR = 'duckcsv.parquet';
@@ -28,6 +29,9 @@ const RELOAD_FROM_DISK = 'Reload from Disk';
 const KEEP_MY_CHANGES = 'Keep My Changes';
 const OVERWRITE = 'Overwrite';
 const SAVE_ANYWAY = 'Save Anyway';
+
+/** Messages that change the table or its file (refused for a read-only one). */
+const CHANGES = new Set<WebviewMessage['type']>(['editCell', 'addRow', 'addRowAt', 'deleteRow', 'deleteRows', 'save']);
 
 /** Whether two paths are the same file (symlinks resolved). */
 async function samePath(a: string, b: string): Promise<boolean> {
@@ -105,7 +109,7 @@ export class CsvPreviewPanel extends BasePanel {
     // Each preview owns its TableManager (tables + materialized view): sharing
     // one between previews let mutations in one panel touch another's view.
     const tableManager = new TableManager(services.engine);
-    super(panel, extensionUri, tableManager, services.engine, defaultSidePanelOpener, buildPreviewHtml(panel.webview, extensionUri));
+    super(panel, extensionUri, tableManager, services.engine, defaultSidePanelOpener, buildPreviewHtml(panel.webview, extensionUri, isReadOnlyFormat(uri.fsPath)));
     this.tableExporter = new TableExporter(services.engine, tableManager);
     this.currentUri = uri;
     this.historyService = services.queryHistory;
@@ -152,13 +156,27 @@ export class CsvPreviewPanel extends BasePanel {
     };
   }
 
-  /** "Parquet · SNAPPY" for a Parquet file, undefined for a CSV (its delimiter is shown). */
+  /** "Parquet · SNAPPY" for a Parquet file, "JSON", undefined for a CSV (its delimiter is shown). */
   private fileFormatLabel(): string | undefined {
     const file = this.tableManager.getTableMeta(this.tableName);
+    if (file?.format === 'json') { return 'JSON'; }
     return file?.format === 'parquet' ? `Parquet · ${file.parquet?.compression ?? 'ZSTD'}` : undefined;
   }
 
+  /** Shown, never written: a JSON file (see isReadOnlyFormat). */
+  private get readOnly(): boolean {
+    return isReadOnlyFormat(this.currentUri.fsPath);
+  }
+
+  private readOnlyError(): Error {
+    return new Error(`${this.fileName} is read-only in DuckCSV: use Save As to make a CSV or Parquet copy.`);
+  }
+
   protected async handleSubclassMessage(message: WebviewMessage): Promise<boolean> {
+    if (this.readOnly && CHANGES.has(message.type)) {
+      this.postError(this.readOnlyError());
+      return true;
+    }
     switch (message.type) {
       case 'ready':
         await this.loadDocument();
@@ -266,6 +284,7 @@ export class CsvPreviewPanel extends BasePanel {
 
   private async doExport(outputPath: string, compression?: string): Promise<void> {
     const toSource = await samePath(outputPath, this.currentUri.fsPath);
+    if (toSource && this.readOnly) { this.postError(this.readOnlyError()); return; }
     if (toSource && !(await this.confirmOverwriteSource())) { return; }
 
     // A copy follows its extension (.tsv → tabs); saving in place keeps the file's delimiter
@@ -466,7 +485,7 @@ export class CsvPreviewPanel extends BasePanel {
   }
 
   protected getInlineEditBase(): TableMeta | undefined {
-    return this.tableManager.getTableMeta(this.tableName);
+    return this.readOnly ? undefined : this.tableManager.getTableMeta(this.tableName);
   }
 
   private async handleAddRow(): Promise<void> {

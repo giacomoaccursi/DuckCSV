@@ -73,28 +73,28 @@
             "editor/title": [
                 {
                     "command": "duckcsv.preview",
-                    "when": "(resourceExtname == .csv || resourceExtname == .tsv || resourceExtname == .parquet || resourceLangId == csv) && activeCustomEditorId != 'duckcsv.parquet'",
+                    "when": "(resourceExtname == .csv || resourceExtname == .tsv || resourceExtname == .parquet || resourceExtname == .json || resourceExtname == .ndjson || resourceExtname == .jsonl || resourceLangId == csv) && activeCustomEditorId != 'duckcsv.parquet'",
                     "group": "navigation"
                 }
             ],
             "editor/title/context": [
                 {
                     "command": "duckcsv.preview",
-                    "when": "resourceExtname == .csv || resourceExtname == .tsv || resourceExtname == .parquet || resourceLangId == csv",
+                    "when": "resourceExtname == .csv || resourceExtname == .tsv || resourceExtname == .parquet || resourceExtname == .json || resourceExtname == .ndjson || resourceExtname == .jsonl || resourceLangId == csv",
                     "group": "1_open"
                 }
             ],
             "explorer/context": [
                 {
                     "command": "duckcsv.preview",
-                    "when": "resourceExtname == .csv || resourceExtname == .tsv || resourceExtname == .parquet",
+                    "when": "resourceExtname == .csv || resourceExtname == .tsv || resourceExtname == .parquet || resourceExtname == .json || resourceExtname == .ndjson || resourceExtname == .jsonl",
                     "group": "navigation"
                 }
             ],
             "editor/context": [
                 {
                     "command": "duckcsv.preview",
-                    "when": "resourceExtname == .csv || resourceExtname == .tsv || resourceExtname == .parquet || resourceLangId == csv",
+                    "when": "resourceExtname == .csv || resourceExtname == .tsv || resourceExtname == .parquet || resourceExtname == .json || resourceExtname == .ndjson || resourceExtname == .jsonl || resourceLangId == csv",
                     "group": "1_open"
                 }
             ],
@@ -114,7 +114,7 @@
                 "command": "duckcsv.preview",
                 "key": "ctrl+k v",
                 "mac": "cmd+k v",
-                "when": "resourceExtname == .csv || resourceExtname == .tsv || resourceExtname == .parquet"
+                "when": "resourceExtname == .csv || resourceExtname == .tsv || resourceExtname == .parquet || resourceExtname == .json || resourceExtname == .ndjson || resourceExtname == .jsonl"
             }
         ],
         "languages": [

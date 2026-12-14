@@ -24,6 +24,8 @@
 import { IQueryEngine } from './IQueryEngine';
 import { SqlBuilder, TextOf } from './SqlBuilder';
 import { attachDatabase, databaseTables } from './databaseSource';
+import { readJsonFile } from './jsonSource';
+import { FileFormat, fileFormat } from '../shared/fileFormat';
 import { OWN_CATALOGS } from '../shared/internalColumns';
 import { SortState, ColumnFilters, ColumnProfile, SelectionStatsPayload, NestedValues, FileInfo } from '../types';
 import * as vscode from 'vscode';
@@ -88,7 +90,7 @@ export interface TableMeta {
   /** CSV only: how the file is laid out, kept when saving. */
   layout?: CsvLayout;
   /** The file's format (files only). */
-  format?: 'csv' | 'parquet';
+  format?: FileFormat;
   /** Parquet only: how it was written, kept when saving. */
   parquet?: ParquetWriteOptions;
 }
@@ -353,7 +355,6 @@ export class TableManager {
    */
   async loadTable(uri: vscode.Uri, customName?: string, knownMtime?: number): Promise<TableMeta> {
     const tableName = this.allocateName(customName ?? TableManager.baseTableName(uri));
-    const isParquet = uri.fsPath.toLowerCase().endsWith('.parquet');
 
     // Reserve the name before the first await so concurrent loads can't take it
     this.usedNames.add(tableName);
@@ -365,7 +366,7 @@ export class TableManager {
       // Only if even the alias isn't plain (unusual temp folder): escape as before
       const sqlPath = needsSafeAlias(rawPath) ? this.escapeGlobChars(literal) : literal;
       try {
-        return await this.createTableFromFile(uri, tableName, rawPath, sqlPath, isParquet, knownMtime);
+        return await this.createTableFromFile(uri, tableName, rawPath, sqlPath, knownMtime);
       } finally {
         // Release DuckDB's handle on the file (opened for reading AND writing):
         // on Windows a file left open can't be removed with its folder, and
@@ -397,12 +398,14 @@ export class TableManager {
   }
 
   private async createTableFromFile(
-    uri: vscode.Uri, tableName: string, rawPath: string, safeFilePath: string, isParquet: boolean, knownMtime?: number
+    uri: vscode.Uri, tableName: string, rawPath: string, safeFilePath: string, knownMtime?: number
   ): Promise<TableMeta> {
+    const format = fileFormat(uri.fsPath);
+    const isCsv = format === 'csv';
     const mtime = knownMtime ?? (await vscode.workspace.fs.stat(uri)).mtime;
     let rejected: { count: number; samples: { line: number; error: string }[]; lineLimit?: number } = { count: 0, samples: [] };
     // Dialect as detected by DuckDB (quotes taken into account), CSV only
-    const dialect = isParquet ? undefined : await this.sniffDialect(safeFilePath);
+    const dialect = !isCsv ? undefined : await this.sniffDialect(safeFilePath);
 
     // Drop only this table (and its view) — never anything owned by other panels
     this.dropViewFor(tableName);
@@ -415,7 +418,11 @@ export class TableManager {
     const memoryBefore = await this.memoryBytes();
     // A file column named like one of ours is renamed by DuckDB and caught
     // by the schema check below (an error message can't tell: it repeats the SQL)
-    if (isParquet) {
+    if (format === 'json') {
+      await readJsonFile(uri.fsPath, safeFilePath, source => this.engine.query(
+        `CREATE TABLE ${this.q(tableName)} AS SELECT *, ${this.internalColumnsSelect()} FROM ${source}`
+      ));
+    } else if (format === 'parquet') {
       await this.engine.query(
         `CREATE TABLE ${this.q(tableName)} AS SELECT *, ${this.internalColumnsSelect()} FROM read_parquet('${safeFilePath}')`
       );
@@ -464,11 +471,11 @@ export class TableManager {
       rowCount = await this.getRowCount(tableName);
     }
 
-    // Delimiter for saving (CSV/TSV — Parquet uses Comma as default for export):
+    // Delimiter for saving (CSV/TSV — others use Comma as default for export):
     // the one DuckDB parsed with; the first-line count is only a fallback.
     let delimiterName = 'Comma';
     let delimiterChar = ',';
-    if (!isParquet) {
+    if (isCsv) {
       const detectedDelimiter = dialect?.delimiter ?? await this.detectDelimiterFast(uri.fsPath);
       ({ name: delimiterName, char: delimiterChar } = this.delimiterInfo(detectedDelimiter));
     }
@@ -484,8 +491,8 @@ export class TableManager {
       }
     }
 
-    const layout = isParquet ? undefined : await this.readLayout(uri.fsPath, safeFilePath, headers, dialect, lineLimit);
-    const parquet = isParquet ? await this.readParquetWriteOptions(safeFilePath) : undefined;
+    const layout = !isCsv ? undefined : await this.readLayout(uri.fsPath, safeFilePath, headers, dialect, lineLimit);
+    const parquet = format === 'parquet' ? await this.readParquetWriteOptions(safeFilePath) : undefined;
 
     const meta: TableMeta = {
       name: tableName, filePath: uri.fsPath,
@@ -501,11 +508,11 @@ export class TableManager {
       quoteSuspectCells,
       quoteIssueLine,
       layout,
-      format: isParquet ? 'parquet' : 'csv',
+      format,
       parquet,
     };
     // The file's own text of the cells DuckDB would rewrite (rows read one to one only)
-    if (!isParquet && rejected.count === 0 && quoteSuspectCells === 0) {
+    if (isCsv && rejected.count === 0 && quoteSuspectCells === 0) {
       await this.keepOriginalText(meta, safeFilePath, dialect, lineLimit);
       if (meta.textColumns) { LOADED_TABLE_BYTES.set(tableName, Math.max(0, (await this.memoryBytes()) - memoryBefore)); }
     }
@@ -671,6 +678,15 @@ export class TableManager {
     if (!meta) { throw new Error(`Table "${tableName}" not found`); }
     const name = basename(meta.filePath);
     const yesNo = (b: boolean | undefined) => (b ? 'yes' : 'no');
+    const columns = { title: 'Columns', rows: meta.headers.map((h, i) => [h, meta.columnTypes[i]] as [string, string]) };
+    if (meta.format === 'json') {
+      const rows: [string, string][] = [
+        ['Format', 'JSON'],
+        ['Rows', meta.rowCount.toLocaleString('en-US')],
+        ['Columns', String(meta.headers.length)],
+      ];
+      return { title: name, sections: [{ title: 'File', rows }, columns] };
+    }
     if (meta.format !== 'parquet') {
       const layout = meta.layout;
       const newline = { '\n': 'LF (\\n)', '\r\n': 'CRLF (\\r\\n, Windows)', '\r': 'CR (\\r)' }[layout?.newline ?? '\n'];
@@ -689,7 +705,7 @@ export class TableManager {
         title: name,
         sections: [
           { title: 'File', rows },
-          { title: 'Columns', rows: meta.headers.map((h, i) => [h, meta.columnTypes[i]] as [string, string]) },
+          columns,
         ],
       };
     }

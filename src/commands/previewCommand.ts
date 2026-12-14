@@ -9,10 +9,11 @@ import { CsvWorkspacePanel } from '../panels/CsvWorkspacePanel';
 import { PARQUET_EDITOR } from '../panels/ParquetEditorProvider';
 import { DATABASE_EDITOR } from '../panels/DatabaseEditorProvider';
 import { DATABASE_EXTENSIONS } from '../services/databaseSource';
+import { TABLE_EXTENSIONS } from '../shared/fileFormat';
 import { Services } from '../services/Services';
 
 const DATABASES = new Set(DATABASE_EXTENSIONS.map(e => `.${e}`));
-const SUPPORTED_EXTENSIONS = new Set(['.csv', '.tsv', '.parquet', ...DATABASES]);
+const SUPPORTED_EXTENSIONS = new Set([...TABLE_EXTENSIONS.map(e => `.${e}`), ...DATABASES]);
 
 /**
  * Register all commands.
@@ -44,7 +45,7 @@ async function openPreview(
   if (!resolvedUri) {
     const picked = await vscode.window.showOpenDialog({
       canSelectMany: false,
-      filters: { 'Data Files': ['csv', 'tsv', 'parquet', ...DATABASE_EXTENSIONS] },
+      filters: { 'Data Files': [...TABLE_EXTENSIONS, ...DATABASE_EXTENSIONS] },
       title: 'Select a file to preview',
     });
     if (!picked || picked.length === 0) { return; }
@@ -54,7 +55,7 @@ async function openPreview(
   const ext = extname(resolvedUri.fsPath).toLowerCase();
   if (!SUPPORTED_EXTENSIONS.has(ext)) {
     vscode.window.showWarningMessage(
-      `File "${basename(resolvedUri.fsPath)}" is not a supported file (CSV, TSV, Parquet, or DuckDB database).`
+      `File "${basename(resolvedUri.fsPath)}" is not a supported file (CSV, TSV, Parquet, JSON, or DuckDB database).`
     );
     return;
   }

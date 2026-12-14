@@ -6,17 +6,19 @@
 import * as vscode from 'vscode';
 import { HtmlShellBuilder } from './HtmlShellBuilder';
 
-export function buildPreviewHtml(webview: vscode.Webview, extensionUri: vscode.Uri): string {
-  const toolbarHtml = /* html */ `
-    <div class="toolbar">
-      <div class="toolbar-left">
+export function buildPreviewHtml(webview: vscode.Webview, extensionUri: vscode.Uri, readOnly = false): string {
+  const saveButton = readOnly ? '' : /* html */ `
         <button id="saveBtn" class="btn" data-tooltip="Save to original file (Cmd+S)">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/>
             <polyline points="17 21 17 13 7 13 7 21"/>
             <polyline points="7 3 7 8 15 8"/>
           </svg>
-        </button>
+        </button>`;
+  const toolbarHtml = /* html */ `
+    <div class="toolbar">
+      <div class="toolbar-left">
+        ${saveButton}
         <button id="saveAsBtn" class="btn" data-tooltip="Save to a different file (Cmd+Shift+S)">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M12 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v4"/>
@@ -48,11 +50,11 @@ export function buildPreviewHtml(webview: vscode.Webview, extensionUri: vscode.U
       </div>
     </div>`;
 
-  return new HtmlShellBuilder(webview, extensionUri)
+  const page = new HtmlShellBuilder(webview, extensionUri)
     .title('CSV Preview')
     .script('script.js')
     .toolbar(toolbarHtml)
     .queryBar()
-    .loading()
-    .build();
+    .loading();
+  return (readOnly ? page.readonly() : page).build();
 }

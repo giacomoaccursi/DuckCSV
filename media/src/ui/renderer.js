@@ -382,7 +382,9 @@ function applyEditability(td, colIndex) {
   const editable = isColumnEditable(colIndex);
   td.classList.toggle('readonly-cell', !editable);
   const opens = td.classList.contains('nested-cell') || td.dataset.truncated;
-  td.title = opens ? 'Double-click to see the whole value' : editable ? 'Double-click to edit' : READONLY_CELL_TITLE;
+  td.title = opens ? 'Double-click to see the whole value'
+    : document.body.dataset.readonly ? ''
+      : editable ? 'Double-click to edit' : READONLY_CELL_TITLE;
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────

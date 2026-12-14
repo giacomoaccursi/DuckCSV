@@ -15,6 +15,7 @@ import { buildWorkspaceHtml } from './buildWorkspaceHtml';
 import { BasePanel } from './BasePanel';
 import { fileNameOf } from '../shared/fileName';
 import { DATABASE_EXTENSIONS, databaseKind } from '../services/databaseSource';
+import { TABLE_EXTENSIONS } from '../shared/fileFormat';
 import { extname } from 'path';
 
 export class CsvWorkspacePanel extends BasePanel {
@@ -219,7 +220,7 @@ export class CsvWorkspacePanel extends BasePanel {
 
     const uris = await vscode.window.showOpenDialog({
       canSelectMany: true,
-      filters: { 'Data Files': ['csv', 'tsv', 'parquet', ...DATABASE_EXTENSIONS] },
+      filters: { 'Data Files': [...TABLE_EXTENSIONS, ...DATABASE_EXTENSIONS] },
       title: 'Add tables to workspace',
     });
     if (!uris || uris.length === 0) { return; }
