@@ -15,7 +15,7 @@ import { sendMessage } from '../core/messaging.js';
 import { BLOCK_SIZE, MAX_BLOCKS, PREFETCH_THRESHOLD } from '../core/constants.js';
 import { setResultShown } from '../query/nested-queries.js';
 import { clearSavedStatus } from '../ui/save-status.js';
-import { finishQueryTimer, resultGone } from '../query/query-timer.js';
+import { finishQueryTimer, isQueryTimerRunning, resultGone } from '../query/query-timer.js';
 
 /** @type {import('./row-data-source.js').IRowDataSource|null} */
 let dataWindow = null;
@@ -56,6 +56,8 @@ export function onPageDataReceived(data) {
  * @param {boolean} [options.trackDirty=true]
  */
 export function applyDataPage(data, { setOriginalHeaders = false, trackDirty = true } = {}) {
+  // The result of a query just run, not one sent again (sorted, filtered, edited)
+  const newResult = !!data.isQueryResult && isQueryTimerRunning();
   resetQueryState();
   setResultShown(data.isQueryResult);
   if (data.isQueryResult) {
@@ -154,6 +156,13 @@ export function applyDataPage(data, { setOriginalHeaders = false, trackDirty = t
   // the loading overlay it reads as 0 high and scrolled to the top, so the
   // rows were drawn for the wrong place and the grid looked empty)
   showTable();
+  // Other rows start at the top: a query run from the bottom of the table
+  // showed its result scrolled as far, its first rows out of view
+  const wrapper = document.querySelector('.table-wrapper');
+  if (wrapper && (columnsChanged || newResult)) {
+    wrapper.scrollTop = 0;
+    if (columnsChanged) { wrapper.scrollLeft = 0; }
+  }
   emit('data:pageApplied', { columnsChanged });
   updateStats();
 
