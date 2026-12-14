@@ -6,6 +6,7 @@
  */
 
 import { dom } from './core/dom.js';
+import { showPlatformKeys } from './core/platform.js';
 import { state } from './core/state.js';
 import { sendMessage } from './core/messaging.js';
 import { toggle, insertAtCursor } from './core/utils.js';
@@ -185,4 +186,5 @@ bindEvents();
 bindSqlHighlight(document.getElementById('queryInput'), document.getElementById('queryHighlight'));
 bindAutoPairs(document.getElementById('queryInput'));
 initSelectionStats();
+showPlatformKeys();
 sendMessage({ type: 'ready' });

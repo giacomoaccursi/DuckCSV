@@ -9,6 +9,7 @@
 
 import { createStateMachine } from '../shared/ui-state-machine.js';
 import { dom } from './dom.js';
+import { platformKeys } from './platform.js';
 import { toggle } from './utils.js';
 
 const machine = createStateMachine((newState, oldState) => {
@@ -88,6 +89,9 @@ export function resetToIdle() {
 
 // ─── UI Side Effects ─────────────────────────────────────────────────────────
 
+/** The Run button's tooltip (as in the page, see htmlBuilder.ts); "Stop query" while one runs. */
+const RUN_TOOLTIP = 'Run query inline, replacing the current view (Cmd+Enter)';
+
 function applyUIEffects(newState, _oldState) {
   const runBtn = document.getElementById('queryRunBtn');
   const sideBtn = document.getElementById('querySideBtn');
@@ -107,7 +111,7 @@ function applyUIEffects(newState, _oldState) {
       if (runBtn) {
         runBtn.disabled = false;
         runBtn.innerHTML = '<svg width="16" height="16" viewBox="0 0 16 16"><path fill="currentColor" d="M4 2l10 6-10 6V2z"/></svg>';
-        runBtn.title = 'Run query inline';
+        runBtn.dataset.tooltip = platformKeys(RUN_TOOLTIP);
       }
       if (sideBtn) { sideBtn.disabled = false; }
       if (clearBtn) { clearBtn.disabled = false; }
@@ -119,7 +123,7 @@ function applyUIEffects(newState, _oldState) {
     case 'QUERY_RUNNING':
       if (runBtn) {
         runBtn.innerHTML = '<svg width="16" height="16" viewBox="0 0 16 16" class="spinner-stop"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="20 20" class="spinner-ring"/><rect fill="currentColor" x="5.5" y="5.5" width="5" height="5"/></svg>';
-        runBtn.title = 'Stop query';
+        runBtn.dataset.tooltip = 'Stop query';
         runBtn.disabled = false;
       }
       if (queryInput) { queryInput.disabled = true; }
@@ -128,7 +132,7 @@ function applyUIEffects(newState, _oldState) {
     case 'QUERY_ACTIVE':
       if (runBtn) {
         runBtn.innerHTML = '<svg width="16" height="16" viewBox="0 0 16 16"><path fill="currentColor" d="M4 2l10 6-10 6V2z"/></svg>';
-        runBtn.title = 'Run query inline';
+        runBtn.dataset.tooltip = platformKeys(RUN_TOOLTIP);
         runBtn.disabled = false;
       }
       if (queryInput) { queryInput.disabled = false; }

@@ -2,8 +2,8 @@
  * Keyboard shortcuts overlay — shows available shortcuts on button click.
  */
 
-// The webview accepts both ⌘ and Ctrl: show the keys of this platform
-const IS_MAC = /Mac|iPhone|iPad/i.test(navigator.userAgent);
+import { IS_MAC } from '../core/platform.js';
+
 const MOD = IS_MAC ? '⌘' : 'Ctrl';
 const SHIFT = IS_MAC ? '⇧' : 'Shift';
 
@@ -30,16 +30,7 @@ const SHORTCUTS = [
 
 let overlay = null;
 
-/** The toolbar's tooltips are written with Cmd: name Ctrl where that is the key. */
-function showPlatformKeys() {
-  if (IS_MAC) { return; }
-  for (const el of document.querySelectorAll('[data-tooltip*="Cmd+"]')) {
-    el.dataset.tooltip = el.dataset.tooltip.replace('Cmd+', 'Ctrl+');
-  }
-}
-
 export function bindShortcutsButton() {
-  showPlatformKeys();
   const btn = document.getElementById('shortcutsBtn');
   if (!btn) { return; }
 

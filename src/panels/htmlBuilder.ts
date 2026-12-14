@@ -44,10 +44,10 @@ export function buildHtmlShell(options: HtmlShellOptions): string {
         <textarea id="queryInput" class="query-input" rows="1" placeholder="SELECT * FROM tablename WHERE ... ORDER BY ... LIMIT 100" spellcheck="false" autocomplete="off"></textarea>
       </div>
       <span id="queryTimer" class="query-timer" role="timer" hidden></span>
-      <button id="queryRunBtn" class="btn" data-tooltip="Run query inline (replaces current view)">
+      <button id="queryRunBtn" class="btn" data-tooltip="Run query inline, replacing the current view (Cmd+Enter)">
         <svg width="16" height="16" viewBox="0 0 16 16"><path fill="currentColor" d="M4 2l10 6-10 6V2z"/></svg>
       </button>
-      <button id="querySideBtn" class="btn" data-tooltip="Run query in side panel">
+      <button id="querySideBtn" class="btn" data-tooltip="Run query in side panel (Cmd+Shift+Enter)">
         <svg width="16" height="16" viewBox="0 0 16 16">
           <path fill="currentColor" d="M1 2h14v12H1V2zm1 1v10h6V3H2zm7 0v10h5V3H9z"/>
           <path fill="currentColor" d="M10.5 6.5l3 1.5-3 1.5v-3z"/>

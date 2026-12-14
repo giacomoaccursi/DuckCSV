@@ -59,6 +59,28 @@ describe('Shortcuts overlay', () => {
     }
   });
 
+  it.each([['Macintosh; Intel Mac OS X 14_0', 'Cmd'], ['Windows NT 10.0; Win64; x64', 'Ctrl']])(
+    "the Run button names its key (%s: %s+Enter), and says Stop while a query runs", async (os, key) => {
+      setup(`Mozilla/5.0 (${os})`);
+      const { readFileSync } = await import('fs');
+      const page = readFileSync('src/panels/htmlBuilder.ts', 'utf8');
+      const written = /id="queryRunBtn"[^>]*data-tooltip="([^"]*)"/.exec(page)[1];
+      document.getElementById('app').insertAdjacentHTML('afterbegin', `<button id="queryRunBtn" data-tooltip="${written}"></button>`);
+      const { showPlatformKeys } = await import('../../media/src/core/platform.js');
+      const { setQueryRunning, resetQueryState } = await import('../../media/src/query/query.js');
+      showPlatformKeys();
+      const run = document.getElementById('queryRunBtn');
+      const idle = `Run query inline, replacing the current view (${key}+Enter)`;
+      expect(run.dataset.tooltip).toBe(idle);
+      resetQueryState();
+      setQueryRunning(true);
+      expect(run.dataset.tooltip).toBe('Stop query');
+      setQueryRunning(false);
+      resetQueryState();
+      expect(run.dataset.tooltip).toBe(idle);
+      expect(run.title).toBe(''); // no second tooltip over ours
+    });
+
   it('lists the keys of editing a cell and of the query bar', async () => {
     setup('Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)');
     const { bindShortcutsButton } = await import('../../media/src/ui/shortcuts-overlay.js');
@@ -81,8 +103,8 @@ describe('Shortcuts overlay', () => {
     document.getElementById('app').insertAdjacentHTML('afterbegin',
       '<button id="saveBtn" data-tooltip="Save to original file (Cmd+S)"></button>' +
       '<button id="saveAsBtn" data-tooltip="Save to a different file (Cmd+Shift+S)"></button>');
-    const { bindShortcutsButton } = await import('../../media/src/ui/shortcuts-overlay.js');
-    bindShortcutsButton();
+    const { showPlatformKeys } = await import('../../media/src/core/platform.js');
+    showPlatformKeys();
     expect(['saveBtn', 'saveAsBtn'].map(id => document.getElementById(id).dataset.tooltip)).toEqual(expected);
   });
 

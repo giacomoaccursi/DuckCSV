@@ -7,6 +7,7 @@
  */
 
 import { dom } from './core/dom.js';
+import { showPlatformKeys } from './core/platform.js';
 import { state, isColumnEditable } from './core/state.js';
 import { sendMessage } from './core/messaging.js';
 import { insertAtCursor } from './core/utils.js';
@@ -211,6 +212,7 @@ bindEvents();
 bindSqlHighlight(document.getElementById('queryInput'), document.getElementById('queryHighlight'));
 bindAutoPairs(document.getElementById('queryInput'));
 bindShortcutsButton();
+showPlatformKeys();
 setAfterCommit((row, col) => selectCell(row, col));
 initSelectionStats();
 showLoading();
