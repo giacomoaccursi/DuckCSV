@@ -25,6 +25,7 @@ const SHORTCUTS = [
   { keys: 'Esc', desc: 'Clear the query and its result (in the query bar)' },
   { keys: 'Double-click cell', desc: 'Edit cell' },
   { keys: 'Double-click header', desc: 'Insert column in query' },
+  { keys: 'Double-click column border', desc: 'Fit the column to its content' },
 ];
 
 let overlay = null;

@@ -20,7 +20,7 @@ export function isSortingLocked() { return isSortingActive(); }
  */
 export function bindHeaderInteractions(
   tableHeader,
-  { state, sendMessage, initResize, handleSelectAll, handleHeaderClickForSelection, openFilterDropdown }
+  { state, sendMessage, initResize, autoFitColumn, handleSelectAll, handleHeaderClickForSelection, openFilterDropdown }
 ) {
   let headerClickTimer = null;
 
@@ -62,6 +62,11 @@ export function bindHeaderInteractions(
       const colIdx = parseInt(selCell.dataset.columnIndex, 10);
       if (!isNaN(colIdx)) { handleHeaderClickForSelection(colIdx, e); }
     }
+  });
+
+  // A column's border: as wide as its content
+  tableHeader.addEventListener('dblclick', (e) => {
+    if (autoFitColumn && e.target.classList.contains('resize-handle')) { autoFitColumn(e); }
   });
 
   // Filter button (delegated on document)

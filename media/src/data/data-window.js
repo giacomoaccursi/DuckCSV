@@ -82,6 +82,13 @@ export function createDataWindow(options) {
     return cache.has(blockIdx);
   }
 
+  /** Call `visit(index, row)` for every row loaded. */
+  function forEachLoaded(visit) {
+    for (const [blockIdx, block] of cache) {
+      block.rows.forEach((row, i) => visit(blockIdx * blockSize + i, row));
+    }
+  }
+
   function getTotalRows() {
     return totalRows;
   }
@@ -210,6 +217,7 @@ export function createDataWindow(options) {
     getNested,
     getRowid,
     isLoaded,
+    forEachLoaded,
     getTotalRows,
     setTotalRows,
     invalidate,

@@ -11,7 +11,7 @@ import { sendMessage } from './core/messaging.js';
 import { toggle, insertAtCursor } from './core/utils.js';
 import { showLoading, hideLoading, showError, showTooltip, hideTooltip, showContextMenu } from './ui/ui.js';
 import { isEditing } from './ui/editing.js';
-import { initResize } from './ui/resize.js';
+import { autoFitColumn, initResize } from './ui/resize.js';
 import { openFilterDropdown, onColumnValuesReceived } from './ui/filter-dropdown.js';
 import { clearQuery, isQueryActive, isQueryRunning, setQueryRunning, setSystemLoading, showAutocomplete, closeAutocomplete, handleAutocompleteKeydown, showQueryError } from './query/query.js';
 import { addToHistory as addToHistoryWs, openHistoryDropdown, initHistory } from './query/query-history.js';
@@ -100,7 +100,7 @@ function bindEvents() {
   });
 
   bindHeaderInteractions(dom.tableHeader, {
-    state, sendMessage, initResize, handleSelectAll, handleHeaderClickForSelection, openFilterDropdown,
+    state, sendMessage, initResize, autoFitColumn, handleSelectAll, handleHeaderClickForSelection, openFilterDropdown,
   });
 
   // Double-click on a list / struct / map: the inspector (read-only here)

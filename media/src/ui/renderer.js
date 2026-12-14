@@ -355,8 +355,7 @@ function fillCell(td, dw, index, colIndex, text, searchLower) {
   // A page carries at most CELL_TEXT_LIMIT characters per cell: one more means it was shortened
   const truncated = text.length > CELL_TEXT_LIMIT;
   const nestedColumn = isNestedType(state.columnTypes[colIndex]);
-  const parsed = nestedColumn && dw?.getNested ? parseNested(dw.getNested(index, colIndex)) : undefined;
-  const shown = parsed ? formatCompact(parsed.value) : truncated ? `${text.slice(0, CELL_TEXT_LIMIT)}…` : text;
+  const { shown, parsed } = cellText(dw, index, colIndex, text);
   // A nested value is one even when its JSON was too large to come with the page
   td.classList.toggle('nested-cell', nestedColumn && text !== '');
   td.classList.toggle('truncated-cell', truncated);
@@ -367,7 +366,15 @@ function fillCell(td, dw, index, colIndex, text, searchLower) {
   } else {
     td.textContent = shown;
   }
-  return !!parsed;
+  return parsed;
+}
+
+/** What a cell shows: its text (the start of a long one), or a nested value's compact form (`parsed`: it has one). */
+export function cellText(dw, index, colIndex, text) {
+  const nestedColumn = isNestedType(state.columnTypes[colIndex]);
+  const parsed = nestedColumn && dw?.getNested ? parseNested(dw.getNested(index, colIndex)) : undefined;
+  if (parsed) { return { shown: formatCompact(parsed.value), parsed: true }; }
+  return { shown: text.length > CELL_TEXT_LIMIT ? `${text.slice(0, CELL_TEXT_LIMIT)}…` : text, parsed: false };
 }
 
 /** Mark cells of non-editable columns (inline query results) and explain why. */
