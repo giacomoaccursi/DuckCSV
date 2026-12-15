@@ -312,7 +312,7 @@ function renderBar() {
   if (isTableable(entry)) {
     actions += button('table', 'Show as table', 'Show this list as a table: filter, sort, query it with SQL, save it as CSV or Parquet');
     const every = everyItemPath(entry.path);
-    if (every) { actions += button('tableAll', `Table of all: ${pathText(every)}`, 'One table of these lists in every item, each row with the index of its item (parent_index)'); }
+    if (every) { actions += button('tableAll', `Table of all: ${pathText(every)}`, 'One table of these lists in every item, each row with the index of its item (parent_index) and its id (parent_id), when it has one'); }
   }
   el.actions.innerHTML = actions;
   renderInfo();

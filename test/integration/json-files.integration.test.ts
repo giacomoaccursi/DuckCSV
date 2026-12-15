@@ -359,7 +359,7 @@ describe('JSON files', () => {
     it("a list's lists in every item: one table, each row with its item's index", async () => {
       const panel = await preview('orders.json', JSON.stringify(orders));
       await panel.send({ type: 'jsonShowTable', path: ['*', 'lines'] });
-      expect(page(panel)).toMatchObject({ headers: ['parent_index', 'product', 'qty'], rows: [['0', 'Cup', '2'], ['0', 'Bag', '1'], ['2', 'Pen', '5']] });
+      expect(page(panel)).toMatchObject({ headers: ['parent_index', 'parent_id', 'product', 'qty'], rows: [['0', '1', 'Cup', '2'], ['0', '1', 'Bag', '1'], ['2', '3', 'Pen', '5']] });
       await panel.send({ type: 'executeQuery', sql: 'SELECT sum(qty) FROM lines', mode: 'inline' });
       expect(page(panel).rows).toEqual([['8']]);
 
@@ -369,7 +369,7 @@ describe('JSON files', () => {
       vi.spyOn(vscode.window as any, 'showSaveDialog').mockResolvedValue(vscode.Uri.file(path));
       await panel.send({ type: 'clearQuery' });
       await panel.send({ type: 'saveAs' });
-      expect(readFileSync(path, 'utf8')).toBe('parent_index,product,qty\n0,Cup,2\n0,Bag,1\n2,Pen,5\n');
+      expect(readFileSync(path, 'utf8')).toBe('parent_index,parent_id,product,qty\n0,1,Cup,2\n0,1,Bag,1\n2,3,Pen,5\n');
     });
 
     it('a list shown as the table: the lists it is in, to go back to one of them', async () => {
@@ -395,8 +395,10 @@ describe('JSON files', () => {
       expect(panel.last('jsonRevealPath').path).toEqual([2]);
       // The lists of every item: through the index of its item
       await panel.send({ type: 'jsonShowTable', path: ['*', 'lines'] });
-      await panel.send({ type: 'jsonShowRow', rowid: 2, columnIndex: 2 });
+      await panel.send({ type: 'jsonShowRow', rowid: 2, columnIndex: 3 });
       expect(panel.last('jsonRevealPath').path).toEqual([2, 'lines', 0, 'qty']);
+      await panel.send({ type: 'jsonShowRow', rowid: 2, columnIndex: 1 });
+      expect(panel.last('jsonRevealPath').path).toEqual([2, 'lines', 0]);
       await panel.send({ type: 'jsonShowRow', rowid: 1, columnIndex: 0 });
       expect(panel.last('jsonRevealPath').path).toEqual([0, 'lines', 1]);
       await panel.send({ type: 'executeQuery', sql: 'SELECT * FROM lines', mode: 'inline' });
@@ -446,7 +448,7 @@ describe('JSON files', () => {
       utimesSync(path, new Date(), new Date(Date.now() + 5000));
       await panel.setVisible(true);
       expect(panel.last('jsonView')).toMatchObject({ table: ['*', 'lines'], reset: true, root: { count: 4 } });
-      expect(page(panel).rows).toEqual([['0', 'Cup', '2'], ['0', 'Bag', '1'], ['2', 'Pen', '5'], ['3', 'Hat', '1']]);
+      expect(page(panel).rows).toEqual([['0', '1', 'Cup', '2'], ['0', '1', 'Bag', '1'], ['2', '3', 'Pen', '5'], ['3', '4', 'Hat', '1']]);
     });
 
     it('the lists written for tables are removed with the preview', async () => {

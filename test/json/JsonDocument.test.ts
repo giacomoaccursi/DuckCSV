@@ -194,10 +194,17 @@ describe('JsonDocument: lists written as tables', () => {
   it('writes the lists of every item, each row with the index of its item', async () => {
     const doc = await docOf(JSON.stringify(orders));
     expect(await listOf(doc, ['*', 'righe'])).toEqual([
-      { parent_index: 0, p: 'Tazza', q: 2 },
-      { parent_index: 0, p: 'Zaino', q: 1 },
-      { parent_index: 2, p: 'Cuffie', q: 1 },
-      { parent_index: 2, value: 'omaggio' },
+      { parent_index: 0, parent_id: 1, p: 'Tazza', q: 2 },
+      { parent_index: 0, parent_id: 1, p: 'Zaino', q: 1 },
+      { parent_index: 2, parent_id: 3, p: 'Cuffie', q: 1 },
+      { parent_index: 2, parent_id: 3, value: 'omaggio' },
+    ]);
+  });
+
+  it("no parent_id when the items have no id, or one that is not a plain value", async () => {
+    const doc = await docOf(JSON.stringify([{ lines: [{ a: 1 }] }, { id: { x: 1 }, lines: [{ a: 2 }] }, { id: 'B7', lines: [{ a: 3 }] }]));
+    expect(await listOf(doc, ['*', 'lines'])).toEqual([
+      { parent_index: 0, a: 1 }, { parent_index: 1, a: 2 }, { parent_index: 2, parent_id: 'B7', a: 3 },
     ]);
   });
 
@@ -215,7 +222,7 @@ describe('JsonDocument: lists written as tables', () => {
     expect(flat.columns.get('cliente.indirizzo.citta')).toEqual(['cliente', 'indirizzo', 'citta']);
     let lines = '';
     await doc.writeList(['*', 'righe'], async t => { lines += t; }, { transform: t => flat.item(t) });
-    expect(JSON.parse(lines)[0]).toEqual({ parent_index: 0, p: 'Tazza', q: 2 });
+    expect(JSON.parse(lines)[0]).toEqual({ parent_index: 0, parent_id: 1, p: 'Tazza', q: 2 });
   });
 
   it('a key with a dot keeps its column apart', () => {

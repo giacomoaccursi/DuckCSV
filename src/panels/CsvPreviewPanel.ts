@@ -589,7 +589,7 @@ export class CsvPreviewPanel extends BasePanel {
       if (!found) { throw new Error('This row is no longer in the table.'); }
       itemPath = [...path.slice(0, star), Number(found.group), ...path.slice(star + 1), found.place];
       // Its own columns: not those the table added
-      if (key === 'parent_index' || key === 'value') { return itemPath; }
+      if (key === 'parent_index' || key === 'parent_id' || key === 'value') { return itemPath; }
     }
     return [...itemPath, ...keys];
   }

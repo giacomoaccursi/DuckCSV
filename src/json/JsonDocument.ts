@@ -374,7 +374,8 @@ export class JsonDocument {
    * Write the list at `path` to `write` as a JSON array. With a '*' in the
    * path, the lists it leads to in every item of a list, one after the
    * other: each item an object with `parentKey` (the index of the item it
-   * came from) first — a value that is not an object is under "value".
+   * came from) first, and "parent_id" (that item's "id", when it has one
+   * that is a plain value) — a value that is not an object is under "value".
    * `transform`: what to write of each item that is an object (its text as
    * it is, by default). Returns how many items were written.
    */
@@ -411,13 +412,18 @@ export class JsonDocument {
       }
       const inner = await doc.resolveFrom(item, rest);
       if (!inner || inner.kind !== 'array') { return; }
+      // Its item's id, to join the two tables on
+      const id = item.kind === 'object' ? await doc.findKey(item as Ref, 'id') : undefined;
+      const parentId = id && id.kind !== 'object' && id.kind !== 'array'
+        ? `,"parent_id":${(await doc.read(id.start, id.end - id.start)).toString('utf8')}`
+        : '';
       await doc.forEachItem(inner, async ch => {
         let raw = (await doc.read(ch.start, ch.end - ch.start)).toString('utf8');
         if (transform && ch.kind === 'object') { raw = transform(raw); }
         const empty = ch.kind === 'object' && /^\{\s*\}$/.test(raw);
         await out(ch.kind === 'object'
-          ? `{${parent}:${item.index}${empty ? '' : ','}${raw.slice(1)}`
-          : `{${parent}:${item.index},"value":${raw}}`);
+          ? `{${parent}:${item.index}${parentId}${empty ? '' : ','}${raw.slice(1)}`
+          : `{${parent}:${item.index}${parentId},"value":${raw}}`);
       });
     });
     await flush();
