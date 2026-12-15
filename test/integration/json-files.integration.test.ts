@@ -252,6 +252,35 @@ describe('JSON files', () => {
       expect(types.rows).toEqual([['id', 'BIGINT'], ['name', 'VARCHAR'], ['o', 'STRUCT(x BIGINT[])']]);
     });
 
+    it('JSON: the whole file with its changes, as a copy; the tab stays on the file, its changes to save', async () => {
+      const panel = await preview('s.json', content);
+      await panel.send({ type: 'jsonEdit', requestId: 1, op: 'set', path: [0, 'name'], value: '"Anna"' });
+      const pick = vi.spyOn(vscode.window as any, 'showQuickPick').mockResolvedValueOnce({ detail: 'json' });
+      vi.spyOn(vscode.window as any, 'showSaveDialog').mockResolvedValue(vscode.Uri.file(join(tmp, 'copy.json')));
+      await panel.send({ type: 'saveAs' });
+      expect((pick.mock.calls[0][0] as any[]).map(i => i.detail)).toEqual(['json', 'csv', 'parquet']);
+      expect(readFileSync(join(tmp, 'copy.json'), 'utf8')).toBe(content.replace('"Ann"', '"Anna"'));
+      expect(readFileSync(join(tmp, 's.json'), 'utf8')).toBe(content);
+      expect(panel.last('savedCopy')).toEqual({ type: 'savedCopy', fileName: 'copy.json' });
+      expect(created[created.length - 1].title).toBe('● s.json');
+    });
+
+    it('JSON over the file itself: saved', async () => {
+      const panel = await preview('s.json', content);
+      await panel.send({ type: 'jsonEdit', requestId: 1, op: 'set', path: [1, 'id'], value: '20' });
+      vi.spyOn(vscode.window as any, 'showQuickPick').mockResolvedValueOnce({ detail: 'json' });
+      vi.spyOn(vscode.window as any, 'showSaveDialog').mockResolvedValue(vscode.Uri.file(join(tmp, 's.json')));
+      await panel.send({ type: 'saveAs' });
+      expect(readFileSync(join(tmp, 's.json'), 'utf8')).toBe(content.replace('"id": 2', '"id": 20'));
+      expect(created[created.length - 1].title).toBe('s.json');
+    });
+
+    it('the table as CSV with no table shown: said', async () => {
+      const panel = await preview('config.json', '{"a": 1}');
+      await saveAs(panel, 'csv', 'config.csv');
+      expect(panel.last('saveFailed').message).toMatch(/No list of the file is shown as the table/);
+    });
+
     it('never over the JSON file itself', async () => {
       const panel = await preview('s.json', content);
       await saveAs(panel, 'csv', 's.json');

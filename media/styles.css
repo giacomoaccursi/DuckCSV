@@ -1534,7 +1534,6 @@ body[data-json-view="tree"] #queryError,
 body[data-json-view="tree"] #tableContainer,
 body[data-json-view="tree"] #searchInput,
 body[data-json-view="tree"] #colorBtn,
-body[data-json-view="tree"] #saveAsBtn,
 body[data-json-view="tree"] #loadingContainer,
 body[data-json-view="tree"] #fileInfoBtn,
 body[data-json-view="tree"] #stats {

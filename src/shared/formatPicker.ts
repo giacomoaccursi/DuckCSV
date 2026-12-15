@@ -7,18 +7,21 @@ import * as vscode from 'vscode';
 import { homedir } from 'os';
 import { join } from 'path';
 
-export type ExportFormat = 'csv' | 'parquet';
+export type ExportFormat = 'csv' | 'parquet' | 'json';
 
 interface FormatPickerOptions {
   defaultName: string;
   defaultExtension?: string;
   /** The compression of the Parquet file saved from, offered first (otherwise ZSTD). */
   compression?: string;
+  /** Saving from a JSON file: offer the file itself first (its extension, as .ndjson), the table after. */
+  jsonExtension?: string;
 }
 
-/** Where to save, and for a Parquet file its compression. */
+/** Where to save, in which format, and for a Parquet file its compression. */
 export interface SaveTarget {
   uri: vscode.Uri;
+  format: ExportFormat;
   compression?: string;
 }
 
@@ -56,7 +59,13 @@ const FORMAT_ITEMS: vscode.QuickPickItem[] = [
  * dialog. Returns where to save, or undefined if cancelled.
  */
 export async function pickFormatAndSave(options: FormatPickerOptions): Promise<SaveTarget | undefined> {
-  const picked = await vscode.window.showQuickPick(FORMAT_ITEMS, {
+  const items = options.jsonExtension
+    ? [
+      { label: '$(json) JSON', description: `The whole file, with its changes (.${options.jsonExtension})`, detail: 'json' },
+      ...FORMAT_ITEMS.map(item => ({ ...item, description: `The table shown — ${item.description}` })),
+    ]
+    : FORMAT_ITEMS;
+  const picked = await vscode.window.showQuickPick(items, {
     placeHolder: 'Choose export format',
     title: 'Export Format',
   });
@@ -65,7 +74,7 @@ export async function pickFormatAndSave(options: FormatPickerOptions): Promise<S
   const format = picked.detail as ExportFormat;
   const compression = format === 'parquet' ? await pickCompression(options.compression) : undefined;
   if (format === 'parquet' && !compression) { return undefined; }
-  const ext = format === 'parquet' ? 'parquet' : (options.defaultExtension || 'csv');
+  const ext = format === 'json' ? options.jsonExtension! : format === 'parquet' ? 'parquet' : (options.defaultExtension || 'csv');
   const baseName = options.defaultName.replace(/\.[^.]+$/, '') + '.' + ext;
 
   // Ensure we have an absolute path for the default URI
@@ -74,14 +83,16 @@ export async function pickFormatAndSave(options: FormatPickerOptions): Promise<S
     ? baseName
     : join(workspaceFolder, baseName);
 
-  const filters: { [name: string]: string[] } = format === 'parquet'
-    ? { 'Parquet Files': ['parquet'], 'All Files': ['*'] }
-    : { 'CSV Files': ['csv', 'tsv'], 'All Files': ['*'] };
+  const filters: { [name: string]: string[] } = format === 'json'
+    ? { 'JSON Files': ['json', 'ndjson', 'jsonl'], 'All Files': ['*'] }
+    : format === 'parquet'
+      ? { 'Parquet Files': ['parquet'], 'All Files': ['*'] }
+      : { 'CSV Files': ['csv', 'tsv'], 'All Files': ['*'] };
 
   const uri = await vscode.window.showSaveDialog({
     defaultUri: vscode.Uri.file(defaultPath),
     filters,
     title: `Save as ${format.toUpperCase()}`,
   });
-  return uri ? { uri, compression } : undefined;
+  return uri ? { uri, format, compression } : undefined;
 }

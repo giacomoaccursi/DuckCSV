@@ -4,7 +4,7 @@
  */
 
 import * as vscode from 'vscode';
-import { basename } from 'path';
+import { basename, extname } from 'path';
 import { samePath } from '../shared/samePath';
 import { rejectedRowsSavePrompt } from '../shared/rejectedRows';
 import { showReadIssues } from './readIssues';
@@ -308,9 +308,38 @@ export class CsvPreviewPanel extends BasePanel {
       defaultName: this.currentUri.fsPath,
       defaultExtension: this.currentUri.fsPath.endsWith('.tsv') ? 'tsv' : 'csv',
       compression: this.tableManager.getTableMeta(this.tableName)?.parquet?.compression,
+      jsonExtension: this.json ? extname(this.currentUri.fsPath).slice(1).toLowerCase() || 'json' : undefined,
     });
     if (!target) { return; }
+    if (target.format === 'json') {
+      await this.saveJsonCopy(target.uri.fsPath);
+      return;
+    }
+    if (!this.tableName) {
+      this.postMessage({ type: 'saveFailed', message: 'No list of the file is shown as the table: choose one, or save the file as JSON.' });
+      return;
+    }
     await this.doExport(target.uri.fsPath, target.compression);
+  }
+
+  /** Save As JSON: the file with its changes, written elsewhere (or saved, over itself); the tab stays on it. */
+  private async saveJsonCopy(outputPath: string): Promise<void> {
+    if (await samePath(outputPath, this.currentUri.fsPath)) {
+      await this.saveJson();
+      return;
+    }
+    this.postMessage({ type: 'saving', saving: true });
+    try {
+      await this.json!.saveCopy(outputPath);
+      this.postMessage({ type: 'savedCopy', fileName: basename(outputPath) });
+      vscode.window.setStatusBarMessage(`$(check) Saved a copy: ${basename(outputPath)}`, 5000);
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.postMessage({ type: 'saveFailed', message });
+      vscode.window.showErrorMessage(`DuckCSV: ${basename(outputPath)} was not saved: ${message.split('\n')[0]}`);
+    } finally {
+      this.postMessage({ type: 'saving', saving: false });
+    }
   }
 
   /** A save is being written (an engine restart meanwhile means it was not). */

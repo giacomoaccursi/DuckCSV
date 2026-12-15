@@ -284,6 +284,11 @@ export class JsonPreview {
     this.onChange(this.dirty);
   }
 
+  /** Write the file with its changes to `target` (a copy: the changes stay to save in the file). */
+  async saveCopy(target: string): Promise<void> {
+    await this.document().save(target);
+  }
+
   /** Write the changes to the file. */
   async save(): Promise<void> {
     await this.document().save();
