@@ -632,7 +632,7 @@ export class CsvPreviewPanel extends BasePanel {
   /** The tree's root, the list shown as the table and the lists around it (to show one of them instead). */
   private async postJsonView(table: JsonPath | null, view: 'tree' | 'table' | undefined, reset: boolean): Promise<void> {
     const tableLists = table ? await this.json!.listsAround(table) : [];
-    this.postMessage({ type: 'jsonView', root: this.jsonRoot!, fileName: this.fileName, table, tableLists, view, reset });
+    this.postMessage({ type: 'jsonView', root: this.jsonRoot!, fileName: this.fileName, fileSize: this.fileSize, table, tableLists, view, reset });
   }
 
   /** Show the list at `path` as the table (asked from the tree). */

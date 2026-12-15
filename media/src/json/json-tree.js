@@ -13,7 +13,7 @@
  */
 
 import { sendMessage } from '../core/messaging.js';
-import { escapeHtml } from '../core/utils.js';
+import { escapeHtml, formatFileSize } from '../core/utils.js';
 import { showContextMenu } from '../ui/ui.js';
 import { openJsonDialog, closeJsonDialog } from './json-dialog.js';
 
@@ -32,6 +32,7 @@ let selected = null;
 /** The rows of the tree as drawn: values, and "show more" / "loading" rows. */
 let rows = [];
 let fileName = '';
+let fileSize = 0;
 /** The path of the list shown as the table (null: none), and the lists it is in. */
 let tablePath = null;
 let tableLists = [];
@@ -97,8 +98,11 @@ function request(message, onReply) {
   sendMessage({ ...message, requestId });
 }
 
-/** Read items of `entry`: in place of those read ('replace'), after them ('append') or before ('prepend'). */
-function load(entry, from, limit, mode) {
+/**
+ * Read items of `entry`: in place of those read ('replace'), after them
+ * ('append') or before ('prepend'); `then` once they are.
+ */
+function load(entry, from, limit, mode, then) {
   if (entry.loading || limit <= 0) { return; }
   entry.loading = true;
   request({ type: 'jsonChildren', path: entry.path, from, limit }, reply => {
@@ -117,7 +121,35 @@ function load(entry, from, limit, mode) {
       entry.from = from;
     }
     refresh();
+    then?.();
   });
+}
+
+/** The most lists and objects opened by "Expand" (each one read). */
+const EXPAND_MAX = 300;
+
+/** Open `entry` and what is below it, down to a few levels (the first page of each). */
+function expandBelow(entry) {
+  let left = EXPAND_MAX;
+  const open = (e, depth) => {
+    if (!isContainer(e.node) || left <= 0 || depth > 8) { return; }
+    left--;
+    e.open = true;
+    const below = () => { for (const node of e.items ?? []) { open(kid(e, node), depth + 1); } };
+    if (e.items) { below(); } else { load(e, 0, PAGE, 'replace', below); }
+  };
+  open(entry, 0);
+  refresh();
+}
+
+/** Close every list and object but the root. */
+function collapseAll() {
+  const close = (e) => { if (e !== root) { e.open = false; } for (const k of e.kids.values()) { close(k); } };
+  if (root) { close(root); }
+  selected = root;
+  el.tree.scrollTop = 0;
+  renderBar();
+  refresh();
 }
 
 function setOpen(entry, open) {
@@ -203,9 +235,9 @@ function rowHtml(row, index) {
     value = `<input class="json-edit json-edit-value${node.kind === 'string' ? ' json-edit-string' : ''}" spellcheck="false" aria-label="Value" />`;
   } else if (container) {
     value = (entry.open ? '' : `<span class="json-summary">${escapeHtml(summary(node))}</span>`) + `<span class="json-badge">${badge({ ...node, count: entry.count })}</span>`;
-    if (isTableable(entry)) { value += '<button class="json-row-btn" data-act="table" title="Show this list as a table">Table</button>'; }
+    if (isTableable(entry)) { value += '<button class="json-row-btn" data-act="table" title="Filter, sort and query this list, edit it as a table">Show as table</button>'; }
   } else {
-    value = valueHtml(node);
+    value = `<span class="json-value" title="Double-click to edit · right-click for more">${valueHtml(node)}</span>`;
   }
   const expanded = container ? ` aria-expanded="${entry.open}"` : '';
   return `<div class="json-row${entry === selected ? ' selected' : ''}" data-row="${index}" role="treeitem" aria-level="${row.depth + 1}"${expanded} style="padding-left:${pad}px">` +
@@ -269,12 +301,22 @@ function renderBar() {
   });
   el.path.innerHTML = `<span class="json-code">${crumbs.join('')}</span>`;
   let actions = button('copyPath', 'Copy path', 'Copy this path') + button('copyValue', 'Copy value', 'Copy this value as JSON');
+  if (isContainer(entry.node)) { actions += button('expand', 'Expand', 'Open everything below it, a few levels down (*)'); }
+  actions += button('collapse', 'Collapse all', 'Close every list and object');
   if (isTableable(entry)) {
     actions += button('table', 'Show as table', 'Show this list as a table: filter, sort, query it with SQL, save it as CSV or Parquet');
     const every = everyItemPath(entry.path);
     if (every) { actions += button('tableAll', `Table of all: ${pathText(every)}`, 'One table of these lists in every item, each row with the index of its item (parent_index)'); }
   }
   el.actions.innerHTML = actions;
+  renderInfo();
+}
+
+/** The file's size and its root's items, in the bar. */
+function renderInfo() {
+  if (!el.info || !root) { return; }
+  const items = isContainer(root.node) ? ` · ${badge({ ...root.node, count: root.count })}` : '';
+  el.info.textContent = `${formatFileSize(fileSize)}${items}`;
 }
 
 function select(entry) {
@@ -326,9 +368,18 @@ function reveal(path) {
   });
 }
 
-function showNotice(message) {
+/** A notice above the tree: an error, or (`undo`) what was done, with Undo. */
+function showNotice(message, undo = false) {
   if (!el.notice) { return; }
   el.notice.textContent = message;
+  el.notice.classList.toggle('json-notice-info', undo);
+  if (undo) {
+    const button = document.createElement('button');
+    button.className = 'json-link';
+    button.dataset.act = 'undo';
+    button.textContent = 'Undo';
+    el.notice.appendChild(button);
+  }
   el.notice.classList.remove('hidden');
   clearTimeout(noticeTimer);
   noticeTimer = setTimeout(() => el.notice.classList.add('hidden'), NOTICE_MS);
@@ -391,6 +442,7 @@ export function handleJsonMessage(message) {
 
 function onView(message) {
   fileName = message.fileName;
+  fileSize = message.fileSize ?? fileSize;
   tablePath = message.table;
   tableLists = message.tableLists ?? [];
   // A table sent (or the file read again): as the file is
@@ -450,6 +502,9 @@ function onKey(e) {
     case 'Backspace':
       removeEntry(selected);
       break;
+    case '*':
+      expandBelow(selected);
+      break;
     case 'c':
       if (!(e.metaKey || e.ctrlKey)) { return; }
       sendMessage({ type: 'jsonCopyValue', path: selected.path });
@@ -497,6 +552,8 @@ function onBarClick(e) {
   const entry = selected ?? root;
   switch (act) {
     case 'copyPath': sendMessage({ type: 'copyToClipboard', text: pathText(entry.path) }); break;
+    case 'expand': expandBelow(entry); break;
+    case 'collapse': collapseAll(); break;
     case 'copyValue': sendMessage({ type: 'jsonCopyValue', path: entry.path }); break;
     case 'table': showAsTable(entry.path); break;
     case 'tableAll': showAsTable(everyItemPath(entry.path)); break;
@@ -533,7 +590,17 @@ export function initJsonTree() {
   el.tree.addEventListener('click', onTreeClick);
   el.tree.addEventListener('keydown', onKey);
   el.bar.addEventListener('click', onBarClick);
-  el.notice.addEventListener('click', () => el.notice.classList.add('hidden'));
+  el.notice.addEventListener('click', (e) => {
+    if (e.target.closest('[data-act="undo"]')) { sendMessage({ type: 'undo' }); }
+    el.notice.classList.add('hidden');
+  });
+  el.info = document.getElementById('jsonInfo');
+  // Alt+T: the tree, the table (when there is one)
+  document.addEventListener('keydown', (e) => {
+    if (!e.altKey || e.code !== 'KeyT' || e.metaKey || e.ctrlKey) { return; }
+    e.preventDefault();
+    if (view === 'table') { setView('tree'); } else { el.tableBtn.click(); }
+  });
   el.treeBtn.addEventListener('click', () => setView('tree'));
   el.tableBtn.addEventListener('click', () => {
     if (!tablePath) { return; }
@@ -718,7 +785,10 @@ function addInto(entry, index) {
 
 function removeEntry(entry) {
   if (!entry || entry === root) { return; }
-  sendEdit({ op: 'remove', path: entry.path });
+  const path = entry.path;
+  request({ type: 'jsonEdit', op: 'remove', path }, reply => {
+    if (reply.error) { showNotice(reply.error); } else { showNotice(`Deleted ${pathText(path)}.`, true); }
+  });
 }
 
 function parentIsList(entry) {

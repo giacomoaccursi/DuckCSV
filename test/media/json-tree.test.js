@@ -47,7 +47,7 @@ beforeEach(async () => {
   vi.resetModules();
   const dom = new JSDOM(`<body data-readonly="true"><div id="app">
     <div class="toolbar"><button id="jsonTreeBtn">Tree</button><button id="jsonTableBtn">Table</button></div>
-    <div id="jsonBar"><div id="jsonPath"></div><div id="jsonActions"></div><input id="jsonSearch" /></div>
+    <div id="jsonBar"><div id="jsonPath"></div><div id="jsonActions"></div><span id="jsonInfo"></span><input id="jsonSearch" /></div>
     <div id="jsonNotice" class="hidden"></div>
     <div id="jsonResults" class="hidden"></div>
     <div id="jsonTree" tabindex="0"><div class="json-tree-sizer"><div class="json-tree-rows"></div></div></div>
@@ -63,7 +63,7 @@ beforeEach(async () => {
   global.acquireVsCodeApi = () => ({ postMessage: (m) => sent.push(m), getState: () => undefined, setState: () => {} });
   await import('../../media/src/main.js');
   tree = await import('../../media/src/json/json-tree.js');
-  post({ type: 'jsonView', root: ROOT, fileName: 'shop.json', table: null, view: 'tree', reset: true });
+  post({ type: 'jsonView', root: ROOT, fileName: 'shop.json', fileSize: 2048, table: null, view: 'tree', reset: true });
   const first = answer('jsonChildren', { type: 'jsonChildren', from: 0, count: 3, nodes: TOP });
   expect(first).toMatchObject({ path: [], from: 0, limit: tree.PAGE });
 });
@@ -74,7 +74,7 @@ describe('the tree', () => {
     expect(rowTexts()).toEqual([
       'shop.json: 3 keys',
       'name: "shop"',
-      'orders: 450 items Table',
+      'orders: 450 items Show as table',
       'server: {port, tls} 2 keys',
     ]);
     expect(document.getElementById('jsonTableBtn').disabled).toBe(true);
@@ -115,14 +115,14 @@ describe('the tree', () => {
   it('the bar: copy the path or the value, a list as a table, the lists of every item as one', () => {
     click(rowOf('orders'));
     answer('jsonChildren', { type: 'jsonChildren', from: 0, count: 450, nodes: [order(0), order(1)] });
-    expect(barButtons()).toEqual(['Copy path', 'Copy value', 'Show as table']);
+    expect(barButtons()).toEqual(['Copy path', 'Copy value', 'Expand', 'Collapse all', 'Show as table']);
     click([...document.querySelectorAll('#jsonActions button')].find(b => b.textContent === 'Copy path'));
     expect(sent.at(-1)).toEqual({ type: 'copyToClipboard', text: '$.orders' });
 
     click(rowOf('0:'));
     answer('jsonChildren', { type: 'jsonChildren', from: 0, count: 2, nodes: [{ key: 'id', kind: 'number', value: '1' }, { key: 'lines', kind: 'array', count: 3, itemKind: 'object' }] });
     click(rowOf('lines'));
-    expect(barButtons()).toEqual(['Copy path', 'Copy value', 'Show as table', 'Table of all: $.orders[*].lines']);
+    expect(barButtons()).toEqual(['Copy path', 'Copy value', 'Expand', 'Collapse all', 'Show as table', 'Table of all: $.orders[*].lines']);
     click([...document.querySelectorAll('#jsonActions button')].at(-1));
     expect(sent.at(-1)).toEqual({ type: 'jsonShowTable', path: ['orders', '*', 'lines'] });
     // The table's view at once (its loading screen); the extension sends the table
@@ -313,6 +313,60 @@ describe('changing the file from the tree', () => {
     post({ type: 'jsonEdited', refresh: [], reset: false, select: ['name'], replaced: false });
     click(document.getElementById('jsonTableBtn'));
     expect(sent.at(-1)).toEqual({ type: 'jsonShowTable', path: ['orders'] });
+  });
+});
+
+describe('finding your way', () => {
+  const barButton = (label) => [...document.querySelectorAll('#jsonActions button')].find(b => b.textContent === label);
+
+  it("the bar says the file's size and its root's size", () => {
+    expect(document.getElementById('jsonInfo').textContent).toBe('2.0 KB · 3 keys');
+  });
+
+  it('Expand opens everything below, a page each; Collapse all closes it', () => {
+    const before = sent.length;
+    click(barButton('Expand'));
+    const asked = sent.slice(before).filter(m => m.type === 'jsonChildren').map(m => m.path);
+    expect(asked).toEqual([['orders'], ['server']]);
+    answer('jsonChildren', { type: 'jsonChildren', from: 0, count: 2, nodes: [{ key: 'port', kind: 'number', value: '80' }, { key: 'tls', kind: 'object', count: 1, keys: ['on'] }] });
+    // What it read is opened in turn
+    expect(sent.at(-1)).toMatchObject({ type: 'jsonChildren', path: ['server', 'tls'] });
+    click(barButton('Collapse all'));
+    expect(rowTexts()).toHaveLength(4);
+  });
+
+  it('Alt+T switches to the table there is, and back', () => {
+    post({ type: 'jsonView', root: ROOT, fileName: 'shop.json', table: ['orders'], view: 'tree', reset: false });
+    document.dispatchEvent(new window.KeyboardEvent('keydown', { code: 'KeyT', key: 't', altKey: true, bubbles: true }));
+    expect(document.body.dataset.jsonView).toBe('table');
+    document.dispatchEvent(new window.KeyboardEvent('keydown', { code: 'KeyT', key: 't', altKey: true, bubbles: true }));
+    expect(document.body.dataset.jsonView).toBe('tree');
+  });
+
+  it('a value deleted is said, with Undo', () => {
+    click(rowOf('name'));
+    key('Delete');
+    answer('jsonEdit', { type: 'jsonEdited', refresh: [], reset: true, select: [], replaced: false, tableKept: false });
+    const notice = document.getElementById('jsonNotice');
+    expect(notice.textContent).toBe('Deleted $.name.Undo');
+    click(notice.querySelector('[data-act="undo"]'));
+    expect(sent.at(-1)).toEqual({ type: 'undo' });
+    expect(notice.classList.contains('hidden')).toBe(true);
+  });
+
+  it("the shortcuts list the tree's keys, then the table's", async () => {
+    const btn = document.createElement('button');
+    btn.id = 'shortcutsBtn';
+    document.body.appendChild(btn);
+    const { bindShortcutsButton } = await import('../../media/src/ui/shortcuts-overlay.js');
+    bindShortcutsButton();
+    btn.click();
+    expect([...document.querySelectorAll('.shortcuts-section')].map(s => s.textContent)).toEqual(['Tree', 'Table']);
+    expect(document.querySelector('.shortcuts-desc').textContent).toBe('Move');
+  });
+
+  it('a value says how to edit it', () => {
+    expect(rowOf('name').querySelector('.json-value').title).toBe('Double-click to edit · right-click for more');
   });
 });
 

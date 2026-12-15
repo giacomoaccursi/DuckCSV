@@ -28,6 +28,21 @@ const SHORTCUTS = [
   { keys: 'Double-click column border', desc: 'Fit the column to its content' },
 ];
 
+/** A JSON file's tree (media/src/json/json-tree.js). */
+const TREE_SHORTCUTS = [
+  { keys: '↑ ↓  Home End', desc: 'Move' },
+  { keys: '→ ←', desc: 'Open, close (or go to the list or object it is in)' },
+  { keys: 'Enter', desc: 'Edit a value; open or close a list or object' },
+  { keys: 'F2  Double-click', desc: 'Edit the value' },
+  { keys: `${SHIFT} F2  Double-click key`, desc: 'Rename the key' },
+  { keys: 'Delete', desc: 'Delete the value (Undo puts it back)' },
+  { keys: 'Right-click', desc: 'Edit as JSON, add, insert, duplicate, show as table' },
+  { keys: '*', desc: 'Open everything below the value selected' },
+  { keys: `${MOD} C`, desc: 'Copy the value' },
+  { keys: `${IS_MAC ? '⌥' : 'Alt'} T`, desc: 'Switch between the tree and the table' },
+  { keys: `${MOD} S  ${MOD} Z  ${MOD} ${SHIFT} Z`, desc: 'Save, undo, redo (the tree and the table alike)' },
+];
+
 let overlay = null;
 
 export function bindShortcutsButton() {
@@ -49,10 +64,29 @@ function showOverlay() {
   title.textContent = 'Keyboard Shortcuts';
   overlay.appendChild(title);
 
+  // A JSON file: the tree's keys, then the table's
+  const json = !!document.getElementById('jsonTree');
+  if (json) { appendList(overlay, 'Tree', TREE_SHORTCUTS); }
+  appendList(overlay, json ? 'Table' : '', SHORTCUTS);
+  document.body.appendChild(overlay);
+
+  // Close on click outside
+  setTimeout(() => {
+    document.addEventListener('mousedown', handleOutsideClick);
+  }, 0);
+}
+
+function appendList(parent, heading, shortcuts) {
+  if (heading) {
+    const section = document.createElement('div');
+    section.className = 'shortcuts-section';
+    section.textContent = heading;
+    parent.appendChild(section);
+  }
   const list = document.createElement('div');
   list.className = 'shortcuts-list';
 
-  for (const { keys, desc } of SHORTCUTS) {
+  for (const { keys, desc } of shortcuts) {
     const row = document.createElement('div');
     row.className = 'shortcuts-row';
 
@@ -69,13 +103,7 @@ function showOverlay() {
     list.appendChild(row);
   }
 
-  overlay.appendChild(list);
-  document.body.appendChild(overlay);
-
-  // Close on click outside
-  setTimeout(() => {
-    document.addEventListener('mousedown', handleOutsideClick);
-  }, 0);
+  parent.appendChild(list);
 }
 
 function closeOverlay() {

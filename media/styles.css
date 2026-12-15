@@ -1194,6 +1194,8 @@ body.selecting {
 
 /* Shortcuts Overlay */
 .shortcuts-overlay {
+    max-height: 90vh;
+    overflow-y: auto;
     position: fixed;
     top: 50%;
     left: 50%;
@@ -1907,4 +1909,29 @@ body[data-json-view="tree"] #stats {
     background-color: var(--vscode-button-background);
     color: var(--vscode-button-foreground);
     border-color: var(--vscode-button-background);
+}
+
+.shortcuts-section {
+    margin: 12px 0 6px;
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    color: var(--fg-secondary);
+}
+
+.json-info {
+    color: var(--fg-secondary);
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.json-notice.json-notice-info {
+    background-color: var(--vscode-editorWidget-background, var(--bg-secondary));
+    border-bottom: 1px solid var(--border-color);
+    cursor: default;
+}
+
+.json-notice .json-link {
+    margin-left: 10px;
+    font-style: normal;
 }

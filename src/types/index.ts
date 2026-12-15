@@ -147,7 +147,7 @@ export type ExtensionMessage =
   | { type: 'cellValue'; data: { rowid: number; columnIndex: number; text: string | null; json?: string } }
   | { type: 'selectionStatsResult'; data: SelectionStatsPayload }
   // A JSON file's tree (see JsonPreview)
-  | { type: 'jsonView'; root: JsonNode; fileName: string; table: JsonPath | null; tableLists?: JsonPath[]; view?: 'tree' | 'table'; reset: boolean }
+  | { type: 'jsonView'; root: JsonNode; fileName: string; fileSize?: number; table: JsonPath | null; tableLists?: JsonPath[]; view?: 'tree' | 'table'; reset: boolean }
   | { type: 'jsonChildren'; requestId: number; from: number; count: number; nodes: JsonNode[] }
   | { type: 'jsonRevealed'; requestId: number; path: JsonPath; levels: { from: number; count: number; nodes: JsonNode[] }[] }
   | { type: 'jsonSearchResult'; requestId: number; matches: JsonMatch[]; more: boolean }
