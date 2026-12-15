@@ -19,7 +19,3 @@ export function fileFormat(path: string): FileFormat {
   return JSON_EXTENSIONS.includes(extension) ? 'json' : 'csv';
 }
 
-/** Files shown but never written: a copy is saved in another format. */
-export function isReadOnlyFormat(path: string): boolean {
-  return fileFormat(path) === 'json';
-}

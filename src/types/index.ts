@@ -153,7 +153,7 @@ export type ExtensionMessage =
   | { type: 'jsonSearchResult'; requestId: number; matches: JsonMatch[]; more: boolean }
   | { type: 'jsonFailed'; requestId?: number; message: string }
   // A change made in the tree (or undone): the list or object to read again, what to select
-  | { type: 'jsonEdited'; requestId?: number; refresh: JsonPath; reset: boolean; drop?: string | number; select: JsonPath; root?: JsonNode; replaced: boolean }
+  | { type: 'jsonEdited'; requestId?: number; refresh: JsonPath; reset: boolean; drop?: string | number; select: JsonPath; root?: JsonNode; replaced: boolean; tableKept: boolean }
   | { type: 'jsonValueText'; requestId: number; text: string };
 
 // ─── Messages: Webview → Extension ──────────────────────────────────────────

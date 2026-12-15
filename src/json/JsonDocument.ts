@@ -458,6 +458,19 @@ export class JsonDocument {
     return this.change(ref.start + 1, ref.start + 1, item, ref.start);
   }
 
+  /**
+   * Give the object at `path` the value `json` under `key`: the key's value
+   * replaced, or the key added at its end (none for null: a key missing
+   * reads as null). The changes made (none or one).
+   */
+  async setKey(path: JsonPath, key: string, json: string): Promise<JsonEdit[]> {
+    const ref = await this.resolve(path);
+    if (ref.kind !== 'object') { throw new Error(`${pathText(path)} is not an object: change it in the tree.`); }
+    if (await this.findKey(ref, key)) { return [await this.setValue([...path, key], json)]; }
+    if (json.trim() === 'null') { return []; }
+    return [await this.insert(path, Number.MAX_SAFE_INTEGER, json, key)];
+  }
+
   /** Insert a copy of the item `path` leads to (in a list) after it. */
   async duplicate(path: JsonPath): Promise<JsonEdit> {
     const parentPath = path.slice(0, -1);
@@ -555,7 +568,8 @@ export class JsonDocument {
   private async indexIn(parent: Ref, path: JsonPath): Promise<number> {
     const last = path[path.length - 1];
     if (typeof last === 'number') {
-      if ((parent.kind === 'array' || parent.kind === 'lines') && last >= 0 && last < (await this.scanOf(parent)).count) { return last; }
+      // (read up to it only: rows deleted from the last one up read little)
+      if ((parent.kind === 'array' || parent.kind === 'lines') && last >= 0 && (await this.page(parent, last, 1))[0]?.index === last) { return last; }
     } else {
       const item = await this.findKey(parent, last);
       if (item) { return item.index; }

@@ -286,6 +286,15 @@ describe('changing the file from the tree', () => {
     expect(document.querySelector('.json-dialog-title').textContent).toBe('Edit $.server as JSON');
   });
 
+  it("in the table: a change made from it keeps it; one undone from the tree reads it again", () => {
+    post({ type: 'jsonView', root: ROOT, fileName: 'shop.json', table: ['orders'], view: 'table', reset: false });
+    const before = sent.length;
+    post({ type: 'jsonEdited', refresh: ['orders', 0], reset: true, select: ['orders', 0, 'id'], replaced: false, tableKept: true });
+    expect(sent.slice(before).some(m => m.type === 'jsonShowTable')).toBe(false);
+    post({ type: 'jsonEdited', refresh: [], reset: true, select: [], replaced: false, tableKept: false });
+    expect(sent.slice(before).filter(m => m.type === 'jsonShowTable')).toEqual([{ type: 'jsonShowTable', path: ['orders'] }]);
+  });
+
   it("a table shown before a change is read again when shown", () => {
     post({ type: 'jsonView', root: ROOT, fileName: 'shop.json', table: ['orders'], view: 'tree', reset: false });
     post({ type: 'jsonEdited', refresh: [], reset: false, select: ['name'], replaced: false });

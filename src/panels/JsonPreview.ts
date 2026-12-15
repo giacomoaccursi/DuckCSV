@@ -10,6 +10,7 @@ import { tmpdir } from 'os';
 import { basename, extname, join } from 'path';
 import { JsonDocument, JsonEdit, JsonNode, JsonPath } from '../json/JsonDocument';
 import { ExtensionMessage, WebviewMessage } from '../types';
+import { Command } from '../services/CommandHistory';
 
 /** The most search results sent. */
 const SEARCH_MAX = 200;
@@ -23,7 +24,10 @@ const EDIT_MAX = 4 << 20;
 
 /** A change, and what of the tree to read again after it (or after undoing it). */
 interface Change {
-  edit: JsonEdit;
+  /** The file's bytes changed, in order. */
+  edits: JsonEdit[];
+  /** Made from the table: its command (done, undone and redone with the edits), while that table is shown. */
+  table?: Command;
   /** The list or object whose items changed. */
   refresh: JsonPath;
   /** Its items' places changed (items added or removed). */
@@ -61,6 +65,7 @@ export class JsonPreview {
     this.doc = undefined;
     this.searches++;
     await old?.close().catch(() => { /* already closed */ });
+    this.forgetTable();
     this.changes = [];
     this.done = 0;
     this.savedAt = 0;
@@ -166,60 +171,99 @@ export class JsonPreview {
     let change: Change;
     switch (message.op) {
       case 'set':
-        change = { edit: await doc.setValue(path, message.value ?? ''), refresh: parent, reset: path.length === 0, drop: last, select: path };
+        change = { edits: [await doc.setValue(path, message.value ?? '')], refresh: parent, reset: path.length === 0, drop: last, select: path };
         break;
       case 'rename': {
         const key = message.key ?? '';
         if (key === last) { return; }
-        change = { edit: await doc.renameKey(path, key), refresh: parent, reset: false, drop: last, select: [...parent, key] };
+        change = { edits: [await doc.renameKey(path, key)], refresh: parent, reset: false, drop: last, select: [...parent, key] };
         break;
       }
       case 'remove': {
         const { count } = await doc.children(parent, 0, 0);
         const index = typeof last === 'number' ? Math.min(last, count - 2) : undefined;
-        change = { edit: await doc.remove(path), refresh: parent, reset: true, select: index !== undefined && index >= 0 ? [...parent, index] : parent };
+        change = { edits: [await doc.remove(path)], refresh: parent, reset: true, select: index !== undefined && index >= 0 ? [...parent, index] : parent };
         break;
       }
       case 'insert': {
         const { count } = await doc.children(path, 0, 0);
         const index = Math.max(0, Math.min(message.index ?? count, count));
         const edit = await doc.insert(path, index, message.value ?? '', message.key);
-        change = { edit, refresh: path, reset: message.key === undefined, select: [...path, message.key ?? index] };
+        change = { edits: [edit], refresh: path, reset: message.key === undefined, select: [...path, message.key ?? index] };
         break;
       }
       case 'duplicate':
-        change = { edit: await doc.duplicate(path), refresh: parent, reset: true, select: [...parent, (last as number) + 1] };
+        change = { edits: [await doc.duplicate(path)], refresh: parent, reset: true, select: [...parent, (last as number) + 1] };
         break;
     }
+    await this.record(change, message.requestId);
+  }
+
+  /**
+   * A change made from the table: `make` changes the file (each edit pushed
+   * to `done` as it is made: all are undone if one fails), the table's
+   * `command` having changed the table already.
+   */
+  async fromTable(
+    make: (doc: JsonDocument, done: JsonEdit[]) => Promise<void>,
+    command: Command, refresh: JsonPath, select: JsonPath
+  ): Promise<void> {
+    const doc = this.document();
+    const edits: JsonEdit[] = [];
+    try {
+      await make(doc, edits);
+    } catch (error) {
+      for (const edit of [...edits].reverse()) { await doc.undo(edit); }
+      throw error;
+    }
+    if (edits.length === 0) { return; }
+    await this.record({ edits, table: command, refresh, reset: true, select });
+  }
+
+  private async record(change: Change, requestId?: number): Promise<void> {
     // A change after undoing: what was undone can't be redone
-    this.changes.splice(this.done);
+    for (const undone of this.changes.splice(this.done)) { await undone.table?.dispose?.(); }
     if (this.savedAt !== undefined && this.savedAt > this.done) { this.savedAt = undefined; }
     this.changes.push(change);
     this.done++;
-    await this.changed(change, message.requestId, change.select);
+    await this.changed(change, requestId, change.select);
   }
 
-  /** Undo the last change (or redo the last undone); false: there was none. */
-  async step(direction: 'undo' | 'redo'): Promise<boolean> {
+  /** The table was loaded again: the changes made from the old one no longer change it. */
+  forgetTable(): void {
+    for (const change of this.changes) {
+      change.table?.dispose?.().catch(() => { /* best effort */ });
+      change.table = undefined;
+    }
+  }
+
+  /** Undo the last change (or redo the last undone): the change, if there was one. */
+  async step(direction: 'undo' | 'redo'): Promise<Change | undefined> {
     const doc = this.document();
     if (direction === 'undo') {
-      if (this.done === 0) { return false; }
+      if (this.done === 0) { return undefined; }
       const change = this.changes[--this.done];
-      await doc.undo(change.edit);
+      for (const edit of [...change.edits].reverse()) { await doc.undo(edit); }
+      await change.table?.undo();
       await this.changed({ ...change, reset: true }, undefined, change.select.length > change.refresh.length ? change.refresh : change.select);
-    } else {
-      if (this.done === this.changes.length) { return false; }
-      const change = this.changes[this.done++];
-      await doc.redo(change.edit);
-      await this.changed({ ...change, reset: true }, undefined, change.select);
+      return change;
     }
-    return true;
+    if (this.done === this.changes.length) { return undefined; }
+    const change = this.changes[this.done++];
+    for (const edit of change.edits) { await doc.redo(edit); }
+    await change.table?.execute();
+    await this.changed({ ...change, reset: true }, undefined, change.select);
+    return change;
   }
 
   /** Tell the tree what changed, and the panel whether there are changes to save. */
   private async changed(change: Change, requestId: number | undefined, select: JsonPath): Promise<void> {
-    const root = change.edit.root || change.refresh.length === 0 ? await this.document().rootNode() : undefined;
-    this.post({ type: 'jsonEdited', requestId, refresh: change.refresh, reset: change.reset, drop: change.drop, select, root, replaced: change.edit.root });
+    const replaced = change.edits.some(edit => edit.root);
+    const root = replaced || change.refresh.length === 0 ? await this.document().rootNode() : undefined;
+    this.post({
+      type: 'jsonEdited', requestId, refresh: change.refresh, reset: change.reset, drop: change.drop, select, root, replaced,
+      tableKept: change.table !== undefined,
+    });
     this.onChange(this.dirty);
   }
 

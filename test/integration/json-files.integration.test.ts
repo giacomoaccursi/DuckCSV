@@ -126,25 +126,94 @@ describe('JSON files', () => {
     expect(panel.last('error').message).not.toMatch(/SELECT|duckcsv-/);
   });
 
-  it("the table is read-only (the file is changed in its tree); Save saves the tree's changes", async () => {
-    const panel = await preview('ro.json', '[{"a": 1}]');
-    expect(panel.webview.html).toContain('data-readonly="true"');
-    expect(panel.webview.html).toContain('id="saveBtn"');
-    expect(panel.webview.html).toContain('id="saveAsBtn"');
-    for (const message of [
-      { type: 'editCell', rowid: 0, columnIndex: 0, value: '2' }, { type: 'addRow' },
-      { type: 'addRowAt', rowid: 0, position: 'above' }, { type: 'deleteRow', rowid: 0 },
-      { type: 'deleteRows', rowids: [0] },
-    ]) {
-      panel.messages.length = 0;
-      await panel.send(message);
-      expect(panel.last('error').message).toBe('The table of ro.json is read-only: change the file in its tree (Tree), or use Save As to make a CSV or Parquet copy.');
-    }
-    // Nothing changed: Save writes the same bytes
-    await panel.send({ type: 'save' });
-    expect(panel.last('saved')).toBeDefined();
-    expect(readFileSync(join(tmp, 'ro.json'), 'utf8')).toBe('[{"a": 1}]');
-    expect((await engine.query('SELECT * EXCLUDE (__duckcsv_row_id, __duckcsv_row_pos) FROM ro')).rows).toEqual([['1']]);
+  describe('changed from the table', () => {
+    const list = '[\n  {"id": 1, "name": "Ann", "city": "Rome"},\n  {"id": 2, "name": "Bob"}\n]\n';
+    const saved = async (panel: FakeWebviewPanel, name: string) => {
+      await panel.send({ type: 'save' });
+      return readFileSync(join(tmp, name), 'utf8');
+    };
+
+    it('a cell changes that key of that item, and only it; a key the item lacks is added', async () => {
+      const panel = await preview('people.json', list);
+      expect(panel.webview.html).not.toContain('data-readonly');
+      expect(panel.webview.html).toContain('id="saveBtn"');
+      await panel.send({ type: 'editCell', rowid: 1, columnIndex: 1, value: 'Robert "Bob"' });
+      expect(panel.last('cellEditConfirm').data).toMatchObject({ rowid: 1, columnIndex: 1, value: 'Robert "Bob"' });
+      expect(panel.last('jsonEdited')).toMatchObject({ refresh: [1], select: [1, 'name'], tableKept: true });
+      await panel.send({ type: 'editCell', rowid: 0, columnIndex: 0, value: '10' });
+      await panel.send({ type: 'editCell', rowid: 1, columnIndex: 2, value: 'Bari' });
+      expect(created[created.length - 1].title).toBe('● people.json');
+      expect(await saved(panel, 'people.json')).toBe(
+        '[\n  {"id": 10, "name": "Ann", "city": "Rome"},\n  {"id": 2, "name": "Robert \\"Bob\\"", "city": "Bari"}\n]\n'
+      );
+    });
+
+    it('text in a column of numbers: a string in the file; its numbers stay numbers', async () => {
+      const panel = await preview('people.json', list);
+      await panel.send({ type: 'editCell', rowid: 0, columnIndex: 0, value: 'A-1' });
+      expect(panel.last('cellEditConfirm').data.columnTypes[0]).toBe('VARCHAR');
+      await panel.send({ type: 'editCell', rowid: 1, columnIndex: 0, value: '7' });
+      expect(await saved(panel, 'people.json')).toBe(list.replace('"id": 1', '"id": "A-1"').replace('"id": 2', '"id": 7'));
+    });
+
+    it('a value its column refuses changes nothing', async () => {
+      const panel = await preview('nested.json', '[{"o": {"x": 1}}]');
+      await panel.send({ type: 'editCell', rowid: 0, columnIndex: 0, value: '{not json' });
+      expect(panel.last('cellEditRejected')).toBeDefined();
+      expect(created[created.length - 1].title).toBe('nested.json');
+      await panel.send({ type: 'editCell', rowid: 0, columnIndex: 0, value: '{"x": 2}' });
+      expect(await saved(panel, 'nested.json')).toBe('[{"o": {"x":2}}]');
+    });
+
+    it('rows added and deleted: items added and removed at their places', async () => {
+      const panel = await preview('people.json', list);
+      await panel.send({ type: 'addRowAt', rowid: 0, position: 'below' });
+      await panel.send({ type: 'addRow' });
+      expect(panel.last('rowMutation').data.totalRows).toBe(4);
+      await panel.send({ type: 'deleteRows', rowids: [0] });
+      expect(await saved(panel, 'people.json')).toBe('[\n  {},\n  {"id": 2, "name": "Bob"},\n  {}\n]\n');
+    });
+
+    it("undo and redo change the table and the file back together", async () => {
+      const panel = await preview('people.json', list);
+      await panel.send({ type: 'editCell', rowid: 0, columnIndex: 1, value: 'Anna' });
+      await panel.send({ type: 'deleteRows', rowids: [1] });
+      await panel.send({ type: 'undo' });
+      expect(panel.last('rowMutation').data.totalRows).toBe(2);
+      await panel.send({ type: 'undo' });
+      expect(panel.last('cellEditConfirm').data).toMatchObject({ rowid: 0, columnIndex: 1, value: 'Ann' });
+      expect(created[created.length - 1].title).toBe('people.json');
+      await panel.send({ type: 'redo' });
+      expect(await saved(panel, 'people.json')).toBe(list.replace('"Ann"', '"Anna"'));
+    });
+
+    it("an NDJSON file's lines are its rows", async () => {
+      const panel = await preview('log.ndjson', '{"a":1}\n{"a":2}\n');
+      await panel.send({ type: 'editCell', rowid: 1, columnIndex: 0, value: '20' });
+      await panel.send({ type: 'addRow' });
+      expect(await saved(panel, 'log.ndjson')).toBe('{"a":1}\n{"a":20}\n{}\n');
+    });
+
+    it("a list's items: the table of an API's response changes its list", async () => {
+      const panel = await preview('api.json', '{"status": "ok", "results": [{"id": 1}, {"id": 2}]}');
+      await panel.send({ type: 'jsonShowTable', path: ['results'] });
+      await panel.send({ type: 'editCell', rowid: 1, columnIndex: 0, value: '5' });
+      expect(await saved(panel, 'api.json')).toBe('{"status": "ok", "results": [{"id": 1}, {"id": 5}]}');
+    });
+
+    it("read-only: the lists of every item put together, and a query's result", async () => {
+      const panel = await preview('orders.json', '[{"id": 1, "lines": [{"q": 1}]}, {"id": 2, "lines": [{"q": 2}]}]');
+      await panel.send({ type: 'executeQuery', sql: 'SELECT * FROM orders', mode: 'inline' });
+      await panel.send({ type: 'editCell', rowid: 0, columnIndex: 0, value: '9' });
+      expect(panel.last('error').message).toMatch(/query's result is read-only/);
+      await panel.send({ type: 'clearQuery' });
+      await panel.send({ type: 'jsonShowTable', path: ['*', 'lines'] });
+      await panel.send({ type: 'editCell', rowid: 0, columnIndex: 1, value: '9' });
+      expect(panel.last('error').message).toBe('The table of $[*].lines puts together the lists of every item: it is read-only. Change them in the tree, or show one of them as a table.');
+      await panel.send({ type: 'deleteRows', rowids: [0] });
+      expect(panel.last('error').message).toMatch(/puts together the lists of every item/);
+      expect(created[created.length - 1].title).toBe('orders.json');
+    });
   });
 
   it("a CSV's preview is still editable", async () => {
@@ -186,7 +255,7 @@ describe('JSON files', () => {
     it('never over the JSON file itself', async () => {
       const panel = await preview('s.json', content);
       await saveAs(panel, 'csv', 's.json');
-      expect(panel.last('error').message).toMatch(/read-only/);
+      expect(panel.last('error').message).toBe('Save As writes the table as a CSV or Parquet file, not over s.json: use Save to save the JSON file.');
       expect(readFileSync(join(tmp, 's.json'), 'utf8')).toBe(content);
     });
   });

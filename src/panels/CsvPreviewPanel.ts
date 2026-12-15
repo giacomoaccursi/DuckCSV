@@ -20,7 +20,7 @@ import { WebviewMessage, DataPagePayload, RowMutationPayload } from '../types';
 import { buildPreviewHtml } from './buildPreviewHtml';
 import { BasePanel } from './BasePanel';
 import { log } from '../shared/log';
-import { fileFormat, isReadOnlyFormat } from '../shared/fileFormat';
+import { fileFormat } from '../shared/fileFormat';
 import { JsonPreview } from './JsonPreview';
 import { JsonNode, JsonPath, pathText } from '../json/JsonDocument';
 
@@ -32,8 +32,6 @@ const KEEP_MY_CHANGES = 'Keep My Changes';
 const OVERWRITE = 'Overwrite';
 const SAVE_ANYWAY = 'Save Anyway';
 
-/** Messages that change the table or its file (refused for a read-only one). */
-const CHANGES = new Set<WebviewMessage['type']>(['editCell', 'addRow', 'addRowAt', 'deleteRow', 'deleteRows', 'save']);
 
 export class CsvPreviewPanel extends BasePanel {
   private static readonly viewType = 'csvPreview';
@@ -110,7 +108,7 @@ export class CsvPreviewPanel extends BasePanel {
     // one between previews let mutations in one panel touch another's view.
     const tableManager = new TableManager(services.engine);
     const json = fileFormat(uri.fsPath) === 'json';
-    super(panel, extensionUri, tableManager, services.engine, defaultSidePanelOpener, buildPreviewHtml(panel.webview, extensionUri, isReadOnlyFormat(uri.fsPath), json));
+    super(panel, extensionUri, tableManager, services.engine, defaultSidePanelOpener, buildPreviewHtml(panel.webview, extensionUri, false, json));
     this.tableExporter = new TableExporter(services.engine, tableManager);
     this.currentUri = uri;
     if (json) { this.json = new JsonPreview(uri.fsPath, message => this.postMessage(message), dirty => this.jsonChanged(dirty)); }
@@ -165,18 +163,8 @@ export class CsvPreviewPanel extends BasePanel {
     return file?.format === 'parquet' ? `Parquet · ${file.parquet?.compression ?? 'ZSTD'}` : undefined;
   }
 
-  /** Shown, never written: a JSON file (see isReadOnlyFormat). */
-  private get readOnly(): boolean {
-    return isReadOnlyFormat(this.currentUri.fsPath);
-  }
-
-  private readOnlyError(): Error {
-    if (this.json) { return new Error(`The table of ${this.fileName} is read-only: change the file in its tree (Tree), or use Save As to make a CSV or Parquet copy.`); }
-    return new Error(`${this.fileName} is read-only in DuckCSV: use Save As to make a CSV or Parquet copy.`);
-  }
-
   protected async handleSubclassMessage(message: WebviewMessage): Promise<boolean> {
-    // A JSON file is changed from its tree (its table is read-only)
+    // A JSON file: changed from its tree and from its table, both changes in the file's history
     if (this.json) {
       const json = this.json;
       switch (message.type) {
@@ -186,19 +174,30 @@ export class CsvPreviewPanel extends BasePanel {
         case 'undo':
         case 'redo': {
           const direction = message.type;
-          await this.serialize(() => json.step(direction).then(() => undefined, error => this.postError(error)));
+          await this.serialize(() => this.stepJson(direction));
           return true;
         }
         case 'jsonEdit':
           await this.serialize(() => json.handle(message).then(() => undefined));
           return true;
+        case 'editCell':
+          await this.serialize(() => this.jsonEditCell(message.rowid, message.columnIndex, message.value));
+          return true;
+        case 'addRow':
+          await this.serialize(() => this.jsonAddRow());
+          return true;
+        case 'addRowAt':
+          await this.serialize(() => this.jsonAddRow({ rowid: message.rowid, position: message.position }));
+          return true;
+        case 'deleteRow':
+          await this.serialize(() => this.jsonDeleteRows({ type: 'deleteRows', rowids: [message.rowid] }));
+          return true;
+        case 'deleteRows':
+          await this.serialize(() => this.jsonDeleteRows(message));
+          return true;
       }
+      if (await json.handle(message)) { return true; }
     }
-    if (this.readOnly && CHANGES.has(message.type)) {
-      this.postError(this.readOnlyError());
-      return true;
-    }
-    if (this.json && await this.json.handle(message)) { return true; }
     switch (message.type) {
       case 'ready':
         await this.loadDocument('open');
@@ -312,7 +311,10 @@ export class CsvPreviewPanel extends BasePanel {
 
   private async doExport(outputPath: string, compression?: string): Promise<void> {
     const toSource = await samePath(outputPath, this.currentUri.fsPath);
-    if (toSource && this.readOnly) { this.postError(this.readOnlyError()); return; }
+    if (toSource && this.json) {
+      this.postError(new Error(`Save As writes the table as a CSV or Parquet file, not over ${this.fileName}: use Save to save the JSON file.`));
+      return;
+    }
     if (toSource && !(await this.confirmOverwriteSource())) { return; }
 
     // A copy follows its extension (.tsv → tabs); saving in place keeps the file's delimiter
@@ -493,6 +495,140 @@ export class CsvPreviewPanel extends BasePanel {
     }
   }
 
+  /** Undo or redo the JSON file's last change; one made from the table changes it back too. */
+  private async stepJson(direction: 'undo' | 'redo'): Promise<void> {
+    try {
+      const change = await this.json!.step(direction);
+      const command = change?.table;
+      if (!command) { return; }
+      if (command instanceof EditCellCommand) {
+        await this.confirmCell(command.rowid, command.columnIndex);
+      } else {
+        this.postMessage({ type: 'rowMutation', data: await this.rowCounts() });
+      }
+    } catch (error: unknown) {
+      this.postError(error);
+    }
+  }
+
+  /**
+   * The list the table shows, to change from it: not a query's result, nor
+   * the lists of every item (a table of several lists).
+   */
+  private jsonTablePath(): JsonPath {
+    if (this.inlineQuery.isActive()) {
+      throw new Error("A query's result is read-only: clear the query to change the table (and the file).");
+    }
+    const path = this.jsonTable;
+    if (!path) { throw new Error('No list of the file is shown as the table.'); }
+    if (path.includes('*')) {
+      throw new Error(`The table of ${pathText(path)} puts together the lists of every item: it is read-only. Change them in the tree, or show one of them as a table.`);
+    }
+    return path;
+  }
+
+  /** The value of a cell, as the JSON to write in the file (`typed`: what was typed, kept as written). */
+  private async cellJson(rowid: number, columnIndex: number, typed: string): Promise<string> {
+    const meta = this.tableManager.getTableMeta(this.tableName)!;
+    const type = (meta.columnTypes[columnIndex] ?? '').toUpperCase();
+    if (isNestedType(type)) {
+      const json = await this.tableManager.getCellJson(this.tableName, rowid, columnIndex);
+      return json ? json : 'null';
+    }
+    const { text } = await this.tableManager.getCellValue(this.tableName, rowid, columnIndex);
+    if (text === null) { return 'null'; }
+    // A column of numbers or booleans (text written in it made it a text column:
+    // its numbers and booleans stay numbers and booleans in the file)
+    const types = `${type} ${(meta.originalTypes[columnIndex] ?? '').toUpperCase()}`;
+    const number = /^-?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?$/;
+    if (/INT|DOUBLE|FLOAT|REAL|DECIMAL|NUMERIC/.test(types) && number.test(typed.trim())) { return typed.trim(); }
+    if (/BOOLEAN/.test(types) && /^(true|false)$/i.test(text)) { return text.toLowerCase(); }
+    if (type === 'JSON') {
+      try { JSON.parse(typed); return typed.trim(); } catch { return JSON.stringify(typed); }
+    }
+    // Text, dates and times: as typed (a date stays written as it was typed)
+    return JSON.stringify(typed);
+  }
+
+  /** A cell changed in the table: in the table, and in the file (that key of that item). */
+  private async jsonEditCell(rowid: number, columnIndex: number, value: string): Promise<void> {
+    let previous = '';
+    try {
+      previous = await this.tableManager.getCellText(this.tableName, rowid, columnIndex);
+      const path = this.jsonTablePath();
+      const key = this.tableManager.getTableMeta(this.tableName)!.headers[columnIndex];
+      const command = new EditCellCommand(this.tableManager, this.tableName, rowid, columnIndex, value);
+      await command.execute();
+      try {
+        const place = (await this.tableManager.rowPlaces(this.tableName, [rowid])).get(rowid)!;
+        const json = await this.cellJson(rowid, columnIndex, value);
+        await this.json!.fromTable(async (doc, done) => { done.push(...await doc.setKey([...path, place], key, json)); }, command, [...path, place], [...path, place, key]);
+      } catch (error) {
+        await command.undo();
+        throw error;
+      }
+      await this.confirmCell(rowid, columnIndex, value);
+    } catch (error: unknown) {
+      this.rejectEdit(rowid, columnIndex, previous, error);
+    }
+  }
+
+  /** A row added to the table: an empty object added to the list, at the row's place. */
+  private async jsonAddRow(at?: { rowid: number; position: 'above' | 'below' }): Promise<void> {
+    try {
+      const path = this.jsonTablePath();
+      if (at) {
+        const { sort, filters, searchTerm } = this.viewState;
+        if (sort.direction !== 'none' || Object.values(filters).some(v => v.length > 0) || searchTerm) {
+          throw new Error('Rows can be inserted above or below only in the file order: clear the sort, filters and search first (or add the row at the end).');
+        }
+      } else {
+        // Appending clears filters/search so the new row is visible
+        this.viewState.applyFilters({});
+        this.viewState.applySearch('');
+      }
+      const command = new InsertRowCommand(this.tableManager, this.tableName, at);
+      await command.execute();
+      try {
+        const id = command.rowids[0];
+        const place = (await this.tableManager.rowPlaces(this.tableName, [id])).get(id)!;
+        await this.json!.fromTable(async (doc, done) => { done.push(await doc.insert(path, place, '{}')); }, command, path, [...path, place]);
+      } catch (error) {
+        await command.undo();
+        throw error;
+      }
+      this.postMessage({ type: 'rowMutation', data: await this.rowCounts() });
+    } catch (error: unknown) {
+      this.postError(error);
+    }
+  }
+
+  /** Rows deleted from the table: their items removed from the list. */
+  private async jsonDeleteRows({ rowids, startRow, endRow }: Extract<WebviewMessage, { type: 'deleteRows' }>): Promise<void> {
+    try {
+      const path = this.jsonTablePath();
+      const ids = startRow !== undefined && endRow !== undefined
+        ? await this.tableManager.displayedRowIds(this.tableName, startRow, endRow, this.viewState)
+        : rowids ?? [];
+      if (ids.length === 0) { return; }
+      // From the last one up: the places of those before stay the same
+      const places = [...(await this.tableManager.rowPlaces(this.tableName, ids)).values()].sort((a, b) => b - a);
+      const command = new DeleteRowsCommand(this.tableManager, this.tableName, ids);
+      await command.execute();
+      try {
+        await this.json!.fromTable(async (doc, done) => {
+          for (const place of places) { done.push(await doc.remove([...path, place])); }
+        }, command, path, path);
+      } catch (error) {
+        await command.undo();
+        throw error;
+      }
+      this.postMessage({ type: 'rowMutation', data: await this.rowCounts() });
+    } catch (error: unknown) {
+      this.postError(error);
+    }
+  }
+
   /** Show the list at `path` as the table (asked from the tree). */
   private async showJsonTable(path: JsonPath): Promise<void> {
     this.postMessage({ type: 'loading', loading: true, message: `Reading ${pathText(path)}...` });
@@ -515,6 +651,8 @@ export class CsvPreviewPanel extends BasePanel {
     const source = await this.json!.tableSource(path);
     const same = this.jsonTable !== undefined && this.jsonTable !== null && pathText(this.jsonTable) === pathText(path);
     await this.dropJsonTable();
+    // The changes made from the old table no longer change this one
+    this.json!.forgetTable();
     if (fresh || !same) { this.viewState.reset(); }
     const meta = await this.tableManager.loadTable(source.uri, source.name);
     this.tableName = meta.name;
@@ -622,7 +760,8 @@ export class CsvPreviewPanel extends BasePanel {
   }
 
   protected getInlineEditBase(): TableMeta | undefined {
-    return this.readOnly ? undefined : this.tableManager.getTableMeta(this.tableName);
+    // A query's result on a JSON file's table is read-only
+    return this.json ? undefined : this.tableManager.getTableMeta(this.tableName);
   }
 
   private async handleAddRow(): Promise<void> {

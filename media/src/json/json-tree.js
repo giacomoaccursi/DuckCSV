@@ -581,7 +581,11 @@ function sendEdit(change, onRefused) {
 
 /** A change made (or undone): read again what it changed, select what it made. */
 function onEdited(message) {
-  if (tablePath !== null) { tableStale = true; }
+  // A change not made from the table (the tree's, or undone from it): the table is read again when shown
+  if (tablePath !== null && !message.tableKept) {
+    tableStale = true;
+    if (view === 'table') { showAsTable(tablePath); }
+  }
   if (message.replaced && message.root) {
     root = makeEntry(message.root, [], null);
     if (isContainer(message.root)) { root.open = true; load(root, 0, PAGE, 'replace'); }

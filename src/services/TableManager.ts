@@ -2063,6 +2063,22 @@ export class TableManager {
     return copiedLines(cols.map(c => headers[c]), rows, header, delimiter);
   }
 
+  /**
+   * Where rows are among all the table's rows, in its own order (0: the
+   * first), by id: a row of a JSON file's list is its item at that place.
+   */
+  async rowPlaces(tableName: string, rowids: number[]): Promise<Map<number, number>> {
+    const meta = this.tables.get(tableName);
+    if (!meta) { throw new Error(`Table "${tableName}" not found`); }
+    if (rowids.length === 0) { return new Map(); }
+    const id = this.idColumn(meta);
+    const order = meta.rowPosColumn ? `${this.q(meta.rowPosColumn)}, ${id}` : id;
+    const result = await this.engine.query(
+      `SELECT id, place FROM (SELECT ${id} AS id, row_number() OVER (ORDER BY ${order}) - 1 AS place FROM ${this.q(tableName)}) WHERE ${SqlBuilder.idsIn('id', rowids)}`
+    );
+    return new Map(result.rows.map(row => [Number(row[0]), Number(row[1])]));
+  }
+
   /** Ids of the rows displayed at positions from..to, in that order (a selection larger than the rows the grid holds). */
   async displayedRowIds(
     tableName: string, from: number, to: number, view: { filters: ColumnFilters; sort: SortState; searchTerm: string }
