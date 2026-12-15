@@ -155,6 +155,33 @@ describe('JsonDocument: the view a file opens in', () => {
   });
 });
 
+describe('JsonDocument: the lists of a file', () => {
+  it('from the root down, those in the items of a list as the lists of every item', async () => {
+    const doc = await docOf(JSON.stringify({ status: 'ok', results: orders, meta: { tags: ['a', 'b'], empty: [] } }));
+    expect(await doc.lists()).toEqual([
+      { path: ['results'], count: 3, itemKind: 'object' },
+      { path: ['meta', 'tags'], count: 2, itemKind: 'string' },
+      { path: ['results', '*', 'righe'], itemKind: 'object' },
+    ]);
+  });
+
+  it("a file of several values, and a list of lists", async () => {
+    expect(await (await docOf('{"a":[1]}\n{"a":[2]}\n', 'x.ndjson')).lists()).toEqual([
+      { path: [], count: 2, itemKind: 'object' },
+      { path: ['*', 'a'], itemKind: 'number' },
+    ]);
+    expect(await (await docOf('[[1, 2], [3]]')).lists()).toEqual([
+      { path: [], count: 2, itemKind: 'array' },
+      { path: ['*'], itemKind: 'number' },
+    ]);
+  });
+
+  it('stops at the most asked for', async () => {
+    const wide = Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`k${i}`, [i]]));
+    expect(await (await docOf(JSON.stringify(wide))).lists(10)).toHaveLength(10);
+  });
+});
+
 describe('JsonDocument: lists written as tables', () => {
   it('writes a list as it is', async () => {
     const doc = await docOf(JSON.stringify({ status: 'ok', results: orders }, null, 1));

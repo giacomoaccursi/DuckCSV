@@ -337,6 +337,15 @@ describe('JSON files', () => {
       expect(list.last('jsonView')).toMatchObject({ tableLists: [[]] });
     });
 
+    it("the file's lists, to choose the table from", async () => {
+      const panel = await preview('api.json', api);
+      await panel.send({ type: 'jsonLists', requestId: 4 });
+      expect(panel.last('jsonLists')).toEqual({ type: 'jsonLists', requestId: 4, lists: [
+        { path: ['results'], count: 3, itemKind: 'object' },
+        { path: ['results', '*', 'lines'], itemKind: 'object' },
+      ] });
+    });
+
     it('an empty list, or what is not a list: said, the tree kept', async () => {
       const panel = await preview('orders.json', JSON.stringify(orders));
       await panel.send({ type: 'jsonShowTable', path: [1, 'lines'] });

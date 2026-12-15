@@ -12,6 +12,7 @@ export function buildPreviewHtml(webview: vscode.Webview, extensionUri: vscode.U
         <div class="json-switch" role="group" aria-label="View">
           <button id="jsonTreeBtn" class="btn" data-tooltip="Show the file as a tree">Tree</button>
           <button id="jsonTableBtn" class="btn" data-tooltip="Show a list of the file as a table">Table</button>
+          <button id="jsonListsBtn" class="btn json-lists-btn" data-tooltip="Choose the list to show as the table" aria-label="Choose the list to show as the table">▾</button>
         </div>`;
   const jsonSections = !json ? '' : /* html */ `
     <div id="jsonBar" class="json-bar">

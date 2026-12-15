@@ -1935,3 +1935,7 @@ body[data-json-view="tree"] #stats {
     margin-left: 10px;
     font-style: normal;
 }
+
+.json-switch .btn.json-lists-btn {
+    padding: 4px 6px;
+}

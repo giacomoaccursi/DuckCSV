@@ -46,7 +46,7 @@ const order = (i) => ({ key: i, kind: 'object', count: 2, keys: ['id', 'lines'] 
 beforeEach(async () => {
   vi.resetModules();
   const dom = new JSDOM(`<body data-readonly="true"><div id="app">
-    <div class="toolbar"><button id="jsonTreeBtn">Tree</button><button id="jsonTableBtn">Table</button></div>
+    <div class="toolbar"><button id="jsonTreeBtn">Tree</button><button id="jsonTableBtn">Table</button><button id="jsonListsBtn">▾</button></div>
     <div id="jsonBar"><div id="jsonPath"></div><div id="jsonActions"></div><span id="jsonInfo"></span><input id="jsonSearch" /></div>
     <div id="jsonNotice" class="hidden"></div>
     <div id="jsonResults" class="hidden"></div>
@@ -77,7 +77,31 @@ describe('the tree', () => {
       'orders: 450 items Show as table',
       'server: {port, tls} 2 keys',
     ]);
-    expect(document.getElementById('jsonTableBtn').disabled).toBe(true);
+  });
+
+  it("with no table yet, Table offers the file's lists; the one chosen is shown", () => {
+    click(document.getElementById('jsonTableBtn'));
+    answer('jsonLists', { type: 'jsonLists', lists: [
+      { path: ['orders'], count: 450, itemKind: 'object' },
+      { path: ['orders', '*', 'lines'], itemKind: 'object' },
+    ] });
+    const items = [...document.querySelectorAll('.context-menu-item')];
+    expect(items.map(i => i.textContent)).toEqual(['$.orders  (450 items)', '$.orders[*].lines  (in every item)']);
+    click(items[1]);
+    expect(sent.at(-1)).toEqual({ type: 'jsonShowTable', path: ['orders', '*', 'lines'] });
+  });
+
+  it('▾ offers them with a table shown too, the one shown ticked', () => {
+    post({ type: 'jsonView', root: ROOT, fileName: 'shop.json', table: ['orders'], view: 'table', reset: false });
+    click(document.getElementById('jsonListsBtn'));
+    answer('jsonLists', { type: 'jsonLists', lists: [{ path: ['orders'], count: 450, itemKind: 'object' }] });
+    expect(document.querySelector('.context-menu-item').textContent).toBe('✓ $.orders  (450 items)');
+  });
+
+  it('a file with no lists says so', () => {
+    click(document.getElementById('jsonTableBtn'));
+    answer('jsonLists', { type: 'jsonLists', lists: [] });
+    expect(document.querySelector('.context-menu-item').disabled).toBe(true);
   });
 
   it('opens a list a page at a time, and reads more on request', async () => {

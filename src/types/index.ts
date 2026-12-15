@@ -2,7 +2,7 @@
  * Shared type definitions for DuckCSV extension.
  */
 
-import type { JsonNode, JsonPath, JsonMatch } from '../json/JsonDocument';
+import type { JsonNode, JsonPath, JsonMatch, JsonList } from '../json/JsonDocument';
 
 // ─── Sort & Filter ───────────────────────────────────────────────────────────
 
@@ -154,7 +154,8 @@ export type ExtensionMessage =
   | { type: 'jsonFailed'; requestId?: number; message: string }
   // A change made in the tree (or undone): the list or object to read again, what to select
   | { type: 'jsonEdited'; requestId?: number; refresh: JsonPath; reset: boolean; drop?: string | number; select: JsonPath; root?: JsonNode; replaced: boolean; tableKept: boolean }
-  | { type: 'jsonValueText'; requestId: number; text: string };
+  | { type: 'jsonValueText'; requestId: number; text: string }
+  | { type: 'jsonLists'; requestId: number; lists: JsonList[] };
 
 // ─── Messages: Webview → Extension ──────────────────────────────────────────
 
@@ -205,4 +206,5 @@ export type WebviewMessage =
   | { type: 'jsonCopyValue'; path: JsonPath }
   | { type: 'jsonShowTable'; path: JsonPath }
   | { type: 'jsonEdit'; requestId: number; op: 'set' | 'rename' | 'remove' | 'insert' | 'duplicate'; path: JsonPath; value?: string; key?: string; index?: number }
-  | { type: 'jsonValueText'; requestId: number; path: JsonPath };
+  | { type: 'jsonValueText'; requestId: number; path: JsonPath }
+  | { type: 'jsonLists'; requestId: number };

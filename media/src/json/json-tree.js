@@ -424,6 +424,7 @@ export function handleJsonMessage(message) {
     case 'jsonChildren':
     case 'jsonRevealed':
     case 'jsonValueText':
+    case 'jsonLists':
     case 'jsonSearchResult': {
       const reply = waiting.get(message.requestId);
       waiting.delete(message.requestId);
@@ -454,8 +455,7 @@ function onView(message) {
     if (isContainer(message.root)) { root.open = true; load(root, 0, PAGE, 'replace'); }
   }
   if (el.tableBtn) {
-    el.tableBtn.disabled = tablePath === null;
-    el.tableBtn.dataset.tooltip = tablePath === null ? 'Choose a list in the tree (Table) to show it as a table' : 'Show the table of the list chosen';
+    el.tableBtn.dataset.tooltip = tablePath === null ? 'Choose a list of the file to show as a table' : `Show the table of ${pathText(tablePath)}`;
   }
   setView(message.view ?? view ?? 'tree');
   refresh();
@@ -603,9 +603,12 @@ export function initJsonTree() {
   });
   el.treeBtn.addEventListener('click', () => setView('tree'));
   el.tableBtn.addEventListener('click', () => {
-    if (!tablePath) { return; }
+    // No table yet: the lists to choose from
+    if (!tablePath) { chooseList(el.tableBtn); return; }
     if (tableStale) { showAsTable(tablePath); } else { setView('table'); }
   });
+  el.listsBtn = document.getElementById('jsonListsBtn');
+  el.listsBtn?.addEventListener('click', () => chooseList(el.listsBtn));
   el.tree.addEventListener('dblclick', onTreeDoubleClick);
   el.tree.addEventListener('contextmenu', onTreeContextMenu);
   el.tree.addEventListener('input', (e) => { if (editing && e.target.classList.contains('json-edit')) { editing.text = e.target.value; } });
@@ -627,6 +630,25 @@ export function initJsonTree() {
   });
   window.addEventListener('resize', () => render());
   return true;
+}
+
+// ─── The lists of the file ──────────────────────────────────────────────────
+
+/** A menu of the file's lists under `anchor`: the one chosen shown as the table. */
+function chooseList(anchor) {
+  request({ type: 'jsonLists' }, reply => {
+    if (reply.error) { showNotice(reply.error); return; }
+    const box = anchor.getBoundingClientRect();
+    const shown = tablePath ? pathText(tablePath) : null;
+    const items = reply.lists.length === 0
+      ? [{ label: 'This file has no lists', disabled: true, action: () => {} }]
+      : reply.lists.map(list => {
+        const text = pathText(list.path);
+        const size = list.count === undefined ? 'in every item' : list.count === 1 ? '1 item' : `${count(list.count)} items`;
+        return { label: `${text === shown ? '✓ ' : ''}${text}  (${size})`, title: `Show ${text} as the table`, action: () => showAsTable(list.path) };
+      });
+    showContextMenu(box.left + window.scrollX, box.bottom + window.scrollY, items);
+  });
 }
 
 // ─── Changes ────────────────────────────────────────────────────────────────

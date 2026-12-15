@@ -44,6 +44,15 @@ export interface JsonEdit {
   root: boolean;
 }
 
+/** A list of the file (see JsonDocument.lists). */
+export interface JsonList {
+  /** With '*' for the lists in every item of a list. */
+  path: JsonPath;
+  /** Its items (not for the lists of every item). */
+  count?: number;
+  itemKind: JsonKind;
+}
+
 export interface JsonMatch {
   path: JsonPath;
   /** The key or value found (decoded, possibly cut). */
@@ -266,6 +275,38 @@ export class JsonDocument {
     const lists = items.filter(ch => ch.kind === 'array' && ch.itemKind === 'object');
     if (lists.length !== 1 || lists[0].end - lists[0].start < (root.end - root.start) / 2) { return null; }
     return [lists[0].key!];
+  }
+
+  /**
+   * The file's lists, from the root down: each with its size; a list in the
+   * items of a list as the lists of every item (`$.orders[*].lines`, read in
+   * the first item). At most `max`, looking at most `reads` lists and objects.
+   */
+  async lists(max = 60, reads = 300): Promise<JsonList[]> {
+    const found: JsonList[] = [];
+    const queue: { ref: Ref; path: JsonPath; depth: number }[] = [{ ref: this.root, path: [], depth: 0 }];
+    while (queue.length > 0 && found.length < max && reads > 0) {
+      const { ref, path, depth } = queue.shift()!;
+      if (!isContainer(ref.kind) || depth > 6) { continue; }
+      reads--;
+      const list = ref.kind === 'array' || ref.kind === 'lines';
+      if (list) {
+        const every = path.includes('*');
+        const items = await this.page(ref, 0, 1);
+        if (items.length > 0) {
+          found.push({ path, count: every ? undefined : (await this.scanOf(ref)).count, itemKind: items[0].kind });
+          // What is in its items: read in the first one
+          queue.push({ ref: { kind: items[0].kind, start: items[0].start, end: items[0].end }, path: [...path, '*'], depth: depth + 1 });
+        }
+      } else {
+        for (const ch of await this.page(ref, 0, 200)) {
+          if (ch.kind === 'object' || ch.kind === 'array') {
+            queue.push({ ref: { kind: ch.kind, start: ch.start, end: ch.end }, path: [...path, ch.key!], depth: depth + 1 });
+          }
+        }
+      }
+    }
+    return found;
   }
 
   /** The position of each step of `path` in its list or object (where a key is among the keys). */

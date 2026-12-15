@@ -160,6 +160,11 @@ export class JsonPreview {
         });
         return true;
       }
+      case 'jsonLists': {
+        const { requestId } = message;
+        await this.answer(requestId, async () => this.post({ type: 'jsonLists', requestId, lists: await this.document().lists() }));
+        return true;
+      }
       case 'jsonCopyValue': {
         await this.answer(undefined, async () => {
           const text = await this.document().valueText(message.path, COPY_MAX);
