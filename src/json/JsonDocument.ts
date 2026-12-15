@@ -375,9 +375,13 @@ export class JsonDocument {
    * path, the lists it leads to in every item of a list, one after the
    * other: each item an object with `parentKey` (the index of the item it
    * came from) first — a value that is not an object is under "value".
-   * Returns how many items were written.
+   * `transform`: what to write of each item that is an object (its text as
+   * it is, by default). Returns how many items were written.
    */
-  async writeList(path: JsonPath, write: (text: string) => Promise<void>, parentKey = 'parent_index'): Promise<number> {
+  async writeList(
+    path: JsonPath, write: (text: string) => Promise<void>,
+    { parentKey = 'parent_index', transform }: { parentKey?: string; transform?: (text: string) => string } = {}
+  ): Promise<number> {
     const star = path.indexOf('*');
     let written = 0;
     // Written in pieces of about 1 MB
@@ -400,13 +404,19 @@ export class JsonDocument {
     const rest = path.slice(star + 1);
     const parent = JSON.stringify(parentKey);
     await this.forEachInMemory(base, async (item, doc) => {
-      if (star < 0) { await out((await doc.read(item.start, item.end - item.start)).toString('utf8')); return; }
+      if (star < 0) {
+        const text = (await doc.read(item.start, item.end - item.start)).toString('utf8');
+        await out(transform && item.kind === 'object' ? transform(text) : text);
+        return;
+      }
       const inner = await doc.resolveFrom(item, rest);
       if (!inner || inner.kind !== 'array') { return; }
       await doc.forEachItem(inner, async ch => {
-        const raw = (await doc.read(ch.start, ch.end - ch.start)).toString('utf8');
+        let raw = (await doc.read(ch.start, ch.end - ch.start)).toString('utf8');
+        if (transform && ch.kind === 'object') { raw = transform(raw); }
+        const empty = ch.kind === 'object' && /^\{\s*\}$/.test(raw);
         await out(ch.kind === 'object'
-          ? `{${parent}:${item.index}${ch.count > 0 ? ',' : ''}${raw.slice(1)}`
+          ? `{${parent}:${item.index}${empty ? '' : ','}${raw.slice(1)}`
           : `{${parent}:${item.index},"value":${raw}}`);
       });
     });
@@ -516,11 +526,33 @@ export class JsonDocument {
    * reads as null). The changes made (none or one).
    */
   async setKey(path: JsonPath, key: string, json: string): Promise<JsonEdit[]> {
-    const ref = await this.resolve(path);
-    if (ref.kind !== 'object') { throw new Error(`${pathText(path)} is not an object: change it in the tree.`); }
-    if (await this.findKey(ref, key)) { return [await this.setValue([...path, key], json)]; }
-    if (json.trim() === 'null') { return []; }
-    return [await this.insert(path, Number.MAX_SAFE_INTEGER, json, key)];
+    return this.setKeys(path, [key], json);
+  }
+
+  /**
+   * As setKey, through objects inside it: `keys` lead from the object at
+   * `path` to the value. An object on the way that is missing (or null)
+   * is made, with the value in it.
+   */
+  async setKeys(path: JsonPath, keys: string[], json: string): Promise<JsonEdit[]> {
+    let at = path;
+    for (let i = 0; i < keys.length; i++) {
+      const ref = await this.resolve(at);
+      if (ref.kind !== 'object') { throw new Error(`${pathText(at)} is not an object: change it in the tree.`); }
+      const child = await this.findKey(ref, keys[i]);
+      const last = i === keys.length - 1;
+      if (child && (last || child.kind === 'object')) {
+        if (last) { return [await this.setValue([...at, keys[i]], json)]; }
+        at = [...at, keys[i]];
+        continue;
+      }
+      if (child && child.kind !== 'null') { throw new Error(`${pathText([...at, keys[i]])} is not an object: change it in the tree.`); }
+      // Missing (or null): made, with the value in it (none for null: missing reads as null)
+      if (json.trim() === 'null' && !child) { return []; }
+      const value = keys.slice(i + 1).reduceRight((inner, key) => `{${JSON.stringify(key)}: ${inner}}`, json);
+      return child ? [await this.setValue([...at, keys[i]], value)] : [await this.insert(at, Number.MAX_SAFE_INTEGER, value, keys[i])];
+    }
+    return [];
   }
 
   /** Insert a copy of the item `path` leads to (in a list) after it. */

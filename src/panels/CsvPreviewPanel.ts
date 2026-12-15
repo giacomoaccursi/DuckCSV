@@ -53,6 +53,9 @@ export class CsvPreviewPanel extends BasePanel {
   /** A JSON file: its tree; the list shown as the table (null: none, undefined: not chosen yet). */
   private readonly json: JsonPreview | undefined;
   private jsonTable: JsonPath | null | undefined;
+  /** Its nested columns opened up; each column's keys then (by its name). */
+  private jsonFlat = false;
+  private jsonColumns: Map<string, string[]> | undefined;
   private jsonRoot: JsonNode | undefined;
 
   // ─── Public API ──────────────────────────────────────────────────────────
@@ -211,6 +214,7 @@ export class CsvPreviewPanel extends BasePanel {
         this.sendHistory();
         return true;
       case 'jsonShowTable':
+        if (message.flat !== undefined) { this.jsonFlat = message.flat; }
         await this.serialize(() => this.showJsonTable(message.path));
         return true;
       // Mutations run one at a time, in the order they were requested
@@ -573,6 +577,7 @@ export class CsvPreviewPanel extends BasePanel {
     if (!path || this.inlineQuery.isActive()) { throw new Error("A query's result is not in the file as such: clear the query to find its rows in the tree."); }
     const headers = this.tableManager.getTableMeta(this.tableName)?.headers ?? [];
     const key = columnIndex === undefined ? undefined : headers[columnIndex];
+    const keys = key === undefined ? [] : this.columnKeys(key);
     const star = path.indexOf('*');
     let itemPath: JsonPath;
     if (star < 0) {
@@ -586,7 +591,12 @@ export class CsvPreviewPanel extends BasePanel {
       // Its own columns: not those the table added
       if (key === 'parent_index' || key === 'value') { return itemPath; }
     }
-    return key === undefined ? itemPath : [...itemPath, key];
+    return [...itemPath, ...keys];
+  }
+
+  /** The keys of a column's value in its item (a nested column opened up: several). */
+  private columnKeys(column: string): string[] {
+    return this.jsonColumns?.get(column) ?? [column];
   }
 
   /** The value of a cell, as the JSON to write in the file (`typed`: what was typed, kept as written). */
@@ -624,7 +634,8 @@ export class CsvPreviewPanel extends BasePanel {
       try {
         const place = (await this.tableManager.rowPlaces(this.tableName, [rowid])).get(rowid)!;
         const json = await this.cellJson(rowid, columnIndex, value);
-        await this.json!.fromTable(async (doc, done) => { done.push(...await doc.setKey([...path, place], key, json)); }, command, [...path, place], [...path, place, key]);
+        const keys = this.columnKeys(key);
+        await this.json!.fromTable(async (doc, done) => { done.push(...await doc.setKeys([...path, place], keys, json)); }, command, [...path, place], [...path, place, ...keys]);
       } catch (error) {
         await command.undo();
         throw error;
@@ -694,7 +705,7 @@ export class CsvPreviewPanel extends BasePanel {
   /** The tree's root, the list shown as the table and the lists around it (to show one of them instead). */
   private async postJsonView(table: JsonPath | null, view: 'tree' | 'table' | undefined, reset: boolean): Promise<void> {
     const tableLists = table ? await this.json!.listsAround(table) : [];
-    this.postMessage({ type: 'jsonView', root: this.jsonRoot!, fileName: this.fileName, fileSize: this.fileSize, table, tableLists, view, reset });
+    this.postMessage({ type: 'jsonView', root: this.jsonRoot!, fileName: this.fileName, fileSize: this.fileSize, table, tableLists, flat: this.jsonFlat, view, reset });
   }
 
   /** Show the list at `path` as the table (asked from the tree). */
@@ -716,13 +727,14 @@ export class CsvPreviewPanel extends BasePanel {
 
   /** Load the list at `path` as the table, in place of the one shown (`fresh`: its sort, filters and search cleared). */
   private async loadJsonTable(path: JsonPath, fresh: boolean): Promise<void> {
-    const source = await this.json!.tableSource(path);
+    const source = await this.json!.tableSource(path, this.jsonFlat);
     const same = this.jsonTable !== undefined && this.jsonTable !== null && pathText(this.jsonTable) === pathText(path);
     await this.dropJsonTable();
     // The changes made from the old table no longer change this one
     this.json!.forgetTable();
     if (fresh || !same) { this.viewState.reset(); }
     const meta = await this.tableManager.loadTable(source.uri, source.name);
+    this.jsonColumns = source.columns;
     this.tableName = meta.name;
     this.jsonTable = path;
   }

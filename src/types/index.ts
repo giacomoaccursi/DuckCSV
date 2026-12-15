@@ -147,7 +147,7 @@ export type ExtensionMessage =
   | { type: 'cellValue'; data: { rowid: number; columnIndex: number; text: string | null; json?: string } }
   | { type: 'selectionStatsResult'; data: SelectionStatsPayload }
   // A JSON file's tree (see JsonPreview)
-  | { type: 'jsonView'; root: JsonNode; fileName: string; fileSize?: number; table: JsonPath | null; tableLists?: JsonPath[]; view?: 'tree' | 'table'; reset: boolean }
+  | { type: 'jsonView'; root: JsonNode; fileName: string; fileSize?: number; table: JsonPath | null; tableLists?: JsonPath[]; flat?: boolean; view?: 'tree' | 'table'; reset: boolean }
   | { type: 'jsonChildren'; requestId: number; from: number; count: number; nodes: JsonNode[] }
   | { type: 'jsonRevealed'; requestId: number; path: JsonPath; levels: { from: number; count: number; nodes: JsonNode[] }[] }
   | { type: 'jsonSearchResult'; requestId: number; matches: JsonMatch[]; more: boolean }
@@ -206,7 +206,7 @@ export type WebviewMessage =
   | { type: 'jsonReveal'; requestId: number; path: JsonPath }
   | { type: 'jsonSearch'; requestId: number; query: string }
   | { type: 'jsonCopyValue'; path: JsonPath }
-  | { type: 'jsonShowTable'; path: JsonPath }
+  | { type: 'jsonShowTable'; path: JsonPath; flat?: boolean }
   | { type: 'jsonEdit'; requestId: number; op: 'set' | 'rename' | 'remove' | 'insert' | 'duplicate'; path: JsonPath; value?: string; key?: string; index?: number }
   | { type: 'jsonValueText'; requestId: number; path: JsonPath }
   | { type: 'jsonLists'; requestId: number }

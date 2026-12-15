@@ -236,6 +236,25 @@ describe('what was read stays right after changes', () => {
   }, 120_000);
 });
 
+describe('setKeys: a value through the objects inside an item', () => {
+  const people = '[\n  {"id": 1, "address": {"city": "Rome"}},\n  {"id": 2, "address": null},\n  {"id": 3},\n  {"id": 4, "address": "none"}\n]';
+
+  it('changes it where it is, or makes the objects on its way', async () => {
+    const doc = await docOf(people);
+    await doc.setKeys([0], ['address', 'city'], '"Milan"');
+    await doc.setKeys([1], ['address', 'city'], '"Bari"');
+    await doc.setKeys([2], ['address', 'geo', 'lat'], '41.1');
+    expect(JSON.parse(await textOf(doc))).toEqual([
+      { id: 1, address: { city: 'Milan' } },
+      { id: 2, address: { city: 'Bari' } },
+      { id: 3, address: { geo: { lat: 41.1 } } },
+      { id: 4, address: 'none' },
+    ]);
+    await expect(doc.setKeys([3], ['address', 'city'], '"x"')).rejects.toThrow('$[3].address is not an object: change it in the tree.');
+    expect(await doc.setKeys([2], ['missing', 'x'], 'null')).toEqual([]);
+  });
+});
+
 describe('compactJson', () => {
   it('drops spaces outside strings, keeps numbers as written', () => {
     expect(compactJson('{ "a b" : [ 1.50 , "x\\" y" ],\n "n": 12345678901234567890 }')).toBe('{"a b":[1.50,"x\\" y"],"n":12345678901234567890}');

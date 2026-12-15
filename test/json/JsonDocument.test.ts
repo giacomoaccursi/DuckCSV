@@ -3,6 +3,7 @@ import { writeFileSync } from 'fs';
 import { join } from 'path';
 import { makeTempDir } from '../helpers/tempDirs';
 import { JsonDocument, JsonSyntaxError, CHECKPOINT, pathText, previewOf } from '../../src/json/JsonDocument';
+import { Flattener } from '../../src/json/flatten';
 
 const opened: JsonDocument[] = [];
 afterEach(async () => {
@@ -203,6 +204,25 @@ describe('JsonDocument: lists written as tables', () => {
   it('writes the values of a file of several values', async () => {
     const doc = await docOf('{"a":1}\n{"a":2}\n', 'x.ndjson');
     expect(await listOf(doc, [])).toEqual([{ a: 1 }, { a: 2 }]);
+  });
+
+  it('with its objects opened up into columns, each column with its keys', async () => {
+    const doc = await docOf(JSON.stringify(orders));
+    const flat = new Flattener();
+    let text = '';
+    await doc.writeList([], async t => { text += t; }, { transform: t => flat.item(t) });
+    expect(JSON.parse(text)[0]).toEqual({ id: 1, 'cliente.nome': 'Anna', 'cliente.indirizzo.citta': 'Forlì', righe: orders[0].righe, note: null, pagato: true });
+    expect(flat.columns.get('cliente.indirizzo.citta')).toEqual(['cliente', 'indirizzo', 'citta']);
+    let lines = '';
+    await doc.writeList(['*', 'righe'], async t => { lines += t; }, { transform: t => flat.item(t) });
+    expect(JSON.parse(lines)[0]).toEqual({ parent_index: 0, p: 'Tazza', q: 2 });
+  });
+
+  it('a key with a dot keeps its column apart', () => {
+    const flat = new Flattener();
+    expect(JSON.parse(flat.item('{"a.b": 1, "c": {"d": {}}}'))).toEqual({ 'a.b': 1, 'c.d': {} });
+    expect(flat.columns.get('a.b')).toEqual(['a.b']);
+    expect(flat.columns.get('c.d')).toEqual(['c', 'd']);
   });
 
   it('refuses what is not a list', async () => {

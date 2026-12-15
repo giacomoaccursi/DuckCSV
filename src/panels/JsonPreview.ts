@@ -11,6 +11,7 @@ import { basename, extname, join } from 'path';
 import { JsonDocument, JsonEdit, JsonNode, JsonPath } from '../json/JsonDocument';
 import { ExtensionMessage, WebviewMessage } from '../types';
 import { Command } from '../services/CommandHistory';
+import { Flattener } from '../json/flatten';
 
 /** The most search results sent. */
 const SEARCH_MAX = 200;
@@ -97,10 +98,10 @@ export class JsonPreview {
    * The file DuckDB reads the list at `path` from, and the table's name: the
    * JSON file itself for its own list, else the list written to a temporary file.
    */
-  async tableSource(path: JsonPath): Promise<{ uri: vscode.Uri; name: string }> {
+  async tableSource(path: JsonPath, flat = false): Promise<{ uri: vscode.Uri; name: string; columns?: Map<string, string[]> }> {
     const doc = this.document();
     const fileTable = basename(this.filePath, extname(this.filePath)).toLowerCase().replace(/[^a-z0-9_]/g, '_').replace(/^(\d)/, '_$1');
-    if (path.length === 0 && (doc.rootKind === 'array' || doc.rootKind === 'lines') && !doc.changed) {
+    if (path.length === 0 && (doc.rootKind === 'array' || doc.rootKind === 'lines') && !doc.changed && !flat) {
       return { uri: vscode.Uri.file(this.filePath), name: fileTable };
     }
     const last = [...path].reverse().find((p): p is string => typeof p === 'string' && p !== '*');
@@ -109,14 +110,16 @@ export class JsonPreview {
     this.tempDir = await mkdtemp(join(tmpdir(), 'duckcsv-json-'));
     const target = join(this.tempDir, `${name}.json`);
     const file = await open(target, 'w');
+    // Nested columns opened up: each column's keys, to change its value in the file
+    const flattener = flat ? new Flattener() : undefined;
     let count: number;
     try {
-      count = await doc.writeList(path, async text => { await file.write(text); });
+      count = await doc.writeList(path, async text => { await file.write(text); }, { transform: flattener && (text => flattener.item(text)) });
     } finally {
       await file.close();
     }
     if (count === 0) { throw new Error('The list is empty: there is no table to show.'); }
-    return { uri: vscode.Uri.file(target), name };
+    return { uri: vscode.Uri.file(target), name, columns: flattener?.columns };
   }
 
   /** Answer a message of the tree; false: not one. */

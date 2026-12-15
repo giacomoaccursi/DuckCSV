@@ -201,6 +201,27 @@ describe('JSON files', () => {
       expect(await saved(panel, 'api.json')).toBe('{"status": "ok", "results": [{"id": 1}, {"id": 5}]}');
     });
 
+    it('nested columns opened up: filtered, changed in their place in the file, found in the tree', async () => {
+      const nested = '[\n  {"id": 1, "who": {"name": "Ann", "address": {"city": "Rome"}}},\n  {"id": 2, "who": null},\n  {"id": 3}\n]';
+      const panel = await preview('nested.json', nested);
+      await panel.send({ type: 'jsonShowTable', path: [], flat: true });
+      expect(panel.last('jsonView')).toMatchObject({ table: [], flat: true });
+      expect(page(panel)).toMatchObject({ headers: ['id', 'who.name', 'who.address.city', 'who'], rows: [['1', 'Ann', 'Rome', ''], ['2', '', '', ''], ['3', '', '', '']] });
+      await panel.send({ type: 'editCell', rowid: 0, columnIndex: 2, value: 'Milan' });
+      await panel.send({ type: 'editCell', rowid: 1, columnIndex: 1, value: 'Bob' });
+      await panel.send({ type: 'editCell', rowid: 2, columnIndex: 2, value: 'Bari' });
+      await panel.send({ type: 'jsonShowRow', rowid: 0, columnIndex: 2 });
+      expect(panel.last('jsonRevealPath').path).toEqual([0, 'who', 'address', 'city']);
+      expect(JSON.parse(await saved(panel, 'nested.json'))).toEqual([
+        { id: 1, who: { name: 'Ann', address: { city: 'Milan' } } },
+        { id: 2, who: { name: 'Bob' } },
+        { id: 3, who: { address: { city: 'Bari' } } },
+      ]);
+      // Another list keeps them opened up; collapsed again on request
+      await panel.send({ type: 'jsonShowTable', path: [], flat: false });
+      expect(page(panel).headers).toEqual(['id', 'who']);
+    });
+
     it("read-only: the lists of every item put together, and a query's result", async () => {
       const panel = await preview('orders.json', '[{"id": 1, "lines": [{"q": 1}]}, {"id": 2, "lines": [{"q": 2}]}]');
       await panel.send({ type: 'executeQuery', sql: 'SELECT * FROM orders', mode: 'inline' });

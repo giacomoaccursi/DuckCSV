@@ -170,7 +170,7 @@ describe('the tree', () => {
   it('from a list shown as the table, back to a list it is in', () => {
     post({ type: 'jsonView', root: ROOT, fileName: 'shop.json', table: ['orders', 3, 'lines'], tableLists: [[], ['orders']], view: 'table', reset: false });
     expect(document.getElementById('jsonPath').textContent).toBe('Table of $.orders[3].lines');
-    expect(barButtons()).toEqual(['Up: $.orders', 'Show in tree']);
+    expect(barButtons()).toEqual(['Up: $.orders', 'Show in tree', 'Expand nested columns']);
     click(document.querySelector('#jsonActions button'));
     expect(sent.at(-1)).toEqual({ type: 'jsonShowTable', path: ['orders'] });
     // Its steps that are lists: the root here
@@ -178,6 +178,15 @@ describe('the tree', () => {
     expect(crumbs.map(c => c.textContent)).toEqual(['$', '.orders']);
     click(crumbs[0]);
     expect(sent.at(-1)).toEqual({ type: 'jsonShowTable', path: [] });
+  });
+
+  it("the table's nested columns opened up, and closed again", () => {
+    post({ type: 'jsonView', root: ROOT, fileName: 'shop.json', table: ['orders'], view: 'table', reset: false });
+    click([...document.querySelectorAll('#jsonActions button')].find(b => b.textContent === 'Expand nested columns'));
+    expect(sent.at(-1)).toEqual({ type: 'jsonShowTable', path: ['orders'], flat: true });
+    post({ type: 'jsonView', root: ROOT, fileName: 'shop.json', table: ['orders'], flat: true, view: 'table', reset: false });
+    click([...document.querySelectorAll('#jsonActions button')].find(b => b.textContent === 'Collapse nested columns'));
+    expect(sent.at(-1)).toEqual({ type: 'jsonShowTable', path: ['orders'], flat: false });
   });
 
   it('searches, lists the matches, and opens one in the tree', async () => {

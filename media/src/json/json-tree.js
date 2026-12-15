@@ -36,6 +36,8 @@ let fileSize = 0;
 /** The path of the list shown as the table (null: none), and the lists it is in. */
 let tablePath = null;
 let tableLists = [];
+/** The table's nested columns are opened up. */
+let tableFlat = false;
 let view = null;
 let lastRequest = 0;
 const waiting = new Map();
@@ -291,7 +293,10 @@ function renderBar() {
       : escapeHtml(text)).join('') + '</span>';
     const up = tableLists[tableLists.length - 1];
     el.actions.innerHTML = (up ? button('tableUp', `Up: ${pathText(up)}`, 'Show the list this one is in as the table') : '') +
-      button('showInTree', 'Show in tree', 'Show this list in the tree');
+      button('showInTree', 'Show in tree', 'Show this list in the tree') +
+      (tableFlat
+        ? button('flat', 'Collapse nested columns', 'Show each object of the items in one column again')
+        : button('flat', 'Expand nested columns', 'Open the objects of the items into columns of their own (customer.name, customer.city…): filter, sort and edit them'));
     return;
   }
   const entry = selected ?? root;
@@ -461,6 +466,7 @@ function onView(message) {
   fileSize = message.fileSize ?? fileSize;
   tablePath = message.table;
   tableLists = message.tableLists ?? [];
+  tableFlat = !!message.flat;
   // A table sent (or the file read again): as the file is
   tableStale = false;
   editing = null;
@@ -573,6 +579,10 @@ function onBarClick(e) {
     case 'table': showAsTable(entry.path); break;
     case 'tableAll': showAsTable(everyItemPath(entry.path)); break;
     case 'tableUp': showAsTable(tableLists[tableLists.length - 1]); break;
+    case 'flat':
+      setView('table');
+      sendMessage({ type: 'jsonShowTable', path: tablePath, flat: !tableFlat });
+      break;
     case 'showInTree': {
       const path = tablePath;
       setView('tree');
