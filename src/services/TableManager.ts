@@ -95,6 +95,8 @@ export interface TableMeta {
   textColumns?: Record<number, string>;
   /** CSV only: how the file is laid out, kept when saving. */
   layout?: CsvLayout;
+  /** Excel: rows above the sheet's table (a title, notes), not shown. */
+  skippedRows?: number;
   /** The file's format (files only). */
   format?: FileFormat;
   /** Parquet only: how it was written, kept when saving. */
@@ -210,6 +212,12 @@ export function uniqueTempName(prefix: string): string {
 /** The file can't be opened as asked (permissions, or another program holds it). */
 function isAccessError(err: unknown): boolean {
   return err instanceof Error && /EACCES|EPERM|EBUSY|permission denied|operation not permitted|resource busy/i.test(err.message);
+}
+
+/** A name for a sheet's table that queries can use without quotes: "Sales 2024" → sales_2024. */
+function sheetTableName(sheet: string): string {
+  const name = sheet.toLowerCase().replace(/[^\p{L}\p{N}_]+/gu, '_').replace(/^_+|_+$/g, '') || 'sheet';
+  return /^\p{N}/u.test(name) ? `_${name}` : name;
 }
 
 /** Beyond this many rows deleted from a view, its positions are rebuilt. */
@@ -1059,7 +1067,7 @@ export class TableManager {
       await close();
       this.databases.set(path, ''); // nothing attached
       return listed.map(table => {
-        const name = this.allocateName(before.get(id('main', table.name)) ?? table.name, true);
+        const name = this.allocateName(before.get(id('main', table.name)) ?? (kind === 'excel' ? sheetTableName(table.name) : table.name), true);
         this.ownTable({
           name, filePath: path, mtime,
           delimiter: 'Comma', delimiterChar: ',',
@@ -1120,6 +1128,7 @@ export class TableManager {
       const written = await readTable(this.engine, reader, meta.filePath, table, (columns, source) => this.engine.query(
         `CREATE OR REPLACE TABLE ${this.q(name)} AS SELECT ${columns}, ${this.internalColumnsSelect()} FROM ${source}`
       ));
+      meta.skippedRows = written.skippedRows;
       meta.headers = written.columns.map(c => c.name);
       meta.columnTypes = written.columns.map(c => c.type);
       meta.originalTypes = [...meta.columnTypes];

@@ -6,9 +6,10 @@
 
 import { parentPort, workerData } from 'worker_threads';
 import { listSqliteTables, readSqliteTable } from '../readers/sqliteReader';
+import { listSheets, readSheet } from '../readers/xlsxReader';
 import { ListedTable, WrittenTable } from '../readers/tableFile';
 
-export type TableFileKind = 'sqlite';
+export type TableFileKind = 'sqlite' | 'excel';
 
 export type ReadRequest =
   | { action: 'list'; kind: TableFileKind; path: string }
@@ -19,6 +20,7 @@ const READERS: Record<TableFileKind, {
   read(path: string, table: string, out: string): WrittenTable;
 }> = {
   sqlite: { list: listSqliteTables, read: readSqliteTable },
+  excel: { list: listSheets, read: readSheet },
 };
 
 const request = workerData as ReadRequest;

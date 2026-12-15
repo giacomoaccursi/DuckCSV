@@ -14,7 +14,7 @@ import { EngineRestartReason } from '../services/IQueryEngine';
 import { buildWorkspaceHtml } from './buildWorkspaceHtml';
 import { BasePanel } from './BasePanel';
 import { fileNameOf } from '../shared/fileName';
-import { DATABASE_EXTENSIONS, databaseKind } from '../services/databaseSource';
+import { DATABASE_EXTENSIONS, EXCEL_EXTENSIONS, databaseKind } from '../services/databaseSource';
 import { TABLE_EXTENSIONS } from '../shared/fileFormat';
 import { extname } from 'path';
 
@@ -23,6 +23,8 @@ export class CsvWorkspacePanel extends BasePanel {
 
   private activeTable: string = '';
   private pendingInitialUri?: vscode.Uri;
+  /** Sheets whose rows left out were told about (once). */
+  private readonly toldSkipped = new Set<string>();
 
   // ─── Public API ──────────────────────────────────────────────────────────
 
@@ -180,7 +182,7 @@ export class CsvWorkspacePanel extends BasePanel {
     try {
       const name = await this.loadFile(uri);
       if (!this.activeTable) {
-        await this.tableManager.openDatabaseTable(name);
+        await this.openDatabaseTable(name);
         this.activeTable = name;
         this.viewState.reset();
       }
@@ -202,12 +204,13 @@ export class CsvWorkspacePanel extends BasePanel {
       if (DATABASE_EXTENSIONS.includes(extension)) {
         throw new Error(`"${fileNameOf(uri.fsPath)}" is not a DuckDB or SQLite database.`);
       }
+      if (EXCEL_EXTENSIONS.includes(extension)) { throw new Error(`"${fileNameOf(uri.fsPath)}" is not an Excel workbook.`); }
       const meta = await this.tableManager.loadTable(uri);
       this.warnAboutRejectedRows(uri, meta);
       return meta.name;
     }
     const names = await this.tableManager.loadDatabase(uri);
-    if (names.length === 0) { throw new Error(`"${fileNameOf(uri.fsPath)}" has no tables.`); }
+    if (names.length === 0) { throw new Error(`"${fileNameOf(uri.fsPath)}" ${kind === 'excel' ? 'is empty' : 'has no tables'}.`); }
     return names[0];
   }
 
@@ -219,7 +222,7 @@ export class CsvWorkspacePanel extends BasePanel {
 
     const uris = await vscode.window.showOpenDialog({
       canSelectMany: true,
-      filters: { 'Data Files': [...TABLE_EXTENSIONS, ...DATABASE_EXTENSIONS] },
+      filters: { 'Data Files': [...TABLE_EXTENSIONS, ...EXCEL_EXTENSIONS, ...DATABASE_EXTENSIONS] },
       title: 'Add tables to workspace',
     });
     if (!uris || uris.length === 0) { return; }
@@ -233,7 +236,7 @@ export class CsvWorkspacePanel extends BasePanel {
         try {
           const name = await this.loadFile(uri);
           if (!this.activeTable) {
-            await this.tableManager.openDatabaseTable(name);
+            await this.openDatabaseTable(name);
             this.activeTable = name;
           }
         } catch (error: unknown) {
@@ -292,7 +295,7 @@ export class CsvWorkspacePanel extends BasePanel {
     if (!database || database.opened) { return true; }
     this.postMessage({ type: 'loading', loading: true, message: `Opening ${name}...` });
     try {
-      await this.tableManager.openDatabaseTable(name);
+      await this.openDatabaseTable(name);
       return true;
     } catch (error: unknown) {
       this.postError(error);
@@ -300,6 +303,15 @@ export class CsvWorkspacePanel extends BasePanel {
     } finally {
       this.postMessage({ type: 'loading', loading: false });
     }
+  }
+
+  private async openDatabaseTable(name: string): Promise<void> {
+    await this.tableManager.openDatabaseTable(name);
+    const meta = this.tableManager.getTableMeta(name);
+    if (!meta?.skippedRows || this.toldSkipped.has(name)) { return; }
+    this.toldSkipped.add(name);
+    const rows = meta.skippedRows === 1 ? '1 row above the table is' : `${meta.skippedRows} rows above the table are`;
+    void vscode.window.showInformationMessage(`DuckCSV: ${name}: ${rows} not shown.`);
   }
 
   /** Parts of the file that could not be read exactly: say so (and offer to show them). */
@@ -365,7 +377,7 @@ export class CsvWorkspacePanel extends BasePanel {
           this.activeTable = this.tableManager.getLoadedTables()[0]?.name ?? '';
           this.viewState.reset();
         }
-        if (this.activeTable) { await this.tableManager.openDatabaseTable(this.activeTable); }
+        if (this.activeTable) { await this.openDatabaseTable(this.activeTable); }
       }
       this.sendTableList();
       if (this.activeTable) { await this.sendCurrentPage(); } else { this.postMessage({ type: 'dataPage', data: this.emptyPayload() }); }

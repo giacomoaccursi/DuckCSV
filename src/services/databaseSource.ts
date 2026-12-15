@@ -4,7 +4,7 @@
  */
 
 import { open } from 'fs/promises';
-import { basename } from 'path';
+import { basename, extname } from 'path';
 import { IQueryEngine } from './IQueryEngine';
 import { SqlBuilder } from './SqlBuilder';
 import type { TableFileKind } from '../workers/table-reader';
@@ -13,6 +13,9 @@ export type DatabaseKind = 'duckdb' | TableFileKind;
 
 /** File extensions databases usually have (any file is recognized by its content, see databaseKind). */
 export const DATABASE_EXTENSIONS = ['duckdb', 'ddb', 'db', 'sqlite', 'sqlite3'];
+
+/** Excel workbooks: several tables too, each sheet one. */
+export const EXCEL_EXTENSIONS = ['xlsx', 'xlsm'];
 
 /** A table or view of an attached database. */
 export interface DatabaseTable {
@@ -31,6 +34,9 @@ export async function databaseKind(path: string): Promise<DatabaseKind | undefin
     const { buffer, bytesRead } = await handle.read(Buffer.alloc(16), 0, 16, 0);
     if (bytesRead >= 12 && buffer.toString('latin1', 8, 12) === 'DUCK') { return 'duckdb'; }
     if (bytesRead >= 15 && buffer.toString('latin1', 0, 15) === 'SQLite format 3') { return 'sqlite'; }
+    // A zip; or, encrypted, an OLE file (its reader says so)
+    const start = bytesRead >= 4 ? buffer.readUInt32BE(0) : 0;
+    if ((start === 0x504b0304 || start === 0xd0cf11e0) && EXCEL_EXTENSIONS.includes(extname(path).slice(1).toLowerCase())) { return 'excel'; }
     return undefined;
   } finally {
     await handle.close();

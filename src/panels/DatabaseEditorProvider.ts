@@ -10,6 +10,7 @@ import { Services } from '../services/Services';
 
 /** See package.json, customEditors. */
 export const DATABASE_EDITOR = 'duckcsv.database';
+export const EXCEL_EDITOR = 'duckcsv.excel';
 
 export class DatabaseEditorProvider implements vscode.CustomReadonlyEditorProvider {
   constructor(
@@ -27,9 +28,11 @@ export class DatabaseEditorProvider implements vscode.CustomReadonlyEditorProvid
 }
 
 export function registerDatabaseEditor(context: vscode.ExtensionContext, services: Services): void {
-  context.subscriptions.push(vscode.window.registerCustomEditorProvider(
-    DATABASE_EDITOR,
-    new DatabaseEditorProvider(context.extensionUri, services),
-    { webviewOptions: { retainContextWhenHidden: true }, supportsMultipleEditorsPerDocument: false }
-  ));
+  for (const viewType of [DATABASE_EDITOR, EXCEL_EDITOR]) {
+    context.subscriptions.push(vscode.window.registerCustomEditorProvider(
+      viewType,
+      new DatabaseEditorProvider(context.extensionUri, services),
+      { webviewOptions: { retainContextWhenHidden: true }, supportsMultipleEditorsPerDocument: false }
+    ));
+  }
 }
