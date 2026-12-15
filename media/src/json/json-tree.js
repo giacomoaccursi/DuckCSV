@@ -32,8 +32,9 @@ let selected = null;
 /** The rows of the tree as drawn: values, and "show more" / "loading" rows. */
 let rows = [];
 let fileName = '';
-/** The path of the list shown as the table (null: none). */
+/** The path of the list shown as the table (null: none), and the lists it is in. */
 let tablePath = null;
+let tableLists = [];
 let view = null;
 let lastRequest = 0;
 const waiting = new Map();
@@ -249,8 +250,15 @@ function button(act, label, title) {
 function renderBar() {
   if (!el.path) { return; }
   if (view === 'table' && tablePath) {
-    el.path.innerHTML = `Table of <span class="json-code">${escapeHtml(pathText(tablePath))}</span>`;
-    el.actions.innerHTML = button('showInTree', 'Show in tree', 'Show this list in the tree');
+    // Its steps: those that are lists show that list as the table instead
+    const lists = new Set(tableLists.map(list => list.length));
+    const steps = [{ text: '$', depth: 0 }, ...tablePath.map((p, i) => ({ text: pathText([p]).slice(1), depth: i + 1 }))];
+    el.path.innerHTML = 'Table of <span class="json-code">' + steps.map(({ text, depth }) => lists.has(depth)
+      ? `<span class="json-crumb json-table-crumb" data-table-depth="${depth}" title="Show ${escapeHtml(pathText(tablePath.slice(0, depth)))} as the table">${escapeHtml(text)}</span>`
+      : escapeHtml(text)).join('') + '</span>';
+    const up = tableLists[tableLists.length - 1];
+    el.actions.innerHTML = (up ? button('tableUp', `Up: ${pathText(up)}`, 'Show the list this one is in as the table') : '') +
+      button('showInTree', 'Show in tree', 'Show this list in the tree');
     return;
   }
   const entry = selected ?? root;
@@ -384,6 +392,7 @@ export function handleJsonMessage(message) {
 function onView(message) {
   fileName = message.fileName;
   tablePath = message.table;
+  tableLists = message.tableLists ?? [];
   // A table sent (or the file read again): as the file is
   tableStale = false;
   editing = null;
@@ -476,6 +485,8 @@ function onTreeClick(e) {
 }
 
 function onBarClick(e) {
+  const tableCrumb = e.target.closest('.json-table-crumb');
+  if (tableCrumb) { showAsTable(tablePath.slice(0, Number(tableCrumb.dataset.tableDepth))); return; }
   const crumb = e.target.closest('.json-crumb');
   if (crumb) {
     const entry = entryAtDepth(Number(crumb.dataset.depth));
@@ -489,6 +500,7 @@ function onBarClick(e) {
     case 'copyValue': sendMessage({ type: 'jsonCopyValue', path: entry.path }); break;
     case 'table': showAsTable(entry.path); break;
     case 'tableAll': showAsTable(everyItemPath(entry.path)); break;
+    case 'tableUp': showAsTable(tableLists[tableLists.length - 1]); break;
     case 'showInTree': {
       const path = tablePath;
       setView('tree');

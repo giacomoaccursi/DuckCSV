@@ -322,6 +322,21 @@ describe('JSON files', () => {
       expect(readFileSync(path, 'utf8')).toBe('parent_index,product,qty\n0,Cup,2\n0,Bag,1\n2,Pen,5\n');
     });
 
+    it('a list shown as the table: the lists it is in, to go back to one of them', async () => {
+      const panel = await preview('api.json', api);
+      await panel.send({ type: 'jsonShowTable', path: ['results', 0, 'lines'] });
+      expect(panel.last('jsonView')).toMatchObject({ table: ['results', 0, 'lines'], tableLists: [['results']] });
+      await panel.send({ type: 'jsonShowTable', path: ['results', '*', 'lines'] });
+      expect(panel.last('jsonView')).toMatchObject({ tableLists: [['results']] });
+      await panel.send({ type: 'jsonShowTable', path: ['results'] });
+      expect(panel.last('jsonView')).toMatchObject({ table: ['results'], tableLists: [] });
+      expect(page(panel).totalRows).toBe(3);
+
+      const list = await preview('orders.json', JSON.stringify(orders));
+      await list.send({ type: 'jsonShowTable', path: ['*', 'lines'] });
+      expect(list.last('jsonView')).toMatchObject({ tableLists: [[]] });
+    });
+
     it('an empty list, or what is not a list: said, the tree kept', async () => {
       const panel = await preview('orders.json', JSON.stringify(orders));
       await panel.send({ type: 'jsonShowTable', path: [1, 'lines'] });

@@ -461,7 +461,7 @@ export class CsvPreviewPanel extends BasePanel {
     } else {
       await this.dropJsonTable();
     }
-    this.postMessage({ type: 'jsonView', root: this.jsonRoot!, fileName: this.fileName, table: path, view, reset: reason !== 'restart' });
+    await this.postJsonView(path, view, reason !== 'restart');
     if (path) {
       await this.sendCurrentPage();
       this.compactAfterLoad();
@@ -629,17 +629,23 @@ export class CsvPreviewPanel extends BasePanel {
     }
   }
 
+  /** The tree's root, the list shown as the table and the lists around it (to show one of them instead). */
+  private async postJsonView(table: JsonPath | null, view: 'tree' | 'table' | undefined, reset: boolean): Promise<void> {
+    const tableLists = table ? await this.json!.listsAround(table) : [];
+    this.postMessage({ type: 'jsonView', root: this.jsonRoot!, fileName: this.fileName, table, tableLists, view, reset });
+  }
+
   /** Show the list at `path` as the table (asked from the tree). */
   private async showJsonTable(path: JsonPath): Promise<void> {
     this.postMessage({ type: 'loading', loading: true, message: `Reading ${pathText(path)}...` });
     try {
       await this.loadJsonTable(path, true);
-      this.postMessage({ type: 'jsonView', root: this.jsonRoot!, fileName: this.fileName, table: path, view: 'table', reset: false });
+      await this.postJsonView(path, 'table', false);
       await this.sendCurrentPage();
       this.compactAfterLoad();
     } catch (error: unknown) {
       // Back to the tree; the table shown before may be gone
-      this.postMessage({ type: 'jsonView', root: this.jsonRoot!, fileName: this.fileName, table: this.tableName ? this.jsonTable ?? null : null, view: 'tree', reset: false });
+      await this.postJsonView(this.tableName ? this.jsonTable ?? null : null, 'tree', false).catch(() => { /* the file is gone */ });
       this.postMessage({ type: 'jsonFailed', message: error instanceof Error ? error.message : String(error) });
     } finally {
       this.postMessage({ type: 'loading', loading: false });

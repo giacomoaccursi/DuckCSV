@@ -143,6 +143,19 @@ describe('the tree', () => {
     expect(document.body.dataset.jsonView).toBe('table');
   });
 
+  it('from a list shown as the table, back to a list it is in', () => {
+    post({ type: 'jsonView', root: ROOT, fileName: 'shop.json', table: ['orders', 3, 'lines'], tableLists: [[], ['orders']], view: 'table', reset: false });
+    expect(document.getElementById('jsonPath').textContent).toBe('Table of $.orders[3].lines');
+    expect(barButtons()).toEqual(['Up: $.orders', 'Show in tree']);
+    click(document.querySelector('#jsonActions button'));
+    expect(sent.at(-1)).toEqual({ type: 'jsonShowTable', path: ['orders'] });
+    // Its steps that are lists: the root here
+    const crumbs = [...document.querySelectorAll('.json-table-crumb')];
+    expect(crumbs.map(c => c.textContent)).toEqual(['$', '.orders']);
+    click(crumbs[0]);
+    expect(sent.at(-1)).toEqual({ type: 'jsonShowTable', path: [] });
+  });
+
   it('searches, lists the matches, and opens one in the tree', async () => {
     const input = document.getElementById('jsonSearch');
     input.value = 'bari';

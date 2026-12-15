@@ -81,6 +81,18 @@ export class JsonPreview {
     return kind === 'array' || kind === 'lines';
   }
 
+  /** The lists `path` is in (its steps that lead to a list), from the root. */
+  async listsAround(path: JsonPath): Promise<JsonPath[]> {
+    const lists: JsonPath[] = [];
+    for (let i = 0; i < path.length; i++) {
+      const step = path.slice(0, i);
+      if (step.includes('*')) { break; }
+      const kind = await this.document().kindAt(step);
+      if (kind === 'array' || kind === 'lines') { lists.push(step); }
+    }
+    return lists;
+  }
+
   /**
    * The file DuckDB reads the list at `path` from, and the table's name: the
    * JSON file itself for its own list, else the list written to a temporary file.
