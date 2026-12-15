@@ -35,6 +35,7 @@ import { openInfoPanel } from './ui/inspector.js';
 import { clearSavedStatus, onSaveMessage } from './ui/save-status.js';
 import { handleEditShortcut } from './ui/edit-shortcuts.js';
 import { failQueryTimer } from './query/query-timer.js';
+import { initJsonTree, handleJsonMessage } from './json/json-tree.js';
 
 // ─── Message Handler ─────────────────────────────────────────────────────────
 
@@ -68,6 +69,7 @@ function handleExtensionMessage(message) {
     case 'selectionStatsResult': onSelectionStatsResult(message.data); break;
     case 'fileInfo': openInfoPanel(message.data); break;
     case 'cellValue': onCellValue(message.data); break;
+    default: handleJsonMessage(message);
   }
 }
 
@@ -214,6 +216,7 @@ bindEvents();
 bindSqlHighlight(document.getElementById('queryInput'), document.getElementById('queryHighlight'));
 bindAutoPairs(document.getElementById('queryInput'));
 bindShortcutsButton();
+initJsonTree();
 showPlatformKeys();
 setAfterCommit((row, col) => selectCell(row, col));
 initSelectionStats();

@@ -8,7 +8,7 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { join } from 'path';
-import { mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import * as vscode from 'vscode';
 import { createRealEngine, flush } from '../helpers/realEngine';
@@ -90,10 +90,14 @@ describe('JSON files', () => {
     expect(page(panel).rows).toEqual([['"text"']]);
   });
 
-  it('a single object: one row', async () => {
-    const data = page(await preview('config.json', '{"name": "x", "items": [{"a": 1}, {"a": 2}]}'));
-    expect(data.headers).toEqual(['name', 'items']);
-    expect(data.totalRows).toBe(1);
+  it('a single object: opens as a tree; its list as the table on request', async () => {
+    const panel = await preview('config.json', '{"name": "x", "items": [{"a": 1}, {"a": 2}], "port": 80, "tags": ["t"]}');
+    expect(panel.last('error')).toBeUndefined();
+    expect(panel.last('dataPage')).toBeUndefined();
+    expect(panel.last('jsonView')).toMatchObject({ view: 'tree', table: null, fileName: 'config.json', root: { kind: 'object', count: 4 } });
+    await panel.send({ type: 'jsonShowTable', path: ['items'] });
+    expect(page(panel)).toMatchObject({ headers: ['a'], rows: [['1'], ['2']] });
+    expect(panel.last('jsonView')).toMatchObject({ view: 'table', table: ['items'] });
   });
 
   it('starting with a byte order mark: read the same', async () => {
@@ -118,7 +122,7 @@ describe('JSON files', () => {
 
   it('not valid JSON: says where, naming the file', async () => {
     const panel = await preview('broken (1).json', '{"id": 1}\n{"id": \n{"id": 3}\n');
-    expect(panel.last('error').message).toMatch(/^"broken \(1\)\.json" can't be read as JSON: .*line 3/i);
+    expect(panel.last('error').message).toBe('"broken (1).json" can\'t be read as JSON: the object at line 2, column 1 is not closed.');
     expect(panel.last('error').message).not.toMatch(/SELECT|duckcsv-/);
   });
 
@@ -207,6 +211,91 @@ describe('JSON files', () => {
     await panel.send({ type: 'addTable', filePath: write('sales.csv', 'id,amount\n1,10\n') });
     await panel.send({ type: 'executeQuery', sql: 'SELECT name, amount FROM people JOIN sales USING (id)', mode: 'inline' });
     expect(page(panel).rows).toEqual([['Ann', '10']]);
+  });
+
+  describe('the tree, and its lists as tables', () => {
+    const orders = [
+      { id: 1, customer: { name: 'Ann', city: 'Forlì' }, lines: [{ product: 'Cup', qty: 2 }, { product: 'Bag', qty: 1 }] },
+      { id: 2, customer: { name: 'Bob', city: 'Bari' }, lines: [] },
+      { id: 3, customer: { name: 'Sara', city: 'Milano' }, lines: [{ product: 'Pen', qty: 5 }] },
+    ];
+    const api = JSON.stringify({ status: 'ok', total: 3, results: orders }, null, 2);
+
+    it("an API's response opens on its list, the other keys in the tree", async () => {
+      const panel = await preview('api.json', api);
+      expect(panel.last('jsonView')).toMatchObject({ view: 'table', table: ['results'] });
+      expect(page(panel)).toMatchObject({ headers: ['id', 'customer', 'lines'], totalRows: 3 });
+      await panel.send({ type: 'executeQuery', sql: 'SELECT id FROM results WHERE customer.city = \'Bari\'', mode: 'inline' });
+      expect(page(panel).rows).toEqual([['2']]);
+
+      await panel.send({ type: 'jsonChildren', requestId: 7, path: [], from: 0, limit: 10 });
+      expect(panel.last('jsonChildren')).toMatchObject({ requestId: 7, count: 3, nodes: [
+        { key: 'status', kind: 'string', value: 'ok' }, { key: 'total', kind: 'number', value: '3' }, { key: 'results', kind: 'array', count: 3 },
+      ] });
+    });
+
+    it("a list's lists in every item: one table, each row with its item's index", async () => {
+      const panel = await preview('orders.json', JSON.stringify(orders));
+      await panel.send({ type: 'jsonShowTable', path: ['*', 'lines'] });
+      expect(page(panel)).toMatchObject({ headers: ['parent_index', 'product', 'qty'], rows: [['0', 'Cup', '2'], ['0', 'Bag', '1'], ['2', 'Pen', '5']] });
+      await panel.send({ type: 'executeQuery', sql: 'SELECT sum(qty) FROM lines', mode: 'inline' });
+      expect(page(panel).rows).toEqual([['8']]);
+
+      // Saved as a CSV of its own
+      const path = join(tmp, 'lines.csv');
+      vi.spyOn(vscode.window as any, 'showQuickPick').mockResolvedValueOnce({ detail: 'csv' });
+      vi.spyOn(vscode.window as any, 'showSaveDialog').mockResolvedValue(vscode.Uri.file(path));
+      await panel.send({ type: 'clearQuery' });
+      await panel.send({ type: 'saveAs' });
+      expect(readFileSync(path, 'utf8')).toBe('parent_index,product,qty\n0,Cup,2\n0,Bag,1\n2,Pen,5\n');
+    });
+
+    it('an empty list, or what is not a list: said, the tree kept', async () => {
+      const panel = await preview('orders.json', JSON.stringify(orders));
+      await panel.send({ type: 'jsonShowTable', path: [1, 'lines'] });
+      expect(panel.last('jsonFailed').message).toBe('The list is empty: there is no table to show.');
+      expect(panel.last('jsonView')).toMatchObject({ view: 'tree' });
+      await panel.send({ type: 'jsonShowTable', path: [0, 'customer'] });
+      expect(panel.last('jsonFailed').message).toBe('$[0].customer is not a list.');
+    });
+
+    it('search, a path opened, a value copied', async () => {
+      const panel = await preview('api.json', api);
+      await panel.send({ type: 'jsonSearch', requestId: 3, query: 'milano' });
+      expect(panel.last('jsonSearchResult')).toEqual({ type: 'jsonSearchResult', requestId: 3, more: false, matches: [
+        { path: ['results', 2, 'customer', 'city'], text: 'Milano', inKey: false },
+      ] });
+      await panel.send({ type: 'jsonReveal', requestId: 4, path: ['results', 2, 'customer', 'city'] });
+      const { levels } = panel.last('jsonRevealed');
+      expect(levels.map((l: any) => [l.from, l.count, l.nodes.length])).toEqual([[0, 3, 3], [0, 3, 3], [0, 3, 3], [0, 2, 2]]);
+
+      const copied = vi.spyOn(vscode.env.clipboard, 'writeText');
+      await panel.send({ type: 'jsonCopyValue', path: ['results', 0, 'customer'] });
+      expect(JSON.parse(copied.mock.calls[0][0] as string)).toEqual(orders[0].customer);
+      await panel.send({ type: 'jsonChildren', requestId: 5, path: ['nope'], from: 0, limit: 5 });
+      expect(panel.last('jsonFailed')).toEqual({ type: 'jsonFailed', requestId: 5, message: '$.nope is not in the file.' });
+    });
+
+    it('changed on disk: the tree read again, the same list shown again', async () => {
+      const panel = await preview('orders.json', JSON.stringify(orders));
+      await panel.send({ type: 'jsonShowTable', path: ['*', 'lines'] });
+      const path = write('orders.json', JSON.stringify([...orders, { id: 4, lines: [{ product: 'Hat', qty: 1 }] }]));
+      utimesSync(path, new Date(), new Date(Date.now() + 5000));
+      await panel.setVisible(true);
+      expect(panel.last('jsonView')).toMatchObject({ table: ['*', 'lines'], reset: true, root: { count: 4 } });
+      expect(page(panel).rows).toEqual([['0', 'Cup', '2'], ['0', 'Bag', '1'], ['2', 'Pen', '5'], ['3', 'Hat', '1']]);
+    });
+
+    it('the lists written for tables are removed with the preview', async () => {
+      const panel = await preview('orders.json', JSON.stringify(orders));
+      const before = new Set(readdirSync(tmpdir()));
+      await panel.send({ type: 'jsonShowTable', path: ['*', 'lines'] });
+      const made = readdirSync(tmpdir()).filter(d => d.startsWith('duckcsv-json-') && !before.has(d));
+      expect(made).toHaveLength(1);
+      expect(readdirSync(join(tmpdir(), made[0]))).toEqual(['lines.json']);
+      panel.dispose();
+      await vi.waitFor(() => expect(readdirSync(tmpdir())).not.toContain(made[0]));
+    });
   });
 
   describe('opened from VS Code', () => {

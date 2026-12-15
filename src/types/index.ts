@@ -2,6 +2,8 @@
  * Shared type definitions for DuckCSV extension.
  */
 
+import type { JsonNode, JsonPath, JsonMatch } from '../json/JsonDocument';
+
 // ─── Sort & Filter ───────────────────────────────────────────────────────────
 
 export type SortDirection = 'asc' | 'desc' | 'none';
@@ -143,7 +145,13 @@ export type ExtensionMessage =
   | { type: 'queryHistory'; history: string[] }
   | { type: 'fileInfo'; data: FileInfo }
   | { type: 'cellValue'; data: { rowid: number; columnIndex: number; text: string | null; json?: string } }
-  | { type: 'selectionStatsResult'; data: SelectionStatsPayload };
+  | { type: 'selectionStatsResult'; data: SelectionStatsPayload }
+  // A JSON file's tree (see JsonPreview)
+  | { type: 'jsonView'; root: JsonNode; fileName: string; table: JsonPath | null; view?: 'tree' | 'table'; reset: boolean }
+  | { type: 'jsonChildren'; requestId: number; from: number; count: number; nodes: JsonNode[] }
+  | { type: 'jsonRevealed'; requestId: number; path: JsonPath; levels: { from: number; count: number; nodes: JsonNode[] }[] }
+  | { type: 'jsonSearchResult'; requestId: number; matches: JsonMatch[]; more: boolean }
+  | { type: 'jsonFailed'; requestId?: number; message: string };
 
 // ─── Messages: Webview → Extension ──────────────────────────────────────────
 
@@ -186,4 +194,10 @@ export type WebviewMessage =
   | { type: 'selectionStats'; columns: number[]; startRow: number; endRow: number }
   | { type: 'cellValue'; rowid: number; columnIndex: number }
   // The rows given (rowids), or the rows displayed at positions startRow..endRow (a selection larger than the grid holds)
-  | { type: 'copyCells'; rowids?: number[]; startRow?: number; endRow?: number; columns: number[]; header: boolean; delimiter: string };
+  | { type: 'copyCells'; rowids?: number[]; startRow?: number; endRow?: number; columns: number[]; header: boolean; delimiter: string }
+  // A JSON file's tree: its items, a path opened, a search (an empty query stops one), a value copied, a list as the table
+  | { type: 'jsonChildren'; requestId: number; path: JsonPath; from: number; limit: number }
+  | { type: 'jsonReveal'; requestId: number; path: JsonPath }
+  | { type: 'jsonSearch'; requestId: number; query: string }
+  | { type: 'jsonCopyValue'; path: JsonPath }
+  | { type: 'jsonShowTable'; path: JsonPath };

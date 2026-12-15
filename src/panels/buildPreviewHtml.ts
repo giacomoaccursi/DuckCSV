@@ -6,7 +6,24 @@
 import * as vscode from 'vscode';
 import { HtmlShellBuilder } from './HtmlShellBuilder';
 
-export function buildPreviewHtml(webview: vscode.Webview, extensionUri: vscode.Uri, readOnly = false): string {
+export function buildPreviewHtml(webview: vscode.Webview, extensionUri: vscode.Uri, readOnly = false, json = false): string {
+  // A JSON file: a tree, and a list of it as the table
+  const viewSwitch = !json ? '' : /* html */ `
+        <div class="json-switch" role="group" aria-label="View">
+          <button id="jsonTreeBtn" class="btn" data-tooltip="Show the file as a tree">Tree</button>
+          <button id="jsonTableBtn" class="btn" data-tooltip="Show a list of the file as a table">Table</button>
+        </div>`;
+  const jsonSections = !json ? '' : /* html */ `
+    <div id="jsonBar" class="json-bar">
+      <div id="jsonPath" class="json-path"></div>
+      <div id="jsonActions" class="json-actions"></div>
+      <input type="text" id="jsonSearch" class="search-input json-search" placeholder="Search keys and values..." spellcheck="false" />
+    </div>
+    <div id="jsonNotice" class="json-notice hidden" role="alert"></div>
+    <div id="jsonResults" class="json-results hidden"></div>
+    <div id="jsonTree" class="json-tree" tabindex="0" role="tree" aria-label="JSON tree">
+      <div class="json-tree-sizer"><div class="json-tree-rows"></div></div>
+    </div>`;
   const saveButton = readOnly ? '' : /* html */ `
         <button id="saveBtn" class="btn" data-tooltip="Save to original file (Cmd+S)">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -18,6 +35,7 @@ export function buildPreviewHtml(webview: vscode.Webview, extensionUri: vscode.U
   const toolbarHtml = /* html */ `
     <div class="toolbar">
       <div class="toolbar-left">
+        ${viewSwitch}
         ${saveButton}
         <button id="saveAsBtn" class="btn" data-tooltip="Save to a different file (Cmd+Shift+S)">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -54,6 +72,7 @@ export function buildPreviewHtml(webview: vscode.Webview, extensionUri: vscode.U
     .title('CSV Preview')
     .script('script.js')
     .toolbar(toolbarHtml)
+    .extraSections(jsonSections)
     .queryBar()
     .loading();
   return (readOnly ? page.readonly() : page).build();

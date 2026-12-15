@@ -1520,3 +1520,293 @@ body.selecting {
 .query-timer-failed { color: var(--vscode-errorForeground, #f48771); }
 .query-timer-stopped { color: var(--vscode-editorWarning-foreground, #cca700); }
 @media (prefers-reduced-motion: reduce) { .query-timer-running::before { animation: none; } }
+
+/* JSON preview: the tree, and a list of it as the table (media/src/json/json-tree.js) */
+body:not([data-json-view="tree"]) #jsonTree,
+body:not([data-json-view="tree"]) #jsonResults,
+body:not([data-json-view="tree"]) #jsonSearch,
+body:not([data-json-view]) #jsonBar,
+body[data-json-view="tree"] .query-bar,
+body[data-json-view="tree"] #queryHint,
+body[data-json-view="tree"] #queryError,
+body[data-json-view="tree"] #tableContainer,
+body[data-json-view="tree"] #searchInput,
+body[data-json-view="tree"] #colorBtn,
+body[data-json-view="tree"] #saveAsBtn,
+body[data-json-view="tree"] #saveStatus,
+body[data-json-view="tree"] #fileInfoBtn,
+body[data-json-view="tree"] #stats {
+    display: none !important;
+}
+
+.json-switch {
+    display: inline-flex;
+}
+
+.json-switch .btn {
+    padding: 4px 10px;
+    font-size: 12px;
+    border-radius: 0;
+    transition: none;
+}
+
+.json-switch .btn + .btn {
+    border-left: none;
+}
+
+.json-switch .btn.btn-active {
+    background-color: var(--vscode-button-background);
+    color: var(--vscode-button-foreground);
+    border-color: var(--vscode-button-background);
+}
+
+.json-switch .btn:disabled {
+    opacity: 0.5;
+    cursor: default;
+}
+
+.json-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 12px;
+    min-height: 32px;
+    background-color: var(--bg-secondary);
+    border-bottom: 1px solid var(--border-color);
+    font-size: 12px;
+    flex-shrink: 0;
+}
+
+.json-path {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.json-code {
+    font-family: var(--vscode-editor-font-family);
+}
+
+.json-crumb {
+    cursor: pointer;
+    color: var(--vscode-debugTokenExpression-name, #9cdcfe);
+}
+
+.json-crumb:hover {
+    text-decoration: underline;
+}
+
+.json-actions {
+    display: flex;
+    gap: 6px;
+    flex: 1;
+    flex-wrap: wrap;
+}
+
+.json-bar .btn {
+    padding: 2px 8px;
+    font-size: 12px;
+}
+
+.json-search {
+    width: 220px;
+    flex-shrink: 0;
+}
+
+.json-notice {
+    padding: 6px 12px;
+    background-color: var(--vscode-inputValidation-errorBackground, rgba(255, 0, 0, 0.1));
+    border-bottom: 1px solid var(--vscode-inputValidation-errorBorder, var(--error-color));
+    font-size: 12px;
+    flex-shrink: 0;
+    cursor: pointer;
+}
+
+.json-results {
+    max-height: 35%;
+    overflow: auto;
+    border-bottom: 1px solid var(--border-color);
+    font-size: 12px;
+    flex-shrink: 0;
+}
+
+.json-results-head {
+    position: sticky;
+    top: 0;
+    padding: 4px 12px;
+    color: var(--fg-secondary);
+    background-color: var(--bg-primary);
+}
+
+.json-result {
+    padding: 2px 12px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    cursor: pointer;
+    font-family: var(--vscode-editor-font-family);
+}
+
+.json-result:hover {
+    background-color: var(--hover-bg);
+}
+
+.json-result.active {
+    background-color: var(--active-bg);
+}
+
+.json-result-path {
+    margin-right: 10px;
+    color: var(--vscode-debugTokenExpression-name, #9cdcfe);
+}
+
+.json-result-text {
+    color: var(--fg-secondary);
+}
+
+.json-tree {
+    flex: 1;
+    overflow: auto;
+    position: relative;
+    outline: none;
+    font-family: var(--vscode-editor-font-family);
+    font-size: var(--vscode-editor-font-size, 13px);
+}
+
+.json-tree-sizer {
+    position: relative;
+    min-width: 100%;
+}
+
+.json-tree-rows {
+    position: absolute;
+    top: 0;
+    left: 0;
+    min-width: 100%;
+}
+
+.json-row {
+    display: flex;
+    align-items: center;
+    height: 22px;
+    line-height: 22px;
+    width: max-content;
+    min-width: 100%;
+    padding-right: 12px;
+    white-space: nowrap;
+    cursor: default;
+}
+
+.json-row:hover {
+    background-color: var(--hover-bg);
+}
+
+.json-row.selected {
+    background-color: var(--vscode-list-inactiveSelectionBackground, var(--hover-bg));
+}
+
+.json-tree:focus .json-row.selected {
+    background-color: var(--active-bg);
+    color: var(--vscode-list-activeSelectionForeground, inherit);
+    outline: 1px solid var(--accent-color);
+    outline-offset: -1px;
+}
+
+.json-twisty {
+    width: 16px;
+    flex-shrink: 0;
+    text-align: center;
+    font-size: 10px;
+    color: var(--fg-secondary);
+}
+
+.json-key {
+    color: var(--vscode-debugTokenExpression-name, #9cdcfe);
+}
+
+.json-root {
+    font-weight: 600;
+}
+
+.json-index {
+    color: var(--fg-secondary);
+}
+
+.json-colon {
+    margin-right: 6px;
+    color: var(--fg-secondary);
+}
+
+.json-str {
+    color: var(--vscode-debugTokenExpression-string, #ce9178);
+    white-space: pre;
+}
+
+.json-num {
+    color: var(--vscode-debugTokenExpression-number, #b5cea8);
+}
+
+.json-bool {
+    color: var(--vscode-debugTokenExpression-boolean, #569cd6);
+}
+
+.json-null {
+    color: var(--fg-secondary);
+    font-style: italic;
+}
+
+.json-summary {
+    color: var(--fg-secondary);
+}
+
+.json-badge {
+    margin-left: 8px;
+    padding: 0 6px;
+    line-height: 15px;
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    font-family: var(--vscode-font-family);
+    font-size: 10px;
+    color: var(--fg-secondary);
+    flex-shrink: 0;
+}
+
+.json-row-btn {
+    margin-left: 8px;
+    padding: 0 6px;
+    line-height: 16px;
+    visibility: hidden;
+    border: none;
+    border-radius: 2px;
+    background-color: var(--vscode-button-background);
+    color: var(--vscode-button-foreground);
+    font-family: var(--vscode-font-family);
+    font-size: 11px;
+    cursor: pointer;
+    flex-shrink: 0;
+}
+
+.json-row:hover .json-row-btn,
+.json-row.selected .json-row-btn {
+    visibility: visible;
+}
+
+.json-more {
+    color: var(--fg-secondary);
+    font-style: italic;
+}
+
+.json-link {
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--vscode-textLink-foreground);
+    font: inherit;
+    cursor: pointer;
+}
+
+.json-link:hover {
+    text-decoration: underline;
+}

@@ -20,7 +20,9 @@ import { WebviewMessage, DataPagePayload, RowMutationPayload } from '../types';
 import { buildPreviewHtml } from './buildPreviewHtml';
 import { BasePanel } from './BasePanel';
 import { log } from '../shared/log';
-import { isReadOnlyFormat } from '../shared/fileFormat';
+import { fileFormat, isReadOnlyFormat } from '../shared/fileFormat';
+import { JsonPreview } from './JsonPreview';
+import { JsonNode, JsonPath, pathText } from '../json/JsonDocument';
 
 /** The editor DuckCSV is for Parquet files (see ParquetEditorProvider, package.json customEditors). */
 export const PARQUET_EDITOR = 'duckcsv.parquet';
@@ -50,6 +52,10 @@ export class CsvPreviewPanel extends BasePanel {
   /** mtime of an external change the user chose not to reload (don't ask again for it). */
   private acknowledgedMtime: number | undefined;
   private mutationQueue: Promise<void> = Promise.resolve();
+  /** A JSON file: its tree; the list shown as the table (null: none, undefined: not chosen yet). */
+  private readonly json: JsonPreview | undefined;
+  private jsonTable: JsonPath | null | undefined;
+  private jsonRoot: JsonNode | undefined;
 
   // ─── Public API ──────────────────────────────────────────────────────────
 
@@ -103,9 +109,11 @@ export class CsvPreviewPanel extends BasePanel {
     // Each preview owns its TableManager (tables + materialized view): sharing
     // one between previews let mutations in one panel touch another's view.
     const tableManager = new TableManager(services.engine);
-    super(panel, extensionUri, tableManager, services.engine, defaultSidePanelOpener, buildPreviewHtml(panel.webview, extensionUri, isReadOnlyFormat(uri.fsPath)));
+    const json = fileFormat(uri.fsPath) === 'json';
+    super(panel, extensionUri, tableManager, services.engine, defaultSidePanelOpener, buildPreviewHtml(panel.webview, extensionUri, isReadOnlyFormat(uri.fsPath), json));
     this.tableExporter = new TableExporter(services.engine, tableManager);
     this.currentUri = uri;
+    if (json) { this.json = new JsonPreview(uri.fsPath, message => this.postMessage(message)); }
     this.historyService = services.queryHistory;
     this.historyKey = uri.fsPath;
 
@@ -171,10 +179,14 @@ export class CsvPreviewPanel extends BasePanel {
       this.postError(this.readOnlyError());
       return true;
     }
+    if (this.json && await this.json.handle(message)) { return true; }
     switch (message.type) {
       case 'ready':
-        await this.loadDocument();
+        await this.loadDocument('open');
         this.sendHistory();
+        return true;
+      case 'jsonShowTable':
+        await this.serialize(() => this.showJsonTable(message.path));
         return true;
       // Mutations run one at a time, in the order they were requested
       case 'editCell':
@@ -227,6 +239,7 @@ export class CsvPreviewPanel extends BasePanel {
   protected onDispose(): void {
     // Rows kept for undoing deletes go with the history
     this.commandHistory.clear();
+    this.json?.dispose().catch(() => { /* best effort */ });
     // Only our own entry: after Save As another preview may own this key
     if (CsvPreviewPanel.panels.get(this.currentUri.toString()) === this) {
       CsvPreviewPanel.panels.delete(this.currentUri.toString());
@@ -254,7 +267,7 @@ export class CsvPreviewPanel extends BasePanel {
     this.isDirty = false;
     this.panel.title = this.fileName;
     this.commandHistory.clear();
-    await this.loadDocument();
+    await this.loadDocument('restart');
   }
 
   // ─── Save ────────────────────────────────────────────────────────────────
@@ -355,7 +368,11 @@ export class CsvPreviewPanel extends BasePanel {
 
   // ─── Data Loading ────────────────────────────────────────────────────────
 
-  private async loadDocument(): Promise<void> {
+  /**
+   * Load the file (`open`: first, `changed`: again after it changed on disk,
+   * `restart`: into the engine started again).
+   */
+  private async loadDocument(reason: 'open' | 'changed' | 'restart'): Promise<void> {
     this.postMessage({ type: 'loading', loading: true });
     const started = Date.now();
 
@@ -366,6 +383,13 @@ export class CsvPreviewPanel extends BasePanel {
       this.lastMtime = stat.mtime;
 
       this.postMessage({ type: 'loading', loading: true, message: `Loading ${this.fileName} (${this.formatSize(this.fileSize)})...` });
+
+      if (this.json) {
+        await this.loadJson(reason);
+        this.panel.title = this.fileName;
+        log(`opened ${this.fileName} (${this.formatSize(this.fileSize)}) in ${Date.now() - started} ms`);
+        return;
+      }
 
       // Reuse our table name on reload; on first load the TableManager adds a
       // suffix if another panel already uses the name derived from the file.
@@ -387,6 +411,77 @@ export class CsvPreviewPanel extends BasePanel {
       this.postError(error);
     } finally {
       this.postMessage({ type: 'loading', loading: false });
+    }
+  }
+
+  // ─── JSON ────────────────────────────────────────────────────────────────
+
+  /**
+   * A JSON file: its tree, and the list chosen as the table (at first the
+   * one its shape suggests, see JsonDocument.tableToOpen). After an engine
+   * restart only the table is loaded again; after a change on disk the file
+   * is read again, and its table too if its list is still there.
+   */
+  private async loadJson(reason: 'open' | 'changed' | 'restart'): Promise<void> {
+    const json = this.json!;
+    if (reason !== 'restart' || !this.jsonRoot) {
+      const { root, table } = await json.open();
+      this.jsonRoot = root;
+      if (this.jsonTable === undefined || (this.jsonTable && !(await json.isList(this.jsonTable)))) {
+        this.jsonTable = table;
+      }
+    }
+    const path = this.jsonTable ?? null;
+    const view = reason === 'open' ? (path ? 'table' : 'tree') : undefined;
+    if (path) {
+      await this.loadJsonTable(path, reason === 'changed');
+    } else {
+      await this.dropJsonTable();
+    }
+    this.postMessage({ type: 'jsonView', root: this.jsonRoot!, fileName: this.fileName, table: path, view, reset: reason !== 'restart' });
+    if (path) {
+      await this.sendCurrentPage();
+      this.compactAfterLoad();
+    }
+  }
+
+  /** Show the list at `path` as the table (asked from the tree). */
+  private async showJsonTable(path: JsonPath): Promise<void> {
+    this.postMessage({ type: 'loading', loading: true, message: `Reading ${pathText(path)}...` });
+    try {
+      await this.loadJsonTable(path, true);
+      this.postMessage({ type: 'jsonView', root: this.jsonRoot!, fileName: this.fileName, table: path, view: 'table', reset: false });
+      await this.sendCurrentPage();
+      this.compactAfterLoad();
+    } catch (error: unknown) {
+      // Back to the tree; the table shown before may be gone
+      this.postMessage({ type: 'jsonView', root: this.jsonRoot!, fileName: this.fileName, table: this.tableName ? this.jsonTable ?? null : null, view: 'tree', reset: false });
+      this.postMessage({ type: 'jsonFailed', message: error instanceof Error ? error.message : String(error) });
+    } finally {
+      this.postMessage({ type: 'loading', loading: false });
+    }
+  }
+
+  /** Load the list at `path` as the table, in place of the one shown (`fresh`: its sort, filters and search cleared). */
+  private async loadJsonTable(path: JsonPath, fresh: boolean): Promise<void> {
+    const source = await this.json!.tableSource(path);
+    const same = this.jsonTable !== undefined && this.jsonTable !== null && pathText(this.jsonTable) === pathText(path);
+    await this.dropJsonTable();
+    if (fresh || !same) { this.viewState.reset(); }
+    const meta = await this.tableManager.loadTable(source.uri, source.name);
+    this.tableName = meta.name;
+    this.jsonTable = path;
+  }
+
+  private async dropJsonTable(): Promise<void> {
+    // A query's result was of the table replaced
+    await this.inlineQuery.clear();
+    this.commandHistory.clear();
+    if (this.tableName) {
+      const name = this.tableName;
+      this.tableName = '';
+      this.jsonTable = null;
+      await this.tableManager.dropTable(name);
     }
   }
 
@@ -673,7 +768,7 @@ export class CsvPreviewPanel extends BasePanel {
       // A query's result was of the old rows: shown, an edit through it went
       // to the reloaded row with that id (another one, if it held the same value)
       await this.inlineQuery.clear();
-      await this.loadDocument();
+      await this.loadDocument('changed');
     } finally {
       this.reloading = false;
     }
