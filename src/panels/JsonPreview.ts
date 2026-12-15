@@ -100,7 +100,7 @@ export class JsonPreview {
       }
       case 'jsonCopyValue': {
         await this.answer(undefined, async () => {
-          const text = await this.document().text(message.path, COPY_MAX);
+          const text = await this.document().valueText(message.path, COPY_MAX);
           if (text === undefined) { throw new Error(`The value is larger than ${COPY_MAX >> 20} MB: too large to copy.`); }
           await vscode.env.clipboard.writeText(text);
           vscode.window.setStatusBarMessage('$(check) Value copied', 3000);

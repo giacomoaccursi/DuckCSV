@@ -8,8 +8,10 @@
  * root has kind 'lines'.
  */
 
-import { open, FileHandle } from 'fs/promises';
+import { open } from 'fs/promises';
 import { basename } from 'path';
+import { PieceText } from './PieceText';
+import { writeFileAtomic } from '../shared/atomicWrite';
 
 export type JsonKind = 'object' | 'array' | 'string' | 'number' | 'boolean' | 'null';
 /** Keys and indexes from the root; '*' (in writeList) stands for every item of a list. */
@@ -29,6 +31,17 @@ export interface JsonNode {
   keys?: string[];
   /** Lists: the kind of their first item. */
   itemKind?: JsonKind;
+}
+
+/** A change made: enough to undo and redo it. */
+export interface JsonEdit {
+  start: number;
+  removed: Buffer;
+  inserted: Buffer;
+  /** The list or object whose items changed (read again). */
+  parent?: number;
+  /** The whole value of the file replaced. */
+  root: boolean;
 }
 
 export interface JsonMatch {
@@ -55,9 +68,10 @@ interface Ref {
 
 /** A container scanned through. */
 interface Scanned {
+  /** -1: only its first checkpoints are known (it changed after them, see afterChange). */
   count: number;
-  /** After its closing bracket (scanned to the end only). */
-  end?: number;
+  /** After its closing bracket (the end of the text, for a file of several values); -1: not known. */
+  end: number;
   /** Where item i * CHECKPOINT starts (its key, in an object). */
   checkpoints: number[];
 }
@@ -67,6 +81,11 @@ interface Child {
   index: number;
   key?: string;
   kind: JsonKind;
+  /** Where the item starts: its key in an object, else its value. */
+  itemStart: number;
+  /** After its key (in an object). */
+  keyEnd?: number;
+  /** Its value, from its first byte to after its last. */
   start: number;
   end: number;
   count: number;
@@ -127,19 +146,25 @@ function decodeString(raw: Buffer, cut = false): string {
 }
 
 export class JsonDocument {
-  private readonly scanned = new Map<number, Scanned>();
+  private scanned = new Map<number, Scanned>();
   private readonly refs = new Map<string, Ref>();
   private root!: Ref;
 
   /** A part of the file read already (see inMemory): read from it, not the file. */
   private memory: { buf: Buffer; base: number } | undefined;
 
-  private constructor(private readonly file: FileHandle, readonly filePath: string, readonly size: number) {}
+  private constructor(private readonly text: PieceText, readonly filePath: string, private readonly lines: boolean) {}
 
-  /** The same file, its bytes `base` to `base + buf.length` read from `buf`. */
+  /** The text's size, in bytes (with the changes made). */
+  get size(): number {
+    return this.text.size;
+  }
+
+  /** The same text, its bytes `base` to `base + buf.length` read from `buf`. */
   private inMemory(buf: Buffer, base: number): JsonDocument {
-    const doc = new JsonDocument(this.file, this.filePath, this.size);
+    const doc = new JsonDocument(this.text, this.filePath, this.lines);
     doc.memory = { buf, base };
+    doc.root = this.root;
     return doc;
   }
 
@@ -150,7 +175,7 @@ export class JsonDocument {
   static async open(filePath: string, lines = false): Promise<JsonDocument> {
     const file = await open(filePath, 'r');
     try {
-      const doc = new JsonDocument(file, filePath, (await file.stat()).size);
+      const doc = new JsonDocument(new PieceText(file, (await file.stat()).size), filePath, lines);
       await doc.readRoot(lines);
       return doc;
     } catch (error) {
@@ -160,7 +185,7 @@ export class JsonDocument {
   }
 
   async close(): Promise<void> {
-    await this.file.close();
+    await this.text.close();
   }
 
   /** The root: its kind and, for a list or an object, its size. */
@@ -214,8 +239,8 @@ export class JsonDocument {
   async rootNode(): Promise<JsonNode> {
     const node: JsonNode = { key: '$', kind: this.root.kind === 'lines' ? 'array' : this.root.kind };
     if (this.root.kind === 'lines' || this.root.kind === 'array' || this.root.kind === 'object') {
-      const [page] = await Promise.all([this.page(this.root, 0, 1), this.scanOf(this.root)]);
-      node.count = this.scanned.get(this.root.start)!.count;
+      const [page, scan] = await Promise.all([this.page(this.root, 0, 1), this.scanOf(this.root)]);
+      node.count = scan.count;
       if (this.root.kind === 'object') { node.keys = (await this.page(this.root, 0, FIRST_KEYS)).map(c => c.key!); }
       else if (page[0]) { node.itemKind = page[0].kind; }
     } else {
@@ -275,7 +300,7 @@ export class JsonDocument {
   }
 
   /** The JSON text of the value at `path`; undefined when larger than `maxBytes`. */
-  async text(path: JsonPath, maxBytes: number): Promise<string | undefined> {
+  async valueText(path: JsonPath, maxBytes: number): Promise<string | undefined> {
     const ref = await this.resolve(path);
     const start = Math.max(ref.start, 0);
     if (ref.end - start > maxBytes) { return undefined; }
@@ -355,6 +380,196 @@ export class JsonDocument {
         for (; i < j; i++) { await visit(items[i], doc); }
       }
     }
+  }
+
+  // ─── Changes ─────────────────────────────────────────────────────────────
+  //
+  // Each change replaces only the bytes of what changed: the rest of the
+  // file stays as it is, byte for byte (spaces, key order, numbers).
+
+  /** Whether the text was changed since it was read or saved. */
+  get changed(): boolean {
+    return this.text.changed;
+  }
+
+  /** Put the value `json` (JSON text) in place of the value at `path`. */
+  async setValue(path: JsonPath, json: string): Promise<JsonEdit> {
+    if (path.length === 0 && this.root.kind === 'lines') {
+      throw new Error('This file holds several values: change them one at a time.');
+    }
+    const value = checkedJson(json, path.length === 1 && this.root.kind === 'lines');
+    const ref = await this.resolve(path);
+    return this.change(ref.start, ref.end, value, undefined, path.length === 0);
+  }
+
+  /** Rename the key `path` leads to. */
+  async renameKey(path: JsonPath, key: string): Promise<JsonEdit> {
+    const last = path[path.length - 1];
+    if (typeof last !== 'string') { throw new Error(`${pathText(path)} is not a key.`); }
+    const parentPath = path.slice(0, -1);
+    const parent = await this.resolve(parentPath);
+    const item = await this.findKey(parent, last);
+    if (!item) { throw new Error(`${pathText(path)} is not in the file.`); }
+    if (key !== last && await this.findKey(parent, key)) { throw new Error(`${pathText(parentPath)} already has the key ${JSON.stringify(key)}.`); }
+    return this.change(item.itemStart, item.keyEnd!, JSON.stringify(key));
+  }
+
+  /** Remove the item (or key and value) `path` leads to, with its comma. */
+  async remove(path: JsonPath): Promise<JsonEdit> {
+    if (path.length === 0) { throw new Error("The file's value can't be removed: change it instead."); }
+    const parent = await this.resolve(path.slice(0, -1));
+    const index = await this.indexIn(parent, path);
+    const items = await this.page(parent, Math.max(0, index - 1), index > 0 ? 3 : 2);
+    const at = items.findIndex(c => c.index === index);
+    const [prev, item, next] = [items[at - 1], items[at], items[at + 1]];
+    if (parent.kind === 'lines' && !prev && !next) { throw new Error("The file's only value can't be removed: change it instead."); }
+    // The comma (or line end) after it, or else the one before it
+    const [start, end] = next ? [item.itemStart, next.itemStart] : prev ? [prev.end, item.end] : [item.itemStart, item.end];
+    return this.change(start, end, '', parent.start);
+  }
+
+  /**
+   * Insert the value `json` in the list at `path` as its item `index` (its
+   * size: at the end), or in the object at `path` under `key` (before its
+   * key number `index`). Spaces and line breaks are those of the items around.
+   */
+  async insert(path: JsonPath, index: number, json: string, key?: string): Promise<JsonEdit> {
+    const ref = await this.resolve(path);
+    if (!isContainer(ref.kind)) { throw new Error(`${pathText(path)} is not a list or an object.`); }
+    const object = ref.kind === 'object';
+    if (object && key === undefined) { throw new Error('A key is needed to add to an object.'); }
+    if (object && await this.findKey(ref, key!)) { throw new Error(`${pathText(path)} already has the key ${JSON.stringify(key)}.`); }
+    const value = checkedJson(json, ref.kind === 'lines');
+    const { count } = await this.scanOf(ref);
+    index = Math.max(0, Math.min(index, count));
+    const near = count === 0 ? [] : await this.page(ref, Math.max(0, index - 1), 2);
+    const before = near.find(c => c.index === index - 1);
+    const after = near.find(c => c.index === index);
+    const sibling = after ?? before;
+    const colon = object && sibling ? (await this.read(sibling.keyEnd!, sibling.start - sibling.keyEnd!)).toString('utf8') : ': ';
+    const item = object ? `${JSON.stringify(key)}${colon}${value}` : value;
+    if (ref.kind === 'lines') {
+      return after
+        ? this.change(after.itemStart, after.itemStart, `${item}\n`, ref.start)
+        : this.change(before!.end, before!.end, `\n${item}`, ref.start);
+    }
+    if (after) { return this.change(after.itemStart, after.itemStart, `${item},${await this.spaceBefore(after.itemStart)}`, ref.start); }
+    if (before) { return this.change(before.end, before.end, `,${await this.spaceBefore(before.itemStart)}${item}`, ref.start); }
+    return this.change(ref.start + 1, ref.start + 1, item, ref.start);
+  }
+
+  /** Insert a copy of the item `path` leads to (in a list) after it. */
+  async duplicate(path: JsonPath): Promise<JsonEdit> {
+    const parentPath = path.slice(0, -1);
+    const parent = await this.resolve(parentPath);
+    const index = path[path.length - 1];
+    if (typeof index !== 'number' || (parent.kind !== 'array' && parent.kind !== 'lines')) {
+      throw new Error('Only an item of a list can be duplicated (the keys of an object are unique).');
+    }
+    const item = await this.resolve(path);
+    return this.insert(parentPath, index + 1, (await this.read(item.start, item.end - item.start)).toString('utf8'));
+  }
+
+  async undo(edit: JsonEdit): Promise<void> {
+    await this.text.replace(edit.start, edit.start + edit.inserted.length, edit.removed);
+    await this.afterChange(edit.start, edit.start + edit.inserted.length, edit.removed.length, edit.parent, edit.root);
+  }
+
+  async redo(edit: JsonEdit): Promise<void> {
+    await this.text.replace(edit.start, edit.start + edit.removed.length, edit.inserted);
+    await this.afterChange(edit.start, edit.start + edit.removed.length, edit.inserted.length, edit.parent, edit.root);
+  }
+
+  /**
+   * Write the text to `target` (the file itself by default: it is replaced
+   * only once the new one is complete).
+   */
+  async save(target = this.filePath): Promise<void> {
+    await writeFileAtomic(target, async write => {
+      for await (const chunk of this.text.chunks()) { await write(chunk); }
+    });
+    // The file is the text now: read from it (the same bytes, at the same places)
+    if (target === this.filePath) { await this.text.reset(await open(target, 'r')); }
+  }
+
+  private async change(start: number, end: number, text: string, parent?: number, root = false): Promise<JsonEdit> {
+    const inserted = Buffer.from(text, 'utf8');
+    const removed = await this.text.replace(start, end, inserted);
+    await this.afterChange(start, end, inserted.length, parent, root);
+    return { start, removed, inserted, parent, root };
+  }
+
+  /**
+   * After the bytes `start` to `end` became `length` bytes: what was read of
+   * the containers after them moves, of those around them its end and later
+   * checkpoints move; the container whose items changed (`parent`) and any
+   * the change cut into are read again when needed.
+   */
+  private async afterChange(start: number, end: number, length: number, parent: number | undefined, root: boolean): Promise<void> {
+    this.refs.clear();
+    if (root) {
+      this.scanned.clear();
+      await this.readRoot(this.lines);
+      return;
+    }
+    const delta = length - (end - start);
+    const lines = this.root.kind === 'lines' ? this.root.start : undefined;
+    const next = new Map<number, Scanned>();
+    for (const [at, scan] of this.scanned) {
+      if (scan.end >= 0 && scan.end <= start) {
+        next.set(at, scan);
+      } else if (at >= end && at !== lines) {
+        next.set(at + delta, { count: scan.count, end: scan.end < 0 ? -1 : scan.end + delta, checkpoints: scan.checkpoints.map(c => c + delta) });
+      } else if (at < start) {
+        // Around the change: its checkpoints before it stay, those after it
+        // move; from one the change cut into (or, in `parent`, from the
+        // change on: the items' numbers changed) it is read again when needed
+        const checkpoints: number[] = [];
+        let whole = at !== parent;
+        for (const c of scan.checkpoints) {
+          if (c < start || (c === start && end > start && whole)) { checkpoints.push(c); } else if (c >= end && whole) { checkpoints.push(c + delta); } else { whole = false; break; }
+        }
+        const around = scan.end >= 0 && (end < scan.end || (at === lines && end <= scan.end));
+        next.set(at, whole && around ? { count: scan.count, end: scan.end + delta, checkpoints } : { count: -1, end: -1, checkpoints });
+      }
+    }
+    this.scanned = next;
+    if (this.root.kind === 'lines') {
+      this.root.end = this.size;
+    } else if (this.root.start < start && end < this.root.end) {
+      this.root.end += delta;
+    }
+  }
+
+  private async findKey(ref: Ref, key: string): Promise<Child | undefined> {
+    if (ref.kind !== 'object') { return undefined; }
+    let found: Child | undefined;
+    await this.scan(ref, ref.start + 1, 0, ch => {
+      if (ch.key === key) { found = { ...ch }; }
+      return found !== undefined;
+    });
+    return found;
+  }
+
+  /** The position of the item `path` leads to in its container `parent`. */
+  private async indexIn(parent: Ref, path: JsonPath): Promise<number> {
+    const last = path[path.length - 1];
+    if (typeof last === 'number') {
+      if ((parent.kind === 'array' || parent.kind === 'lines') && last >= 0 && last < (await this.scanOf(parent)).count) { return last; }
+    } else {
+      const item = await this.findKey(parent, last);
+      if (item) { return item.index; }
+    }
+    throw new Error(`${pathText(path)} is not in the file.`);
+  }
+
+  /** The spaces and line breaks just before `position`. */
+  private async spaceBefore(position: number): Promise<string> {
+    const from = Math.max(0, position - 256);
+    const bytes = await this.read(from, position - from);
+    let i = bytes.length;
+    while (i > 0 && isSpace(bytes[i - 1])) { i--; }
+    return bytes.subarray(i).toString('utf8');
   }
 
   // ─── Search ──────────────────────────────────────────────────────────────
@@ -534,8 +749,11 @@ export class JsonDocument {
   /** The container scanned through (once): its size and checkpoints. */
   private async scanOf(ref: Ref): Promise<Scanned> {
     const known = this.scanned.get(ref.start);
-    if (known) { return known; }
-    const scan = await this.scan(ref, ref.start + 1, 0);
+    if (known && known.count >= 0) { return known; }
+    // Only its first checkpoints known: from the last of them
+    const from = known && known.checkpoints.length > 1 ? known.checkpoints.length - 1 : 0;
+    const scan = from > 0 ? await this.scan(ref, known!.checkpoints[from], from * CHECKPOINT) : await this.scan(ref, ref.start + 1, 0);
+    if (from > 0) { scan.checkpoints = [...known!.checkpoints.slice(0, from), ...scan.checkpoints.slice(from)]; }
     this.scanned.set(ref.start, scan);
     return scan;
   }
@@ -551,7 +769,8 @@ export class JsonDocument {
   private async page(ref: Ref, from: number, limit: number): Promise<Child[]> {
     const items: Child[] = [];
     if (limit <= 0) { return items; }
-    const scan = this.scanned.get(ref.start) ?? (from >= CHECKPOINT ? await this.scanOf(ref) : undefined);
+    let scan = this.scanned.get(ref.start);
+    if (from >= CHECKPOINT && (!scan || Math.floor(from / CHECKPOINT) >= scan.checkpoints.length)) { scan = await this.scanOf(ref); }
     const [offset, index] = this.startOf(ref, from, scan);
     await this.scan(ref, offset, index, ch => {
       if (ch.index >= from) { items.push({ ...ch, keys: [...ch.keys] }); }
@@ -593,14 +812,7 @@ export class JsonDocument {
     if (memory && position >= memory.base && position + length <= memory.base + memory.buf.length) {
       return memory.buf.subarray(position - memory.base, position - memory.base + length);
     }
-    const buf = Buffer.allocUnsafe(length);
-    let done = 0;
-    while (done < length) {
-      const { bytesRead } = await this.file.read(buf, done, length - done, position + done);
-      if (bytesRead === 0) { break; }
-      done += bytesRead;
-    }
-    return done === length ? buf : buf.subarray(0, done);
+    return this.text.read(position, length);
   }
 
   /** "… can't be read as JSON: `what` at line 3, column 7`after`." */
@@ -642,10 +854,10 @@ export class JsonDocument {
     let role = 0;
     let capture: number[] = [];
     let started = false;
-    let child: Child = { index, kind: 'null', start: 0, end: 0, count: 0, keys: [] };
+    let child: Child = { index, kind: 'null', itemStart: 0, start: 0, end: 0, count: 0, keys: [] };
     const begin = (position: number) => {
       started = true;
-      child = { index, kind: 'null', start: position, end: position, count: 0, keys: [] };
+      child = { index, kind: 'null', itemStart: position, start: position, end: position, count: 0, keys: [] };
       if (index % CHECKPOINT === 0 && index > 0) { checkpoints[index / CHECKPOINT] = position; }
     };
     let stopped = false;
@@ -673,6 +885,7 @@ export class JsonDocument {
             inString = false;
             if (role === 1) {
               child.key = decodeString(Buffer.from(capture), capture.length >= KEY_LIMIT);
+              child.keyEnd = pos + i + 1;
               phase = COLON_NEXT;
             } else if (role === 2) {
               finish(pos + i + 1);
@@ -773,7 +986,7 @@ export class JsonDocument {
       }
       pos += i;
     }
-    if (stopped) { return { count: index + 1, checkpoints }; }
+    if (stopped) { return { count: index + 1, checkpoints, end: -1 }; }
     if (phase === SCALAR) { finish(limit); }
     if (inString || depth > 0) {
       const what = child.kind === 'string' ? 'the string' : child.kind === 'object' ? 'the object' : 'the list';
@@ -783,8 +996,38 @@ export class JsonDocument {
       throw await this.syntaxError(ref.start, `the ${top === 'object' ? 'object' : 'list'}`, ' is not closed');
     }
     if (top !== 'lines') { throw await this.syntaxError(limit, 'unexpected end of a value'); }
-    return { count: started ? index + 1 : 0, checkpoints };
+    return { count: started ? index + 1 : 0, checkpoints, end: limit };
   }
+}
+
+/** `json` checked to be JSON, without spaces around; on one line for a file of values (NDJSON). */
+function checkedJson(json: string, oneLine: boolean): string {
+  const text = json.trim();
+  try {
+    JSON.parse(text);
+  } catch (error) {
+    throw new Error(`Not valid JSON: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  return oneLine ? compactJson(text) : text;
+}
+
+/** JSON text without its spaces and line breaks (those in strings kept; numbers as written). */
+export function compactJson(text: string): string {
+  let out = '';
+  let inString = false;
+  let escaped = false;
+  for (const ch of text) {
+    if (inString) {
+      out += ch;
+      if (escaped) { escaped = false; } else if (ch === '\\') { escaped = true; } else if (ch === '"') { inString = false; }
+    } else if (ch === '"') {
+      inString = true;
+      out += ch;
+    } else if (ch !== ' ' && ch !== '\n' && ch !== '\r' && ch !== '\t') {
+      out += ch;
+    }
+  }
+  return out;
 }
 
 function isContainer(kind: JsonKind | 'lines'): kind is 'object' | 'array' | 'lines' {

@@ -58,7 +58,7 @@ describe('JsonDocument: the tree', () => {
       { key: 'n', kind: 'number', value: '-1.5e3' },
     ]);
     expect((await doc.children(['è', 2, 'k'], 0, 5)).count).toBe(0);
-    expect(await doc.text(['è'], 1000)).toBe('[1, "2", {"k": [] }]');
+    expect(await doc.valueText(['è'], 1000)).toBe('[1, "2", {"k": [] }]');
   });
 
   it('takes a file of several values (NDJSON) as a list of them', async () => {
@@ -68,7 +68,7 @@ describe('JsonDocument: the tree', () => {
     expect(count).toBe(5);
     expect(nodes.map(n => n.kind)).toEqual(['object', 'object', 'array', 'string', 'number']);
     expect((await doc.children([1, 'b'], 0, 5)).nodes).toEqual([{ key: 0, kind: 'number', value: '3' }]);
-    expect(JSON.parse((await doc.text([], 10_000))!)).toEqual([{ a: 1 }, { a: 2, b: [3] }, [4], 'five', 6]);
+    expect(JSON.parse((await doc.valueText([], 10_000))!)).toEqual([{ a: 1 }, { a: 2, b: [3] }, [4], 'five', 6]);
   });
 
   it('takes a .ndjson file of one value as a list of one', async () => {
