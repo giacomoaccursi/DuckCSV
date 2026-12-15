@@ -47,7 +47,7 @@ beforeEach(async () => {
   vi.resetModules();
   const dom = new JSDOM(`<body><div id="app">
     <div class="toolbar"><button id="jsonTreeBtn">Tree</button><button id="jsonTableBtn">Table</button><button id="jsonListsBtn">▾</button></div>
-    <div id="jsonBar"><div id="jsonPath"></div><div id="jsonActions"></div><span id="jsonInfo"></span><input id="jsonSearch" /></div>
+    <div id="jsonBar"><div id="jsonPath"></div><div id="jsonActions"></div><span id="jsonInfo"></span></div>
     <div id="jsonNotice" class="hidden"></div>
     <div id="jsonResults" class="hidden"></div>
     <div id="jsonTree" tabindex="0"><div class="json-tree-sizer"><div class="json-tree-rows"></div></div></div>
@@ -181,7 +181,7 @@ describe('the tree', () => {
   });
 
   it('searches, lists the matches, and opens one in the tree', async () => {
-    const input = document.getElementById('jsonSearch');
+    const input = document.getElementById('searchInput');
     input.value = 'bari';
     input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     expect(document.getElementById('jsonResults').textContent).toContain('Searching');
@@ -200,6 +200,26 @@ describe('the tree', () => {
     input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     expect(document.getElementById('jsonResults').classList.contains('hidden')).toBe(true);
     expect(sent.at(-1)).toMatchObject({ type: 'jsonSearch', query: '' });
+  });
+
+  it("one search box: the tree's in the tree, the table's in the table, each keeping its text", async () => {
+    const input = document.getElementById('searchInput');
+    expect(input.placeholder).toBe('Search keys and values...');
+    input.value = 'bari';
+    input.dispatchEvent(new window.Event('input', { bubbles: true }));
+    await new Promise(resolve => setTimeout(resolve, 450));
+    expect(sent.at(-1)).toMatchObject({ type: 'jsonSearch', query: 'bari' });
+    expect(sent.some(m => m.type === 'search')).toBe(false);
+
+    post({ type: 'jsonView', root: ROOT, fileName: 'shop.json', table: ['orders'], view: 'table', reset: false });
+    expect(input.value).toBe('');
+    expect(input.placeholder).toBe('Search...');
+    input.value = 'rome';
+    input.dispatchEvent(new window.Event('input', { bubbles: true }));
+    await new Promise(resolve => setTimeout(resolve, 350));
+    expect(sent.at(-1)).toEqual({ type: 'search', term: 'rome' });
+    click(document.getElementById('jsonTreeBtn'));
+    expect(input.value).toBe('bari');
   });
 
   it('a request that failed is said, and the tree kept', () => {

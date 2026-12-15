@@ -1526,13 +1526,11 @@ body.selecting {
 /* JSON preview: the tree, and a list of it as the table (media/src/json/json-tree.js) */
 body:not([data-json-view="tree"]) #jsonTree,
 body:not([data-json-view="tree"]) #jsonResults,
-body:not([data-json-view="tree"]) #jsonSearch,
 body:not([data-json-view]) #jsonBar,
 body[data-json-view="tree"] .query-bar,
 body[data-json-view="tree"] #queryHint,
 body[data-json-view="tree"] #queryError,
 body[data-json-view="tree"] #tableContainer,
-body[data-json-view="tree"] #searchInput,
 body[data-json-view="tree"] #colorBtn,
 body[data-json-view="tree"] #loadingContainer,
 body[data-json-view="tree"] #fileInfoBtn,

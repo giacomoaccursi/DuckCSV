@@ -334,7 +334,17 @@ function entryAtDepth(depth) {
 
 // ─── Views ──────────────────────────────────────────────────────────────────
 
+/** What each view's search holds (the box shows the one of the view shown). */
+const searches = { tree: '', table: '' };
+
 function setView(next) {
+  if (el.search) {
+    if (view && view !== next) {
+      searches[view] = el.search.value;
+      el.search.value = searches[next];
+    }
+    el.search.placeholder = next === 'tree' ? 'Search keys and values...' : 'Search...';
+  }
   view = next;
   document.body.dataset.jsonView = next;
   el.treeBtn?.classList.toggle('btn-active', next === 'tree');
@@ -582,7 +592,8 @@ export function initJsonTree() {
   el.bar = document.getElementById('jsonBar');
   el.path = document.getElementById('jsonPath');
   el.actions = document.getElementById('jsonActions');
-  el.search = document.getElementById('jsonSearch');
+  // One search box (the toolbar's): the table's in the table, the tree's in the tree
+  el.search = document.getElementById('searchInput');
   el.results = document.getElementById('jsonResults');
   el.notice = document.getElementById('jsonNotice');
   el.treeBtn = document.getElementById('jsonTreeBtn');
@@ -618,14 +629,18 @@ export function initJsonTree() {
   el.tree.addEventListener('contextmenu', onTreeContextMenu);
   el.tree.addEventListener('input', (e) => { if (editing && e.target.classList.contains('json-edit')) { editing.text = e.target.value; } });
   el.tree.addEventListener('keydown', onEditorKey, true);
-  el.search.addEventListener('input', () => {
+  // Before the table's own listener (on the box itself): in the tree, not for the table
+  document.addEventListener('input', (e) => {
+    if (e.target !== el.search || view !== 'tree') { return; }
+    e.stopPropagation();
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => runSearch(el.search.value), 400);
-  });
-  el.search.addEventListener('keydown', (e) => {
+  }, true);
+  document.addEventListener('keydown', (e) => {
+    if (e.target !== el.search || view !== 'tree') { return; }
     if (e.key === 'Enter') { clearTimeout(searchTimer); runSearch(el.search.value); e.preventDefault(); }
     if (e.key === 'Escape') { el.search.value = ''; clearTimeout(searchTimer); runSearch(''); e.preventDefault(); }
-  });
+  }, true);
   el.results.addEventListener('click', (e) => {
     const item = e.target.closest('.json-result');
     if (!item) { return; }

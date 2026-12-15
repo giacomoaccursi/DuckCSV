@@ -19,7 +19,6 @@ export function buildPreviewHtml(webview: vscode.Webview, extensionUri: vscode.U
       <div id="jsonPath" class="json-path"></div>
       <div id="jsonActions" class="json-actions"></div>
       <span id="jsonInfo" class="json-info"></span>
-      <input type="text" id="jsonSearch" class="search-input json-search" placeholder="Search keys and values..." spellcheck="false" />
     </div>
     <div id="jsonNotice" class="json-notice hidden" role="alert"></div>
     <div id="jsonResults" class="json-results hidden"></div>
