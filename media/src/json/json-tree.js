@@ -414,6 +414,10 @@ function runSearch(query) {
 export function handleJsonMessage(message) {
   switch (message.type) {
     case 'jsonView': onView(message); return true;
+    case 'jsonRevealPath':
+      setView('tree');
+      reveal(message.path);
+      return true;
     case 'jsonEdited': {
       const reply = message.requestId !== undefined ? waiting.get(message.requestId) : undefined;
       waiting.delete(message.requestId);

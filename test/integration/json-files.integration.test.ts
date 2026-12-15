@@ -337,6 +337,23 @@ describe('JSON files', () => {
       expect(list.last('jsonView')).toMatchObject({ tableLists: [[]] });
     });
 
+    it('a row or a cell of the table, found in the tree', async () => {
+      const panel = await preview('orders.json', JSON.stringify(orders));
+      await panel.send({ type: 'jsonShowRow', rowid: 1, columnIndex: 1 });
+      expect(panel.last('jsonRevealPath')).toEqual({ type: 'jsonRevealPath', path: [1, 'customer'] });
+      await panel.send({ type: 'jsonShowRow', rowid: 2 });
+      expect(panel.last('jsonRevealPath').path).toEqual([2]);
+      // The lists of every item: through the index of its item
+      await panel.send({ type: 'jsonShowTable', path: ['*', 'lines'] });
+      await panel.send({ type: 'jsonShowRow', rowid: 2, columnIndex: 2 });
+      expect(panel.last('jsonRevealPath').path).toEqual([2, 'lines', 0, 'qty']);
+      await panel.send({ type: 'jsonShowRow', rowid: 1, columnIndex: 0 });
+      expect(panel.last('jsonRevealPath').path).toEqual([0, 'lines', 1]);
+      await panel.send({ type: 'executeQuery', sql: 'SELECT * FROM lines', mode: 'inline' });
+      await panel.send({ type: 'jsonShowRow', rowid: 0 });
+      expect(panel.last('jsonFailed').message).toMatch(/query's result is not in the file/);
+    });
+
     it("the file's lists, to choose the table from", async () => {
       const panel = await preview('api.json', api);
       await panel.send({ type: 'jsonLists', requestId: 4 });

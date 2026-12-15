@@ -24,6 +24,9 @@ export function isFileOrder() {
 export function buildContextMenuItems(e) {
   const isReadonly = !!document.body.dataset.readonly;
   const isQueryActive = !!document.body.dataset.queryActive;
+  // A JSON file's table: a row (or cell) found in the tree
+  const json = !!document.getElementById('jsonTree') && !isQueryActive;
+  const showInTree = (rowid, columnIndex) => ({ label: 'Show in Tree', title: 'Open the tree at this item of the file', action: () => sendMessage({ type: 'jsonShowRow', rowid, columnIndex }) });
 
   // Case 1: right-click on a row number
   const rowNum = e.target.closest('td.row-number');
@@ -72,6 +75,7 @@ export function buildContextMenuItems(e) {
       items.push({ label: 'Delete row', action: () => sendMessage({ type: 'deleteRow', rowid }) });
     }
 
+    if (json) { items.push(showInTree(rowid)); }
     return { items };
   }
 
@@ -93,6 +97,7 @@ export function buildContextMenuItems(e) {
     items: [
       copyCellItem(cell),
       ...nested,
+      ...(json ? [showInTree(rowid, parseInt(cell.dataset.columnIndex, 10))] : []),
       { label: 'Delete row', action: () => sendMessage({ type: 'deleteRow', rowid }) },
     ],
   };

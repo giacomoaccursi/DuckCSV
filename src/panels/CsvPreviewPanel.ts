@@ -195,6 +195,13 @@ export class CsvPreviewPanel extends BasePanel {
         case 'deleteRows':
           await this.serialize(() => this.jsonDeleteRows(message));
           return true;
+        case 'jsonShowRow':
+          try {
+            this.postMessage({ type: 'jsonRevealPath', path: await this.rowPath(message.rowid, message.columnIndex) });
+          } catch (error: unknown) {
+            this.postMessage({ type: 'jsonFailed', message: error instanceof Error ? error.message : String(error) });
+          }
+          return true;
       }
       if (await json.handle(message)) { return true; }
     }
@@ -525,6 +532,32 @@ export class CsvPreviewPanel extends BasePanel {
       throw new Error(`The table of ${pathText(path)} puts together the lists of every item: it is read-only. Change them in the tree, or show one of them as a table.`);
     }
     return path;
+  }
+
+  /**
+   * Where a row of the table is in the file (and its cell, with a column):
+   * its item of the list; in the lists of every item, through the index of
+   * its item (parent_index) and its place among that item's rows.
+   */
+  private async rowPath(rowid: number, columnIndex?: number): Promise<JsonPath> {
+    const path = this.jsonTable;
+    if (!path || this.inlineQuery.isActive()) { throw new Error("A query's result is not in the file as such: clear the query to find its rows in the tree."); }
+    const headers = this.tableManager.getTableMeta(this.tableName)?.headers ?? [];
+    const key = columnIndex === undefined ? undefined : headers[columnIndex];
+    const star = path.indexOf('*');
+    let itemPath: JsonPath;
+    if (star < 0) {
+      const place = (await this.tableManager.rowPlaces(this.tableName, [rowid])).get(rowid);
+      if (place === undefined) { throw new Error('This row is no longer in the table.'); }
+      itemPath = [...path, place];
+    } else {
+      const found = await this.tableManager.rowPlaceInGroup(this.tableName, rowid, 'parent_index');
+      if (!found) { throw new Error('This row is no longer in the table.'); }
+      itemPath = [...path.slice(0, star), Number(found.group), ...path.slice(star + 1), found.place];
+      // Its own columns: not those the table added
+      if (key === 'parent_index' || key === 'value') { return itemPath; }
+    }
+    return key === undefined ? itemPath : [...itemPath, key];
   }
 
   /** The value of a cell, as the JSON to write in the file (`typed`: what was typed, kept as written). */

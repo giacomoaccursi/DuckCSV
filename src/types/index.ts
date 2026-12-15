@@ -155,7 +155,9 @@ export type ExtensionMessage =
   // A change made in the tree (or undone): the list or object to read again, what to select
   | { type: 'jsonEdited'; requestId?: number; refresh: JsonPath; reset: boolean; drop?: string | number; select: JsonPath; root?: JsonNode; replaced: boolean; tableKept: boolean }
   | { type: 'jsonValueText'; requestId: number; text: string }
-  | { type: 'jsonLists'; requestId: number; lists: JsonList[] };
+  | { type: 'jsonLists'; requestId: number; lists: JsonList[] }
+  // A row (or cell) of the table, to show in the tree
+  | { type: 'jsonRevealPath'; path: JsonPath };
 
 // ─── Messages: Webview → Extension ──────────────────────────────────────────
 
@@ -207,4 +209,5 @@ export type WebviewMessage =
   | { type: 'jsonShowTable'; path: JsonPath }
   | { type: 'jsonEdit'; requestId: number; op: 'set' | 'rename' | 'remove' | 'insert' | 'duplicate'; path: JsonPath; value?: string; key?: string; index?: number }
   | { type: 'jsonValueText'; requestId: number; path: JsonPath }
-  | { type: 'jsonLists'; requestId: number };
+  | { type: 'jsonLists'; requestId: number }
+  | { type: 'jsonShowRow'; rowid: number; columnIndex?: number };

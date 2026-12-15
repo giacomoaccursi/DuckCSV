@@ -45,7 +45,7 @@ const order = (i) => ({ key: i, kind: 'object', count: 2, keys: ['id', 'lines'] 
 
 beforeEach(async () => {
   vi.resetModules();
-  const dom = new JSDOM(`<body data-readonly="true"><div id="app">
+  const dom = new JSDOM(`<body><div id="app">
     <div class="toolbar"><button id="jsonTreeBtn">Tree</button><button id="jsonTableBtn">Table</button><button id="jsonListsBtn">▾</button></div>
     <div id="jsonBar"><div id="jsonPath"></div><div id="jsonActions"></div><span id="jsonInfo"></span><input id="jsonSearch" /></div>
     <div id="jsonNotice" class="hidden"></div>
@@ -391,6 +391,24 @@ describe('finding your way', () => {
 
   it('a value says how to edit it', () => {
     expect(rowOf('name').querySelector('.json-value').title).toBe('Double-click to edit · right-click for more');
+  });
+});
+
+describe('from the table to the tree', () => {
+  it("a cell's menu finds it in the tree, which opens there", async () => {
+    post({ type: 'jsonView', root: ROOT, fileName: 'shop.json', table: ['orders'], view: 'table', reset: false });
+    const { buildContextMenuItems } = await import('../../media/src/ui/context-menu.js');
+    const td = document.createElement('td');
+    td.className = 'editable-cell';
+    td.dataset.rowid = '7';
+    td.dataset.columnIndex = '2';
+    document.getElementById('tableBody').appendChild(document.createElement('tr')).appendChild(td);
+    const { items } = buildContextMenuItems({ target: td });
+    items.find(i => i.label === 'Show in Tree').action();
+    expect(sent.at(-1)).toEqual({ type: 'jsonShowRow', rowid: 7, columnIndex: 2 });
+    post({ type: 'jsonRevealPath', path: ['orders', 7, 'lines'] });
+    expect(document.body.dataset.jsonView).toBe('tree');
+    expect(sent.at(-1)).toMatchObject({ type: 'jsonReveal', path: ['orders', 7, 'lines'] });
   });
 });
 

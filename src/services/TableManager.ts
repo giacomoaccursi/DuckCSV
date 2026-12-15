@@ -2079,6 +2079,23 @@ export class TableManager {
     return new Map(result.rows.map(row => [Number(row[0]), Number(row[1])]));
   }
 
+  /**
+   * A row's place among the rows with its value in `groupColumn` (the rows
+   * of the same item, in a JSON file's "lists of every item"), and that value.
+   */
+  async rowPlaceInGroup(tableName: string, rowid: number, groupColumn: string): Promise<{ group: string; place: number } | undefined> {
+    const meta = this.tables.get(tableName);
+    if (!meta) { throw new Error(`Table "${tableName}" not found`); }
+    const id = this.idColumn(meta);
+    const order = meta.rowPosColumn ? `${this.q(meta.rowPosColumn)}, ${id}` : id;
+    const group = this.q(groupColumn);
+    const result = await this.engine.query(
+      `SELECT CAST(g AS VARCHAR), place FROM (SELECT ${id} AS id, ${group} AS g, row_number() OVER (PARTITION BY ${group} ORDER BY ${order}) - 1 AS place FROM ${this.q(tableName)}) WHERE id = ${Number(rowid)}`
+    );
+    const row = result.rows[0];
+    return row ? { group: String(row[0]), place: Number(row[1]) } : undefined;
+  }
+
   /** Ids of the rows displayed at positions from..to, in that order (a selection larger than the rows the grid holds). */
   async displayedRowIds(
     tableName: string, from: number, to: number, view: { filters: ColumnFilters; sort: SortState; searchTerm: string }
