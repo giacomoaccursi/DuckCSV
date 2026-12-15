@@ -180,6 +180,120 @@ describe('the tree', () => {
   });
 });
 
+describe('changing the file from the tree', () => {
+  const dblclick = (el) => el.dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true }));
+  const editor = () => document.querySelector('.json-edit');
+  const type = (text, k = 'Enter') => {
+    editor().value = text;
+    editor().dispatchEvent(new window.Event('input', { bubbles: true }));
+    editor().dispatchEvent(new window.KeyboardEvent('keydown', { key: k, bubbles: true }));
+  };
+  const openServer = () => {
+    click(rowOf('server'));
+    answer('jsonChildren', { type: 'jsonChildren', from: 0, count: 2, nodes: [{ key: 'port', kind: 'number', value: '80' }, { key: 'tls', kind: 'boolean', value: 'true' }] });
+  };
+
+  it('a value edited in its row: a string stays a string; another value is its JSON, or the text typed', () => {
+    dblclick(rowOf('name').querySelector('.json-str'));
+    expect(editor().value).toBe('shop');
+    type('my "shop"');
+    expect(sent.at(-1)).toMatchObject({ type: 'jsonEdit', op: 'set', path: ['name'], value: '"my \\"shop\\""' });
+    expect(editor()).toBeNull();
+
+    openServer();
+    dblclick(rowOf('port'));
+    expect(editor().value).toBe('80');
+    type('[8080, 8081]');
+    expect(sent.at(-1)).toMatchObject({ op: 'set', path: ['server', 'port'], value: '[8080, 8081]' });
+    dblclick(rowOf('tls'));
+    type('maybe');
+    expect(sent.at(-1)).toMatchObject({ op: 'set', path: ['server', 'tls'], value: '"maybe"' });
+  });
+
+  it('Escape leaves it as it was; an unchanged value is not sent', () => {
+    const before = sent.length;
+    dblclick(rowOf('name').querySelector('.json-str'));
+    type('other', 'Escape');
+    expect(editor()).toBeNull();
+    dblclick(rowOf('name').querySelector('.json-str'));
+    type('shop');
+    expect(sent.length).toBe(before);
+  });
+
+  it('a key renamed by a double-click on it', () => {
+    dblclick(rowOf('name').querySelector('.json-key'));
+    expect(editor().value).toBe('name');
+    type('title');
+    expect(sent.at(-1)).toMatchObject({ op: 'rename', path: ['name'], key: 'title' });
+  });
+
+  it('Delete removes the value selected', () => {
+    click(rowOf('name'));
+    key('Delete');
+    expect(sent.at(-1)).toMatchObject({ type: 'jsonEdit', op: 'remove', path: ['name'] });
+  });
+
+  it("after a change: what changed read again, what it made selected", () => {
+    openServer();
+    const edited = sent.length;
+    post({ type: 'jsonEdited', refresh: ['server'], reset: false, drop: 'port', select: ['server', 'port'], replaced: false });
+    const again = sent.slice(edited).filter(m => m.type === 'jsonChildren');
+    expect(again.map(m => m.path)).toEqual([['server'], []]);
+    answer('jsonChildren', { type: 'jsonChildren', from: 0, count: 2, nodes: [{ key: 'port', kind: 'number', value: '9090' }, { key: 'tls', kind: 'boolean', value: 'true' }] });
+    expect(rowTexts()).toContain('port: 9090');
+    expect(document.getElementById('jsonPath').textContent).toBe('$.server.port');
+  });
+
+  it('the menu: the changes that fit the value', () => {
+    click(rowOf('orders'));
+    answer('jsonChildren', { type: 'jsonChildren', from: 0, count: 450, nodes: [order(0), order(1)] });
+    rowOf('0:').dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true }));
+    const labels = [...document.querySelectorAll('.context-menu-item')].map(b => b.textContent);
+    expect(labels).toEqual(['Edit as JSON…', 'Add Key…', 'Insert Item Before…', 'Insert Item After…', 'Duplicate', 'Delete', 'Copy Path', 'Copy Value']);
+    click([...document.querySelectorAll('.context-menu-item')].find(b => b.textContent === 'Duplicate'));
+    expect(sent.at(-1)).toMatchObject({ op: 'duplicate', path: ['orders', 0] });
+  });
+
+  it('a key added with the dialog: its JSON checked before it is sent, a refusal shown in it', async () => {
+    rowOf('server').dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true }));
+    click([...document.querySelectorAll('.context-menu-item')].find(b => b.textContent === 'Add Key…'));
+    const dialog = document.querySelector('.json-dialog');
+    dialog.querySelector('.json-dialog-key').value = 'host';
+    dialog.querySelector('.json-dialog-value').value = '{bad';
+    const before = sent.length;
+    click(dialog.querySelector('.json-dialog-apply'));
+    await Promise.resolve();
+    expect(dialog.querySelector('.json-dialog-error').textContent).toMatch(/^Not valid JSON/);
+    expect(sent.length).toBe(before);
+
+    dialog.querySelector('.json-dialog-value').value = '"localhost"';
+    click(dialog.querySelector('.json-dialog-apply'));
+    expect(sent.at(-1)).toMatchObject({ type: 'jsonEdit', op: 'insert', path: ['server'], key: 'host', value: '"localhost"', index: 2 });
+    answer('jsonEdit', { type: 'jsonFailed', message: '$.server already has the key "host".' });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(dialog.querySelector('.json-dialog-error').textContent).toBe('$.server already has the key "host".');
+    click(dialog.querySelector('.json-dialog-apply'));
+    answer('jsonEdit', { type: 'jsonEdited', refresh: ['server'], reset: false, select: ['server', 'host'], replaced: false });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(document.querySelector('.json-dialog')).toBeNull();
+  });
+
+  it('a value edited as JSON: given whole by the extension', () => {
+    rowOf('server').dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true }));
+    click([...document.querySelectorAll('.context-menu-item')].find(b => b.textContent === 'Edit as JSON…'));
+    answer('jsonValueText', { type: 'jsonValueText', text: '{"port": 80, "tls": true}' });
+    expect(document.querySelector('.json-dialog-value').value).toBe('{"port": 80, "tls": true}');
+    expect(document.querySelector('.json-dialog-title').textContent).toBe('Edit $.server as JSON');
+  });
+
+  it("a table shown before a change is read again when shown", () => {
+    post({ type: 'jsonView', root: ROOT, fileName: 'shop.json', table: ['orders'], view: 'tree', reset: false });
+    post({ type: 'jsonEdited', refresh: [], reset: false, select: ['name'], replaced: false });
+    click(document.getElementById('jsonTableBtn'));
+    expect(sent.at(-1)).toEqual({ type: 'jsonShowTable', path: ['orders'] });
+  });
+});
+
 describe('paths', () => {
   it('writes them, and finds the lists of every item', () => {
     expect(tree.pathText(['a b', 0, 'c'])).toBe('$["a b"][0].c');

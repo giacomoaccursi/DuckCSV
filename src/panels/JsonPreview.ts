@@ -8,7 +8,7 @@ import * as vscode from 'vscode';
 import { mkdtemp, open, rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import { basename, extname, join } from 'path';
-import { JsonDocument, JsonNode, JsonPath } from '../json/JsonDocument';
+import { JsonDocument, JsonEdit, JsonNode, JsonPath } from '../json/JsonDocument';
 import { ExtensionMessage, WebviewMessage } from '../types';
 
 /** The most search results sent. */
@@ -18,13 +18,42 @@ const COPY_MAX = 64 << 20;
 /** Items read around one a path leads to (see reveal). */
 const AROUND = 50;
 const PAGE = 200;
+/** The largest value given to edit as JSON text, in bytes. */
+const EDIT_MAX = 4 << 20;
+
+/** A change, and what of the tree to read again after it (or after undoing it). */
+interface Change {
+  edit: JsonEdit;
+  /** The list or object whose items changed. */
+  refresh: JsonPath;
+  /** Its items' places changed (items added or removed). */
+  reset: boolean;
+  /** An item replaced or renamed: its key. */
+  drop?: string | number;
+  /** What to select after it. */
+  select: JsonPath;
+}
 
 export class JsonPreview {
   private doc: JsonDocument | undefined;
   private tempDir: string | undefined;
   private searches = 0;
+  /** The changes made (undone ones after `done`), and how many were made when the file was saved. */
+  private changes: Change[] = [];
+  private done = 0;
+  private savedAt: number | undefined = 0;
 
-  constructor(private readonly filePath: string, private readonly post: (message: ExtensionMessage) => void) {}
+  /** `onChange`: after a change, undo or redo, whether the file has changes not saved. */
+  constructor(
+    private readonly filePath: string,
+    private readonly post: (message: ExtensionMessage) => void,
+    private readonly onChange: (dirty: boolean) => void = () => {}
+  ) {}
+
+  /** Whether the file has changes not saved. */
+  get dirty(): boolean {
+    return this.done !== this.savedAt;
+  }
 
   /** (Re)open the file: its root, and the list to show as a table at first (null: the tree). */
   async open(): Promise<{ root: JsonNode; table: JsonPath | null }> {
@@ -32,6 +61,9 @@ export class JsonPreview {
     this.doc = undefined;
     this.searches++;
     await old?.close().catch(() => { /* already closed */ });
+    this.changes = [];
+    this.done = 0;
+    this.savedAt = 0;
     const ext = extname(this.filePath).toLowerCase();
     this.doc = await JsonDocument.open(this.filePath, ext === '.ndjson' || ext === '.jsonl');
     return { root: await this.doc.rootNode(), table: await this.doc.tableToOpen() };
@@ -51,7 +83,7 @@ export class JsonPreview {
   async tableSource(path: JsonPath): Promise<{ uri: vscode.Uri; name: string }> {
     const doc = this.document();
     const fileTable = basename(this.filePath, extname(this.filePath)).toLowerCase().replace(/[^a-z0-9_]/g, '_').replace(/^(\d)/, '_$1');
-    if (path.length === 0 && (doc.rootKind === 'array' || doc.rootKind === 'lines')) {
+    if (path.length === 0 && (doc.rootKind === 'array' || doc.rootKind === 'lines') && !doc.changed) {
       return { uri: vscode.Uri.file(this.filePath), name: fileTable };
     }
     const last = [...path].reverse().find((p): p is string => typeof p === 'string' && p !== '*');
@@ -98,6 +130,19 @@ export class JsonPreview {
         });
         return true;
       }
+      case 'jsonEdit': {
+        await this.answer(message.requestId, () => this.edit(message));
+        return true;
+      }
+      case 'jsonValueText': {
+        const { requestId, path } = message;
+        await this.answer(requestId, async () => {
+          const text = await this.document().valueText(path, EDIT_MAX);
+          if (text === undefined) { throw new Error(`The value is larger than ${EDIT_MAX >> 20} MB: too large to edit here. Open the file as text to edit it.`); }
+          this.post({ type: 'jsonValueText', requestId, text });
+        });
+        return true;
+      }
       case 'jsonCopyValue': {
         await this.answer(undefined, async () => {
           const text = await this.document().valueText(message.path, COPY_MAX);
@@ -110,6 +155,79 @@ export class JsonPreview {
       default:
         return false;
     }
+  }
+
+  /** Make the change asked for in the tree. */
+  private async edit(message: Extract<WebviewMessage, { type: 'jsonEdit' }>): Promise<void> {
+    const doc = this.document();
+    const { path } = message;
+    const parent = path.slice(0, -1);
+    const last = path[path.length - 1];
+    let change: Change;
+    switch (message.op) {
+      case 'set':
+        change = { edit: await doc.setValue(path, message.value ?? ''), refresh: parent, reset: path.length === 0, drop: last, select: path };
+        break;
+      case 'rename': {
+        const key = message.key ?? '';
+        if (key === last) { return; }
+        change = { edit: await doc.renameKey(path, key), refresh: parent, reset: false, drop: last, select: [...parent, key] };
+        break;
+      }
+      case 'remove': {
+        const { count } = await doc.children(parent, 0, 0);
+        const index = typeof last === 'number' ? Math.min(last, count - 2) : undefined;
+        change = { edit: await doc.remove(path), refresh: parent, reset: true, select: index !== undefined && index >= 0 ? [...parent, index] : parent };
+        break;
+      }
+      case 'insert': {
+        const { count } = await doc.children(path, 0, 0);
+        const index = Math.max(0, Math.min(message.index ?? count, count));
+        const edit = await doc.insert(path, index, message.value ?? '', message.key);
+        change = { edit, refresh: path, reset: message.key === undefined, select: [...path, message.key ?? index] };
+        break;
+      }
+      case 'duplicate':
+        change = { edit: await doc.duplicate(path), refresh: parent, reset: true, select: [...parent, (last as number) + 1] };
+        break;
+    }
+    // A change after undoing: what was undone can't be redone
+    this.changes.splice(this.done);
+    if (this.savedAt !== undefined && this.savedAt > this.done) { this.savedAt = undefined; }
+    this.changes.push(change);
+    this.done++;
+    await this.changed(change, message.requestId, change.select);
+  }
+
+  /** Undo the last change (or redo the last undone); false: there was none. */
+  async step(direction: 'undo' | 'redo'): Promise<boolean> {
+    const doc = this.document();
+    if (direction === 'undo') {
+      if (this.done === 0) { return false; }
+      const change = this.changes[--this.done];
+      await doc.undo(change.edit);
+      await this.changed({ ...change, reset: true }, undefined, change.select.length > change.refresh.length ? change.refresh : change.select);
+    } else {
+      if (this.done === this.changes.length) { return false; }
+      const change = this.changes[this.done++];
+      await doc.redo(change.edit);
+      await this.changed({ ...change, reset: true }, undefined, change.select);
+    }
+    return true;
+  }
+
+  /** Tell the tree what changed, and the panel whether there are changes to save. */
+  private async changed(change: Change, requestId: number | undefined, select: JsonPath): Promise<void> {
+    const root = change.edit.root || change.refresh.length === 0 ? await this.document().rootNode() : undefined;
+    this.post({ type: 'jsonEdited', requestId, refresh: change.refresh, reset: change.reset, drop: change.drop, select, root, replaced: change.edit.root });
+    this.onChange(this.dirty);
+  }
+
+  /** Write the changes to the file. */
+  async save(): Promise<void> {
+    await this.document().save();
+    this.savedAt = this.done;
+    this.onChange(false);
   }
 
   /** For each step of `path`, the items of its list or object around the one it leads to. */

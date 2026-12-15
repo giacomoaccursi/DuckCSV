@@ -5,10 +5,17 @@
  * items of a list or object a page at a time; only the rows on screen are
  * drawn. From the tree a list becomes the table ("Table", "Table of all"),
  * and the table's list is shown again in the tree ("Show in tree").
+ *
+ * The file is changed from the tree: a value or a key edited in place
+ * (double-click, F2), any value replaced as JSON, keys and items added,
+ * duplicated or deleted (the menu, Delete). The extension changes only those
+ * bytes of the file, and saves them with Save (Cmd/Ctrl+S).
  */
 
 import { sendMessage } from '../core/messaging.js';
 import { escapeHtml } from '../core/utils.js';
+import { showContextMenu } from '../ui/ui.js';
+import { openJsonDialog, closeJsonDialog } from './json-dialog.js';
 
 /** A row's height in px (.json-row). */
 export const ROW_HEIGHT = 22;
@@ -33,6 +40,12 @@ const waiting = new Map();
 let searchRun = 0;
 let searchTimer;
 let noticeTimer;
+/** A value or key being edited in its row: { entry, part: 'value' | 'key', text, focus }. */
+let editing = null;
+/** The table shows the file as it was before the tree's changes: read again when shown. */
+let tableStale = false;
+/** What to select once it is read (after a change). */
+let pendingSelect = null;
 
 // ─── Paths ──────────────────────────────────────────────────────────────────
 
@@ -131,6 +144,7 @@ function flatten() {
 function refresh() {
   flatten();
   render();
+  selectPending();
 }
 
 const count = n => n.toLocaleString('en-US');
@@ -178,11 +192,15 @@ function rowHtml(row, index) {
   const node = entry.node;
   const container = isContainer(node);
   const twisty = container ? (entry.open ? '▾' : '▸') : '';
+  const edit = editing?.entry === entry ? editing.part : null;
   const key = entry === root
     ? `<span class="json-key json-root">${escapeHtml(fileName)}</span>`
+    : edit === 'key' ? '<input class="json-edit json-edit-key" spellcheck="false" aria-label="Key" />'
     : typeof node.key === 'number' ? `<span class="json-index">${node.key}</span>` : `<span class="json-key">${escapeHtml(node.key)}</span>`;
   let value;
-  if (container) {
+  if (edit === 'value') {
+    value = `<input class="json-edit json-edit-value${node.kind === 'string' ? ' json-edit-string' : ''}" spellcheck="false" aria-label="Value" />`;
+  } else if (container) {
     value = (entry.open ? '' : `<span class="json-summary">${escapeHtml(summary(node))}</span>`) + `<span class="json-badge">${badge({ ...node, count: entry.count })}</span>`;
     if (isTableable(entry)) { value += '<button class="json-row-btn" data-act="table" title="Show this list as a table">Table</button>'; }
   } else {
@@ -205,6 +223,12 @@ function render() {
   let html = '';
   for (let i = first; i < last; i++) { html += rowHtml(rows[i], i); }
   el.rows.innerHTML = html;
+  // The editor drawn again: its text, and the focus at first
+  const input = editing && el.rows.querySelector('.json-edit');
+  if (input) {
+    input.value = editing.text;
+    if (editing.focus) { editing.focus = false; input.focus(); input.select(); }
+  }
 }
 
 function scrollToEntry(entry) {
@@ -331,8 +355,16 @@ function runSearch(query) {
 export function handleJsonMessage(message) {
   switch (message.type) {
     case 'jsonView': onView(message); return true;
+    case 'jsonEdited': {
+      const reply = message.requestId !== undefined ? waiting.get(message.requestId) : undefined;
+      waiting.delete(message.requestId);
+      reply?.(message);
+      onEdited(message);
+      return true;
+    }
     case 'jsonChildren':
     case 'jsonRevealed':
+    case 'jsonValueText':
     case 'jsonSearchResult': {
       const reply = waiting.get(message.requestId);
       waiting.delete(message.requestId);
@@ -352,6 +384,9 @@ export function handleJsonMessage(message) {
 function onView(message) {
   fileName = message.fileName;
   tablePath = message.table;
+  // A table sent (or the file read again): as the file is
+  tableStale = false;
+  editing = null;
   if (message.reset || !root) {
     root = makeEntry(message.root, [], null);
     selected = root;
@@ -394,8 +429,17 @@ function onKey(e) {
       if (selected.open) { setOpen(selected, false); } else if (selected.parent) { select(selected.parent); scrollToEntry(selected); }
       break;
     case 'Enter':
+      if (isContainer(selected.node)) { setOpen(selected, !selected.open); } else { startEdit(selected, 'value'); }
+      break;
     case ' ':
       setOpen(selected, !selected.open);
+      break;
+    case 'F2':
+      if (e.shiftKey) { startEdit(selected, 'key'); } else { startEdit(selected, 'value'); }
+      break;
+    case 'Delete':
+    case 'Backspace':
+      removeEntry(selected);
       break;
     case 'c':
       if (!(e.metaKey || e.ctrlKey)) { return; }
@@ -410,6 +454,8 @@ function onKey(e) {
 }
 
 function onTreeClick(e) {
+  if (e.target.closest('.json-edit')) { return; }
+  if (editing) { commitEdit(); }
   const rowEl = e.target.closest('.json-row[data-row]');
   const row = rowEl && rows[Number(rowEl.dataset.row)];
   if (!row) { return; }
@@ -477,7 +523,14 @@ export function initJsonTree() {
   el.bar.addEventListener('click', onBarClick);
   el.notice.addEventListener('click', () => el.notice.classList.add('hidden'));
   el.treeBtn.addEventListener('click', () => setView('tree'));
-  el.tableBtn.addEventListener('click', () => { if (tablePath) { setView('table'); } });
+  el.tableBtn.addEventListener('click', () => {
+    if (!tablePath) { return; }
+    if (tableStale) { showAsTable(tablePath); } else { setView('table'); }
+  });
+  el.tree.addEventListener('dblclick', onTreeDoubleClick);
+  el.tree.addEventListener('contextmenu', onTreeContextMenu);
+  el.tree.addEventListener('input', (e) => { if (editing && e.target.classList.contains('json-edit')) { editing.text = e.target.value; } });
+  el.tree.addEventListener('keydown', onEditorKey, true);
   el.search.addEventListener('input', () => {
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => runSearch(el.search.value), 400);
@@ -495,4 +548,207 @@ export function initJsonTree() {
   });
   window.addEventListener('resize', () => render());
   return true;
+}
+
+// ─── Changes ────────────────────────────────────────────────────────────────
+
+/** The entry of the value at `path`, if read. */
+function entryAt(path) {
+  let entry = root;
+  for (const step of path) {
+    entry = entry?.kids.get(step);
+    if (!entry) { return undefined; }
+  }
+  return entry;
+}
+
+function selectPending() {
+  if (!pendingSelect) { return; }
+  const entry = entryAt(pendingSelect);
+  if (!entry) { return; }
+  pendingSelect = null;
+  selected = entry;
+  renderBar();
+  scrollToEntry(entry);
+}
+
+/** Ask for a change; `onRefused(message)` when it can't be made (else said in a notice). */
+function sendEdit(change, onRefused) {
+  request({ type: 'jsonEdit', ...change }, reply => {
+    if (reply.error) { if (onRefused) { onRefused(reply.error); } else { showNotice(reply.error); } }
+  });
+}
+
+/** A change made (or undone): read again what it changed, select what it made. */
+function onEdited(message) {
+  if (tablePath !== null) { tableStale = true; }
+  if (message.replaced && message.root) {
+    root = makeEntry(message.root, [], null);
+    if (isContainer(message.root)) { root.open = true; load(root, 0, PAGE, 'replace'); }
+    selected = root;
+    refresh();
+    return;
+  }
+  if (message.root && root) {
+    root.node = message.root;
+    root.count = message.root.count ?? 0;
+  }
+  const entry = entryAt(message.refresh);
+  pendingSelect = message.select;
+  if (entry) {
+    if (message.reset) { entry.kids.clear(); } else if (message.drop !== undefined) { entry.kids.delete(message.drop); }
+    readAgain(entry);
+    // Its own size and first keys, as its list or object shows them
+    if (entry.parent) { readAgain(entry.parent); }
+  }
+  refresh();
+}
+
+function readAgain(entry) {
+  if (!entry.items) { return; }
+  entry.loading = false;
+  load(entry, entry.from, Math.max(PAGE, entry.items.length), 'replace');
+}
+
+/** The value of a row as the editor shows it: a string's text, else its JSON. */
+function editText(node) {
+  return node.value ?? '';
+}
+
+/** Edit the value (or the key) of `entry` in its row; a list, an object or a value cut: as JSON. */
+function startEdit(entry, part) {
+  if (!entry) { return; }
+  const node = entry.node;
+  if (part === 'key') {
+    if (entry === root || typeof node.key !== 'string') { return; }
+    editing = { entry, part, text: node.key, focus: true };
+  } else if (isContainer(node) || node.bytes) {
+    editAsJson(entry);
+    return;
+  } else {
+    editing = { entry, part: 'value', text: editText(node), focus: true };
+  }
+  select(entry);
+  scrollToEntry(entry);
+  render();
+}
+
+function cancelEdit() {
+  editing = null;
+  render();
+  el.tree.focus({ preventScroll: true });
+}
+
+/**
+ * Apply the edit: a key renamed; a string stays a string; another value is
+ * what is typed if it is JSON (5, true, null, [1]), else the text typed.
+ */
+function commitEdit() {
+  const { entry, part, text } = editing;
+  editing = null;
+  el.tree.focus({ preventScroll: true });
+  const node = entry.node;
+  if (part === 'key') {
+    if (text !== node.key) { sendEdit({ op: 'rename', path: entry.path, key: text }); }
+    render();
+    return;
+  }
+  let value;
+  if (node.kind === 'string') {
+    value = JSON.stringify(text);
+  } else {
+    try { JSON.parse(text); value = text.trim(); } catch { value = JSON.stringify(text); }
+  }
+  if (value !== (node.kind === 'string' ? JSON.stringify(node.value) : node.value)) { sendEdit({ op: 'set', path: entry.path, value }); }
+  render();
+}
+
+function onEditorKey(e) {
+  if (!editing || !e.target.classList.contains('json-edit')) { return; }
+  e.stopPropagation();
+  if (e.key === 'Enter') { e.preventDefault(); commitEdit(); }
+  if (e.key === 'Escape') { e.preventDefault(); cancelEdit(); }
+}
+
+/** Replace a value with any JSON (its text as it is in the file, to change). */
+function editAsJson(entry) {
+  request({ type: 'jsonValueText', path: entry.path }, reply => {
+    if (reply.error) { showNotice(reply.error); return; }
+    openJsonDialog({
+      title: `Edit ${pathText(entry.path)} as JSON`,
+      value: reply.text,
+      apply: ({ value }) => change({ op: 'set', path: entry.path, value }),
+    });
+  });
+}
+
+/** Ask for a change from the dialog: a promise of the reason it was refused, or null. */
+function change(edit) {
+  return new Promise(resolve => {
+    request({ type: 'jsonEdit', ...edit }, reply => resolve(reply.error ?? null));
+  });
+}
+
+/** Add a key to an object, or an item to a list (at `index`; at its end by default). */
+function addInto(entry, index) {
+  const object = entry.node.kind === 'object';
+  openJsonDialog({
+    title: object ? `Add a key to ${pathText(entry.path)}` : `Add an item to ${pathText(entry.path)}`,
+    key: object ? '' : undefined,
+    value: object ? '""' : '{}',
+    apply: ({ key, value }) => (object && !key ? Promise.resolve('Write the key.') : change({ op: 'insert', path: entry.path, index: index ?? entry.count, key: object ? key : undefined, value })),
+  });
+}
+
+function removeEntry(entry) {
+  if (!entry || entry === root) { return; }
+  sendEdit({ op: 'remove', path: entry.path });
+}
+
+function parentIsList(entry) {
+  return !!entry.parent && entry.parent.node.kind === 'array';
+}
+
+function onTreeDoubleClick(e) {
+  if (e.target.closest('.json-edit')) { return; }
+  const rowEl = e.target.closest('.json-row[data-row]');
+  const row = rowEl && rows[Number(rowEl.dataset.row)];
+  if (!row || row.kind !== 'node') { return; }
+  // The key, or the value (a list or an object opens and closes with a click)
+  if (e.target.closest('.json-key') && row.entry !== root) { startEdit(row.entry, 'key'); return; }
+  if (!isContainer(row.entry.node)) { startEdit(row.entry, 'value'); }
+}
+
+function onTreeContextMenu(e) {
+  const rowEl = e.target.closest('.json-row[data-row]');
+  const row = rowEl && rows[Number(rowEl.dataset.row)];
+  if (!row || row.kind !== 'node') { return; }
+  e.preventDefault();
+  e.stopPropagation();
+  const { entry } = row;
+  select(entry);
+  const node = entry.node;
+  const items = [];
+  if (!isContainer(node)) { items.push({ label: 'Edit Value', title: 'F2, Enter or double-click', action: () => startEdit(entry, 'value') }); }
+  items.push({ label: 'Edit as JSON…', title: 'Replace this value with any JSON', action: () => editAsJson(entry) });
+  if (entry !== root && typeof node.key === 'string') { items.push({ label: 'Rename Key', title: 'Shift+F2, or double-click the key', action: () => startEdit(entry, 'key') }); }
+  if (node.kind === 'object') { items.push({ label: 'Add Key…', action: () => addInto(entry) }); }
+  if (node.kind === 'array') { items.push({ label: 'Add Item…', action: () => addInto(entry) }); }
+  if (parentIsList(entry)) {
+    const index = node.key;
+    items.push({ label: 'Insert Item Before…', action: () => addInto(entry.parent, index) });
+    items.push({ label: 'Insert Item After…', action: () => addInto(entry.parent, index + 1) });
+    items.push({ label: 'Duplicate', action: () => sendEdit({ op: 'duplicate', path: entry.path }) });
+  }
+  if (entry !== root) { items.push({ label: 'Delete', title: 'Delete', action: () => removeEntry(entry) }); }
+  items.push({ label: 'Copy Path', action: () => sendMessage({ type: 'copyToClipboard', text: pathText(entry.path) }) });
+  items.push({ label: 'Copy Value', action: () => sendMessage({ type: 'jsonCopyValue', path: entry.path }) });
+  if (isTableable(entry)) { items.push({ label: 'Show as Table', action: () => showAsTable(entry.path) }); }
+  showContextMenu(e.pageX, e.pageY, items);
+}
+
+/** For tests: close what is open. */
+export function resetJsonEditing() {
+  editing = null;
+  closeJsonDialog();
 }

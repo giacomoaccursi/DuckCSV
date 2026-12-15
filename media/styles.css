@@ -1533,7 +1533,7 @@ body[data-json-view="tree"] #tableContainer,
 body[data-json-view="tree"] #searchInput,
 body[data-json-view="tree"] #colorBtn,
 body[data-json-view="tree"] #saveAsBtn,
-body[data-json-view="tree"] #saveStatus,
+body[data-json-view="tree"] #loadingContainer,
 body[data-json-view="tree"] #fileInfoBtn,
 body[data-json-view="tree"] #stats {
     display: none !important;
@@ -1809,4 +1809,102 @@ body[data-json-view="tree"] #stats {
 
 .json-link:hover {
     text-decoration: underline;
+}
+
+/* Editing a JSON file's tree: a value or key in its row, the dialog */
+.json-edit {
+    height: 18px;
+    min-width: 160px;
+    padding: 0 4px;
+    border: 1px solid var(--accent-color);
+    background-color: var(--vscode-input-background);
+    color: var(--vscode-input-foreground);
+    font-family: var(--vscode-editor-font-family);
+    font-size: inherit;
+    outline: none;
+}
+
+.json-edit-value {
+    width: 40em;
+}
+
+.json-edit-string {
+    color: var(--vscode-debugTokenExpression-string, #ce9178);
+}
+
+.json-dialog-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 2000;
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+    padding-top: 10vh;
+    background-color: rgba(0, 0, 0, 0.35);
+}
+
+.json-dialog {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    width: min(720px, 90vw);
+    padding: 14px 16px;
+    background-color: var(--vscode-editorWidget-background, var(--bg-secondary));
+    border: 1px solid var(--vscode-editorWidget-border, var(--border-color));
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+    font-size: 12px;
+}
+
+.json-dialog-title {
+    font-weight: 600;
+    font-size: 13px;
+}
+
+.json-dialog-label {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    color: var(--fg-secondary);
+}
+
+.json-dialog-key,
+.json-dialog-value {
+    padding: 4px 6px;
+    border: 1px solid var(--vscode-input-border, var(--border-color));
+    background-color: var(--vscode-input-background);
+    color: var(--vscode-input-foreground);
+    font-family: var(--vscode-editor-font-family);
+    font-size: var(--vscode-editor-font-size, 13px);
+    outline: none;
+}
+
+.json-dialog-key:focus,
+.json-dialog-value:focus {
+    border-color: var(--accent-color);
+}
+
+.json-dialog-value {
+    resize: vertical;
+    max-height: 60vh;
+}
+
+.json-dialog-hint {
+    color: var(--fg-secondary);
+}
+
+.json-dialog-error {
+    min-height: 1em;
+    color: var(--error-color);
+}
+
+.json-dialog-buttons {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+}
+
+.json-dialog-apply {
+    background-color: var(--vscode-button-background);
+    color: var(--vscode-button-foreground);
+    border-color: var(--vscode-button-background);
 }

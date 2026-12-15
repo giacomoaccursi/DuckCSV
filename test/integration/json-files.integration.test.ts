@@ -126,20 +126,23 @@ describe('JSON files', () => {
     expect(panel.last('error').message).not.toMatch(/SELECT|duckcsv-/);
   });
 
-  it('read-only: no Save button, edits and Save refused, the file untouched', async () => {
+  it("the table is read-only (the file is changed in its tree); Save saves the tree's changes", async () => {
     const panel = await preview('ro.json', '[{"a": 1}]');
     expect(panel.webview.html).toContain('data-readonly="true"');
-    expect(panel.webview.html).not.toContain('id="saveBtn"');
+    expect(panel.webview.html).toContain('id="saveBtn"');
     expect(panel.webview.html).toContain('id="saveAsBtn"');
     for (const message of [
       { type: 'editCell', rowid: 0, columnIndex: 0, value: '2' }, { type: 'addRow' },
       { type: 'addRowAt', rowid: 0, position: 'above' }, { type: 'deleteRow', rowid: 0 },
-      { type: 'deleteRows', rowids: [0] }, { type: 'save' },
+      { type: 'deleteRows', rowids: [0] },
     ]) {
       panel.messages.length = 0;
       await panel.send(message);
-      expect(panel.last('error').message).toMatch(/read-only.*Save As/);
+      expect(panel.last('error').message).toBe('The table of ro.json is read-only: change the file in its tree (Tree), or use Save As to make a CSV or Parquet copy.');
     }
+    // Nothing changed: Save writes the same bytes
+    await panel.send({ type: 'save' });
+    expect(panel.last('saved')).toBeDefined();
     expect(readFileSync(join(tmp, 'ro.json'), 'utf8')).toBe('[{"a": 1}]');
     expect((await engine.query('SELECT * EXCLUDE (__duckcsv_row_id, __duckcsv_row_pos) FROM ro')).rows).toEqual([['1']]);
   });
@@ -295,6 +298,96 @@ describe('JSON files', () => {
       expect(readdirSync(join(tmpdir(), made[0]))).toEqual(['lines.json']);
       panel.dispose();
       await vi.waitFor(() => expect(readdirSync(tmpdir())).not.toContain(made[0]));
+    });
+  });
+
+  describe('changed from the tree', () => {
+    const pretty = '{\n  "name": "shop",\n  "port": 8080,\n  "items": [\n    {"id": 1, "qty": 2},\n    {"id": 2, "qty": 5}\n  ]\n}\n';
+    let next = 100;
+    const edit = (panel: FakeWebviewPanel, change: Record<string, unknown>) => panel.send({ type: 'jsonEdit', requestId: ++next, ...change });
+
+    it('only the bytes changed differ; the title says there is something to save until it is saved', async () => {
+      const panel = await preview('shop.json', pretty);
+      const tab = created[created.length - 1];
+      await edit(panel, { op: 'set', path: ['port'], value: '9090' });
+      expect(panel.last('jsonEdited')).toMatchObject({ requestId: next, refresh: [], reset: false, drop: 'port', select: ['port'] });
+      expect(tab.title).toBe('● shop.json');
+      await edit(panel, { op: 'rename', path: ['name'], key: 'title' });
+      await edit(panel, { op: 'insert', path: ['items'], value: '{"id": 3, "qty": 1}' });
+      expect(panel.last('jsonEdited')).toMatchObject({ refresh: ['items'], reset: true, select: ['items', 2] });
+      await edit(panel, { op: 'remove', path: ['items', 0] });
+      await edit(panel, { op: 'duplicate', path: ['items', 0] });
+      expect(readFileSync(join(tmp, 'shop.json'), 'utf8')).toBe(pretty);
+
+      await panel.send({ type: 'save' });
+      expect(panel.last('saved')).toEqual({ type: 'saved', fileName: 'shop.json' });
+      expect(tab.title).toBe('shop.json');
+      expect(readFileSync(join(tmp, 'shop.json'), 'utf8')).toBe(
+        '{\n  "title": "shop",\n  "port": 9090,\n  "items": [\n    {"id": 2, "qty": 5},\n    {"id": 2, "qty": 5},\n    {"id": 3, "qty": 1}\n  ]\n}\n'
+      );
+      // Its own save is not a change on disk to reload
+      panel.messages.length = 0;
+      await panel.setVisible(true);
+      expect(panel.last('jsonView')).toBeUndefined();
+    });
+
+    it('undo and redo, to the file as it was', async () => {
+      const panel = await preview('shop.json', pretty);
+      const tab = created[created.length - 1];
+      await edit(panel, { op: 'set', path: ['items', 1, 'qty'], value: '50' });
+      await edit(panel, { op: 'remove', path: ['name'] });
+      await panel.send({ type: 'undo' });
+      expect(panel.last('jsonEdited')).toMatchObject({ refresh: [], reset: true });
+      await panel.send({ type: 'undo' });
+      expect(tab.title).toBe('shop.json');
+      await panel.send({ type: 'undo' });
+      await panel.send({ type: 'redo' });
+      expect(tab.title).toBe('● shop.json');
+      await panel.send({ type: 'save' });
+      expect(readFileSync(join(tmp, 'shop.json'), 'utf8')).toBe(pretty.replace('"qty": 5', '"qty": 50'));
+    });
+
+    it('a change refused says why; nothing changes', async () => {
+      const panel = await preview('shop.json', pretty);
+      await edit(panel, { op: 'set', path: ['port'], value: '{oops' });
+      expect(panel.last('jsonFailed')).toMatchObject({ requestId: next, message: expect.stringMatching(/^Not valid JSON/) });
+      await edit(panel, { op: 'rename', path: ['name'], key: 'port' });
+      expect(panel.last('jsonFailed').message).toBe('$ already has the key "port".');
+      expect(created[created.length - 1].title).toBe('shop.json');
+    });
+
+    it("the table shows the tree's changes when shown again", async () => {
+      const panel = await preview('list.json', '[{"a": 1}, {"a": 2}]');
+      await edit(panel, { op: 'set', path: [1, 'a'], value: '20' });
+      await edit(panel, { op: 'insert', path: [], value: '{"a": 3}' });
+      await panel.send({ type: 'jsonShowTable', path: [] });
+      expect(page(panel).rows).toEqual([['1'], ['20'], ['3']]);
+      // The file itself is unchanged until saved
+      expect(readFileSync(join(tmp, 'list.json'), 'utf8')).toBe('[{"a": 1}, {"a": 2}]');
+    });
+
+    it('an NDJSON file: one value per line', async () => {
+      const panel = await preview('log.ndjson', '{"a":1}\n{"a":2}\n');
+      await edit(panel, { op: 'insert', path: [], index: 1, value: '{\n "a": 1.5\n}' });
+      await panel.send({ type: 'save' });
+      expect(readFileSync(join(tmp, 'log.ndjson'), 'utf8')).toBe('{"a":1}\n{"a":1.5}\n{"a":2}\n');
+    });
+
+    it('a value given whole to edit as JSON', async () => {
+      const panel = await preview('shop.json', pretty);
+      await panel.send({ type: 'jsonValueText', requestId: 9, path: ['items', 0] });
+      expect(panel.last('jsonValueText')).toEqual({ type: 'jsonValueText', requestId: 9, text: '{"id": 1, "qty": 2}' });
+    });
+
+    it('changed on disk while changed in the tree: asked before the changes are lost', async () => {
+      const panel = await preview('shop.json', pretty);
+      await edit(panel, { op: 'set', path: ['port'], value: '1' });
+      const warn = vi.spyOn(vscode.window as any, 'showWarningMessage').mockResolvedValue('Keep My Changes');
+      const path = write('shop.json', pretty.replace('shop', 'other'));
+      utimesSync(path, new Date(), new Date(Date.now() + 5000));
+      await panel.setVisible(true);
+      expect(warn.mock.calls[0][0]).toMatch(/changed on disk.*discard your unsaved changes/);
+      expect(created[created.length - 1].title).toBe('● shop.json');
     });
   });
 

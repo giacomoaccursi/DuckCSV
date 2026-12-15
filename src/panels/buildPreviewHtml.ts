@@ -24,7 +24,8 @@ export function buildPreviewHtml(webview: vscode.Webview, extensionUri: vscode.U
     <div id="jsonTree" class="json-tree" tabindex="0" role="tree" aria-label="JSON tree">
       <div class="json-tree-sizer"><div class="json-tree-rows"></div></div>
     </div>`;
-  const saveButton = readOnly ? '' : /* html */ `
+  // A JSON file: its table is read-only, its tree is changed and saved
+  const saveButton = readOnly && !json ? '' : /* html */ `
         <button id="saveBtn" class="btn" data-tooltip="Save to original file (Cmd+S)">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/>

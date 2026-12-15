@@ -113,7 +113,7 @@ export class CsvPreviewPanel extends BasePanel {
     super(panel, extensionUri, tableManager, services.engine, defaultSidePanelOpener, buildPreviewHtml(panel.webview, extensionUri, isReadOnlyFormat(uri.fsPath), json));
     this.tableExporter = new TableExporter(services.engine, tableManager);
     this.currentUri = uri;
-    if (json) { this.json = new JsonPreview(uri.fsPath, message => this.postMessage(message)); }
+    if (json) { this.json = new JsonPreview(uri.fsPath, message => this.postMessage(message), dirty => this.jsonChanged(dirty)); }
     this.historyService = services.queryHistory;
     this.historyKey = uri.fsPath;
 
@@ -171,10 +171,29 @@ export class CsvPreviewPanel extends BasePanel {
   }
 
   private readOnlyError(): Error {
+    if (this.json) { return new Error(`The table of ${this.fileName} is read-only: change the file in its tree (Tree), or use Save As to make a CSV or Parquet copy.`); }
     return new Error(`${this.fileName} is read-only in DuckCSV: use Save As to make a CSV or Parquet copy.`);
   }
 
   protected async handleSubclassMessage(message: WebviewMessage): Promise<boolean> {
+    // A JSON file is changed from its tree (its table is read-only)
+    if (this.json) {
+      const json = this.json;
+      switch (message.type) {
+        case 'save':
+          await this.serialize(() => this.saveJson());
+          return true;
+        case 'undo':
+        case 'redo': {
+          const direction = message.type;
+          await this.serialize(() => json.step(direction).then(() => undefined, error => this.postError(error)));
+          return true;
+        }
+        case 'jsonEdit':
+          await this.serialize(() => json.handle(message).then(() => undefined));
+          return true;
+      }
+    }
     if (this.readOnly && CHANGES.has(message.type)) {
       this.postError(this.readOnlyError());
       return true;
@@ -257,6 +276,8 @@ export class CsvPreviewPanel extends BasePanel {
 
   protected async onEngineRestart(reason: EngineRestartReason): Promise<void> {
     if (!this.tableName) { return; }
+    // A JSON file's changes are in its tree, not in DuckDB: only its table is loaded again
+    if (this.json) { await this.loadDocument('restart'); return; }
     if (this.isDirty) {
       vscode.window.showWarningMessage(this.saving
         ? `DuckCSV: ${this.fileName} was NOT saved (the file on disk is unchanged), and its unsaved changes were lost because ${this.describeRestart(reason)} while saving.`
@@ -442,6 +463,33 @@ export class CsvPreviewPanel extends BasePanel {
     if (path) {
       await this.sendCurrentPage();
       this.compactAfterLoad();
+    }
+  }
+
+  /** After a change in the tree (or its undo): the tab's title says whether there is something to save. */
+  private jsonChanged(dirty: boolean): void {
+    this.isDirty = dirty;
+    this.panel.title = dirty ? `● ${this.fileName}` : this.fileName;
+  }
+
+  /** Write the tree's changes to the JSON file (only the bytes changed differ). */
+  private async saveJson(): Promise<void> {
+    this.postMessage({ type: 'saving', saving: true });
+    try {
+      await this.json!.save();
+      // Our own change on disk: not one to reload
+      const stat = await vscode.workspace.fs.stat(this.currentUri);
+      this.lastMtime = stat.mtime;
+      this.fileSize = stat.size;
+      this.acknowledgedMtime = undefined;
+      this.postMessage({ type: 'saved', fileName: this.fileName });
+      vscode.window.setStatusBarMessage(`$(check) Saved ${this.fileName}`, 5000);
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.postMessage({ type: 'saveFailed', message });
+      vscode.window.showErrorMessage(`DuckCSV: ${this.fileName} was not saved: ${message.split('\n')[0]}`);
+    } finally {
+      this.postMessage({ type: 'saving', saving: false });
     }
   }
 

@@ -151,7 +151,10 @@ export type ExtensionMessage =
   | { type: 'jsonChildren'; requestId: number; from: number; count: number; nodes: JsonNode[] }
   | { type: 'jsonRevealed'; requestId: number; path: JsonPath; levels: { from: number; count: number; nodes: JsonNode[] }[] }
   | { type: 'jsonSearchResult'; requestId: number; matches: JsonMatch[]; more: boolean }
-  | { type: 'jsonFailed'; requestId?: number; message: string };
+  | { type: 'jsonFailed'; requestId?: number; message: string }
+  // A change made in the tree (or undone): the list or object to read again, what to select
+  | { type: 'jsonEdited'; requestId?: number; refresh: JsonPath; reset: boolean; drop?: string | number; select: JsonPath; root?: JsonNode; replaced: boolean }
+  | { type: 'jsonValueText'; requestId: number; text: string };
 
 // ─── Messages: Webview → Extension ──────────────────────────────────────────
 
@@ -200,4 +203,6 @@ export type WebviewMessage =
   | { type: 'jsonReveal'; requestId: number; path: JsonPath }
   | { type: 'jsonSearch'; requestId: number; query: string }
   | { type: 'jsonCopyValue'; path: JsonPath }
-  | { type: 'jsonShowTable'; path: JsonPath };
+  | { type: 'jsonShowTable'; path: JsonPath }
+  | { type: 'jsonEdit'; requestId: number; op: 'set' | 'rename' | 'remove' | 'insert' | 'duplicate'; path: JsonPath; value?: string; key?: string; index?: number }
+  | { type: 'jsonValueText'; requestId: number; path: JsonPath };

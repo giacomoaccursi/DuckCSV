@@ -1,0 +1,78 @@
+/**
+ * The dialog of a JSON file's tree: a value written as JSON (to replace one,
+ * or to add one under a key or in a list). The JSON is checked as typed;
+ * the extension checks it again and says why a change can't be made.
+ */
+
+import { escapeHtml } from '../core/utils.js';
+
+let current = null;
+
+/** Whether `text` is JSON; the reason why not, else null. */
+export function jsonError(text) {
+  if (!text.trim()) { return 'Write a value: "text", 12, true, null, {"key": 1}, [1, 2]'; }
+  try {
+    JSON.parse(text);
+    return null;
+  } catch (error) {
+    return `Not valid JSON: ${error.message}`;
+  }
+}
+
+/**
+ * Open the dialog. `key`: a key to write as well (its first text), or
+ * undefined for none. `apply({ key, value })` is called with the texts
+ * typed: it returns a promise of an error message (the dialog stays open
+ * with it) or of null (the dialog closes).
+ */
+export function openJsonDialog({ title, key, value = '', apply }) {
+  closeJsonDialog();
+  const backdrop = document.createElement('div');
+  backdrop.className = 'json-dialog-backdrop';
+  backdrop.innerHTML = `<div class="json-dialog" role="dialog" aria-label="${escapeHtml(title)}">
+    <div class="json-dialog-title">${escapeHtml(title)}</div>
+    ${key === undefined ? '' : '<label class="json-dialog-label">Key<input class="json-dialog-key" spellcheck="false" /></label>'}
+    <label class="json-dialog-label">Value, as JSON<textarea class="json-dialog-value" spellcheck="false" rows="8"></textarea></label>
+    <div class="json-dialog-hint">"text", 12, true, null, {"key": 1}, [1, 2] — Ctrl+Enter (⌘+Enter) to apply, Esc to cancel</div>
+    <div class="json-dialog-error" role="alert"></div>
+    <div class="json-dialog-buttons"><button class="btn json-dialog-apply">Apply</button><button class="btn json-dialog-cancel">Cancel</button></div>
+  </div>`;
+  document.body.appendChild(backdrop);
+  const keyInput = backdrop.querySelector('.json-dialog-key');
+  const valueInput = backdrop.querySelector('.json-dialog-value');
+  const errorEl = backdrop.querySelector('.json-dialog-error');
+  if (keyInput) { keyInput.value = key; }
+  valueInput.value = value;
+  valueInput.rows = Math.min(20, Math.max(4, value.split('\n').length + 1));
+  current = { backdrop };
+
+  const submit = async () => {
+    const error = jsonError(valueInput.value);
+    if (error) { errorEl.textContent = error; return; }
+    errorEl.textContent = '';
+    const refused = await apply({ key: keyInput?.value, value: valueInput.value });
+    if (refused) { errorEl.textContent = refused; } else { closeJsonDialog(); }
+  };
+  backdrop.querySelector('.json-dialog-apply').addEventListener('click', submit);
+  backdrop.querySelector('.json-dialog-cancel').addEventListener('click', closeJsonDialog);
+  backdrop.addEventListener('keydown', (e) => {
+    // Not for the tree, the table or the page's shortcuts
+    e.stopPropagation();
+    if (e.key === 'Escape') { e.preventDefault(); closeJsonDialog(); }
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); submit(); }
+    if (e.key === 'Enter' && e.target === keyInput) { e.preventDefault(); valueInput.focus(); }
+  });
+  (keyInput && !key ? keyInput : valueInput).focus();
+  return current;
+}
+
+export function closeJsonDialog() {
+  if (!current) { return; }
+  current.backdrop.remove();
+  current = null;
+  document.getElementById('jsonTree')?.focus({ preventScroll: true });
+}
+
+export function isJsonDialogOpen() {
+  return current !== null;
+}
