@@ -5,6 +5,7 @@
  * adds workspace-specific bindings (add-table, table dropdown, tables bar, empty state).
  */
 
+import { onSaveMessage } from './ui/save-status.js';
 import { dom } from './core/dom.js';
 import { showPlatformKeys } from './core/platform.js';
 import { state } from './core/state.js';
@@ -46,6 +47,11 @@ function handleExtensionMessage(message) {
     case 'loading':
       if (message.loading) { showLoading(message.message); setSystemLoading(true); }
       else { hideLoading(); setSystemLoading(false); }
+      break;
+    case 'saving':
+    case 'savedCopy':
+    case 'saveFailed':
+      onSaveMessage(message);
       break;
     case 'error': showError(message.message); clearSortingLock(); break;
     case 'queryError': setQueryRunning(false); failQueryTimer(); showQueryError(message.message); break;
@@ -130,6 +136,8 @@ function bindEvents() {
   if (addTableBtn) {
     addTableBtn.addEventListener('click', () => sendMessage({ type: 'addTable', filePath: '' }));
   }
+
+  document.getElementById('saveAsBtn')?.addEventListener('click', () => sendMessage({ type: 'saveAs' }));
 
   // Workspace-specific: table dropdown
   bindTableDropdown();

@@ -16,7 +16,10 @@ import { BasePanel } from './BasePanel';
 import { fileNameOf } from '../shared/fileName';
 import { DATABASE_EXTENSIONS, EXCEL_EXTENSIONS, databaseKind } from '../services/databaseSource';
 import { TABLE_EXTENSIONS } from '../shared/fileFormat';
-import { extname } from 'path';
+import { TableExporter } from '../services/TableExporter';
+import { pickFormatAndSave } from '../shared/formatPicker';
+import { samePath } from '../shared/samePath';
+import { basename, dirname, extname, join } from 'path';
 
 export class CsvWorkspacePanel extends BasePanel {
   private static readonly viewType = 'csvWorkspace';
@@ -130,6 +133,10 @@ export class CsvWorkspacePanel extends BasePanel {
 
       case 'switchTable':
         await this.handleSwitchTable(message.tableName);
+        return true;
+
+      case 'saveAs':
+        await this.handleSaveAs();
         return true;
 
       case 'cancelQuery':
@@ -302,6 +309,38 @@ export class CsvWorkspacePanel extends BasePanel {
       return false;
     } finally {
       this.postMessage({ type: 'loading', loading: false });
+    }
+  }
+
+  /** Save the table shown, all of it, as a CSV or Parquet file. */
+  private async handleSaveAs(): Promise<void> {
+    const meta = this.tableManager.getTableMeta(this.activeTable);
+    if (!meta) { return; }
+    const target = await pickFormatAndSave({
+      defaultName: join(dirname(meta.filePath), `${meta.name.replace(/[\\/:*?"<>|]/g, '_')}.csv`),
+      compression: meta.parquet?.compression,
+    });
+    if (!target) { return; }
+    const path = target.uri.fsPath;
+    for (const { filePath } of this.tableManager.getLoadedTables()) {
+      if (await samePath(path, filePath)) {
+        this.postError(new Error(`"${basename(path)}" is open in this workspace: choose another name.`));
+        return;
+      }
+    }
+    this.postMessage({ type: 'saving', saving: true });
+    try {
+      await new TableExporter(this.engine, this.tableManager).exportAuto(meta.name, path, {
+        delimiter: TableExporter.delimiterFor(path, meta.delimiterChar), compression: target.compression,
+      });
+      this.postMessage({ type: 'savedCopy', fileName: basename(path) });
+      vscode.window.setStatusBarMessage(`$(check) Saved a copy: ${basename(path)}`, 5000);
+    } catch (error: unknown) {
+      const reason = error instanceof Error ? error.message : 'Failed to save file';
+      this.postMessage({ type: 'saveFailed', message: reason });
+      vscode.window.showErrorMessage(`DuckCSV: ${basename(path)} was not saved: ${reason.split('\n')[0]}`);
+    } finally {
+      this.postMessage({ type: 'saving', saving: false });
     }
   }
 

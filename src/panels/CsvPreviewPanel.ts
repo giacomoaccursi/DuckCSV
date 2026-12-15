@@ -4,8 +4,8 @@
  */
 
 import * as vscode from 'vscode';
-import { basename, resolve } from 'path';
-import { realpath } from 'fs/promises';
+import { basename } from 'path';
+import { samePath } from '../shared/samePath';
 import { rejectedRowsSavePrompt } from '../shared/rejectedRows';
 import { showReadIssues } from './readIssues';
 import { TableExporter } from '../services/TableExporter';
@@ -32,12 +32,6 @@ const SAVE_ANYWAY = 'Save Anyway';
 
 /** Messages that change the table or its file (refused for a read-only one). */
 const CHANGES = new Set<WebviewMessage['type']>(['editCell', 'addRow', 'addRowAt', 'deleteRow', 'deleteRows', 'save']);
-
-/** Whether two paths are the same file (symlinks resolved). */
-async function samePath(a: string, b: string): Promise<boolean> {
-  const real = (p: string) => realpath(p).catch(() => resolve(p));
-  return (await real(a)) === (await real(b));
-}
 
 export class CsvPreviewPanel extends BasePanel {
   private static readonly viewType = 'csvPreview';

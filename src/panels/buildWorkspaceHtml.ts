@@ -20,6 +20,15 @@ export function buildWorkspaceHtml(webview: vscode.Webview, extensionUri: vscode
         <select id="tableDropdown" class="table-dropdown" data-tooltip="Select table to view">
           <option value="">No tables loaded</option>
         </select>
+        <button id="saveAsBtn" class="btn" data-tooltip="Save the table shown as a CSV or Parquet file">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v4"/>
+            <polyline points="7 3 7 8 15 8"/>
+            <path d="M17 18l3 3 3-3"/>
+            <line x1="20" y1="14" x2="20" y2="21"/>
+          </svg>
+        </button>
+        <span id="saveStatus" class="save-status" role="status" aria-live="polite"></span>
         <input type="text" id="searchInput" class="search-input" placeholder="Search..." />
       </div>
       <div class="toolbar-right">
