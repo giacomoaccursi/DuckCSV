@@ -125,7 +125,7 @@ export class JsonPreview {
       case 'jsonChildren': {
         const { requestId, path, from, limit } = message;
         await this.answer(requestId, async () => {
-          const { count, nodes } = await this.document().children(path, from, Math.min(limit, 1000));
+          const { count, nodes } = await this.document().children(path, from, Math.min(limit, 1000), true);
           this.post({ type: 'jsonChildren', requestId, from, count, nodes });
         });
         return true;
@@ -303,7 +303,7 @@ export class JsonPreview {
     const levels: { from: number; count: number; nodes: JsonNode[] }[] = [];
     for (let i = 0; i < path.length; i++) {
       const from = Math.max(0, positions[i] - AROUND);
-      levels.push({ from, ...(await doc.children(path.slice(0, i), from, PAGE)) });
+      levels.push({ from, ...(await doc.children(path.slice(0, i), from, PAGE, true)) });
     }
     return levels;
   }

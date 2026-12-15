@@ -2,7 +2,7 @@ import { describe, it, expect, afterEach } from 'vitest';
 import { writeFileSync } from 'fs';
 import { join } from 'path';
 import { makeTempDir } from '../helpers/tempDirs';
-import { JsonDocument, JsonSyntaxError, CHECKPOINT, pathText } from '../../src/json/JsonDocument';
+import { JsonDocument, JsonSyntaxError, CHECKPOINT, pathText, previewOf } from '../../src/json/JsonDocument';
 
 const opened: JsonDocument[] = [];
 afterEach(async () => {
@@ -249,6 +249,27 @@ describe('JsonDocument: search', () => {
   it('searches the values of a file of several values', async () => {
     const doc = await docOf('{"a":"x"}\n{"a":"needle"}\n', 'x.ndjson');
     expect((await doc.search('needle', 5)).matches).toEqual([{ path: [1, 'a'], text: 'needle', inKey: false }]);
+  });
+});
+
+describe('previews of lists and objects', () => {
+  it('their first values, long strings shortened, nested ones as {…} and […]', () => {
+    expect(previewOf('{"id": 1, "name": "Ann", "address": {"city": "Rome"}, "tags": ["a"]}')).toBe('{id: 1, name: "Ann", address: {…}, …}');
+    expect(previewOf('{\n  "first name": "a very long name indeed, longer than that"\n}')).toBe('{"first name": "a very long name indeed,…"}');
+    expect(previewOf('[1, 2.5, true, null, "x", 6]')).toBe('[1, 2.5, true, null, "x", …]');
+    expect(previewOf('[{"a": 1}, [], {}]')).toBe('[{…}, [], {}]');
+  });
+
+  it('a text cut: what it holds whole, then …', () => {
+    expect(previewOf('{"id": 1, "name": "An')).toBe('{id: 1, …}');
+    expect(previewOf('[12, 34')).toBe('[12, …]');
+    expect(previewOf('{"a": {"b": [1, 2')).toBe('{…}');
+  });
+
+  it('in the items read for the tree', async () => {
+    const doc = await docOf(JSON.stringify(orders));
+    expect((await doc.children([], 0, 1, true)).nodes[0].preview).toBe('{id: 1, cliente: {…}, righe: […], …}');
+    expect((await doc.children([], 0, 1)).nodes[0].preview).toBeUndefined();
   });
 });
 

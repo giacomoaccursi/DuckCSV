@@ -31,6 +31,8 @@ export interface JsonNode {
   keys?: string[];
   /** Lists: the kind of their first item. */
   itemKind?: JsonKind;
+  /** Lists and objects, when asked for: how they start (`{id: 1, name: "Ann", …}`). */
+  preview?: string;
 }
 
 /** A change made: enough to undo and redo it. */
@@ -330,13 +332,22 @@ export class JsonDocument {
     return positions;
   }
 
-  /** Items `from` to `from + limit` of the list or object at `path`, and how many it has. */
-  async children(path: JsonPath, from: number, limit: number): Promise<{ count: number; nodes: JsonNode[] }> {
+  /**
+   * Items `from` to `from + limit` of the list or object at `path`, and how
+   * many it has; with `previews`, how its lists and objects start.
+   */
+  async children(path: JsonPath, from: number, limit: number, previews = false): Promise<{ count: number; nodes: JsonNode[] }> {
     const ref = await this.resolve(path);
     if (!isContainer(ref.kind)) { return { count: 0, nodes: [] }; }
     const { count } = await this.scanOf(ref);
     const items = await this.page(ref, from, limit);
-    const nodes = await Promise.all(items.map(ch => this.nodeOf(ch)));
+    const nodes = await Promise.all(items.map(async ch => {
+      const node = await this.nodeOf(ch);
+      if (previews && (ch.kind === 'object' || ch.kind === 'array') && ch.count > 0) {
+        node.preview = previewOf((await this.read(ch.start, Math.min(PREVIEW_BYTES, ch.end - ch.start))).toString('utf8'));
+      }
+      return node;
+    }));
     return { count, nodes };
   }
 
@@ -1053,6 +1064,91 @@ export class JsonDocument {
     if (top !== 'lines') { throw await this.syntaxError(limit, 'unexpected end of a value'); }
     return { count: started ? index + 1 : 0, checkpoints, end: limit };
   }
+}
+
+/** The bytes of a list or object read for its preview. */
+const PREVIEW_BYTES = 400;
+
+/**
+ * How a list or object starts, from the start of its text (`text`, maybe
+ * cut): `{id: 1, name: "Ann", address: {…}, …}`, `[1, 2, 3, …]`. Long
+ * strings shortened; what the text doesn't hold whole: "…".
+ */
+export function previewOf(text: string): string {
+  let i = 0;
+  const n = text.length;
+  const space = () => { while (i < n && (text[i] === ' ' || text[i] === '\n' || text[i] === '\r' || text[i] === '\t')) { i++; } };
+  /** A string from its quote; undefined: cut. */
+  const string = (): string | undefined => {
+    let j = i + 1;
+    for (let escaped = false; j < n; j++) {
+      if (escaped) { escaped = false; } else if (text[j] === '\\') { escaped = true; } else if (text[j] === '"') { break; }
+    }
+    if (j >= n) { return undefined; }
+    const raw = text.slice(i, j + 1);
+    i = j + 1;
+    try { return JSON.parse(raw); } catch { return raw.slice(1, -1); }
+  };
+  /** Past a list or object from its bracket; false: cut. */
+  const skip = (): boolean => {
+    let depth = 0;
+    for (let inString = false, escaped = false; i < n; i++) {
+      const c = text[i];
+      if (inString) {
+        if (escaped) { escaped = false; } else if (c === '\\') { escaped = true; } else if (c === '"') { inString = false; }
+      } else if (c === '"') { inString = true; } else if (c === '{' || c === '[') { depth++; } else if ((c === '}' || c === ']') && --depth === 0) { i++; return true; }
+    }
+    return false;
+  };
+  const value = (): string | undefined => {
+    space();
+    const c = text[i];
+    if (c === undefined) { return undefined; }
+    if (c === '"') {
+      const s = string();
+      return s === undefined ? undefined : JSON.stringify(s.length > 24 ? `${s.slice(0, 24)}…` : s);
+    }
+    if (c === '{' || c === '[') {
+      const start = i;
+      if (!skip()) { return undefined; }
+      const empty = text.slice(start + 1, i - 1).trim() === '';
+      return c === '{' ? (empty ? '{}' : '{…}') : (empty ? '[]' : '[…]');
+    }
+    const literal = /^[^,\]}\s]+/.exec(text.slice(i, i + 64))?.[0];
+    if (!literal || i + literal.length >= n) { return undefined; }
+    i += literal.length;
+    return literal;
+  };
+  space();
+  const object = text[i] === '{';
+  i++;
+  const parts: string[] = [];
+  let more = false;
+  for (;;) {
+    space();
+    if (text[i] === (object ? '}' : ']')) { break; }
+    if (parts.length > 0) {
+      if (text[i] !== ',') { more = true; break; }
+      i++;
+      space();
+    }
+    if (parts.length >= (object ? 3 : 5)) { more = true; break; }
+    let key = '';
+    if (object) {
+      if (text[i] !== '"') { more = true; break; }
+      const k = string();
+      if (k === undefined) { more = true; break; }
+      space();
+      if (text[i] !== ':') { more = true; break; }
+      i++;
+      key = `${/^[A-Za-z_][A-Za-z0-9_]*$/.test(k) ? k : JSON.stringify(k)}: `;
+    }
+    const v = value();
+    if (v === undefined) { more = true; break; }
+    parts.push(key + v);
+  }
+  const inside = parts.join(', ') + (more ? (parts.length > 0 ? ', …' : '…') : '');
+  return object ? `{${inside}}` : `[${inside}]`;
 }
 
 /** `json` checked to be JSON, without spaces around; on one line for a file of values (NDJSON). */

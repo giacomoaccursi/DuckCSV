@@ -21,19 +21,20 @@ export function jsonError(text) {
 
 /**
  * Open the dialog. `key`: a key to write as well (its first text), or
- * undefined for none. `apply({ key, value })` is called with the texts
- * typed: it returns a promise of an error message (the dialog stays open
- * with it) or of null (the dialog closes).
+ * undefined for none. `text`: the value is plain text (a string), not JSON.
+ * `apply({ key, value })` is called with the texts typed: it returns a
+ * promise of an error message (the dialog stays open with it) or of null
+ * (the dialog closes).
  */
-export function openJsonDialog({ title, key, value = '', apply }) {
+export function openJsonDialog({ title, key, value = '', text = false, apply }) {
   closeJsonDialog();
   const backdrop = document.createElement('div');
   backdrop.className = 'json-dialog-backdrop';
   backdrop.innerHTML = `<div class="json-dialog" role="dialog" aria-label="${escapeHtml(title)}">
     <div class="json-dialog-title">${escapeHtml(title)}</div>
     ${key === undefined ? '' : '<label class="json-dialog-label">Key<input class="json-dialog-key" spellcheck="false" /></label>'}
-    <label class="json-dialog-label">Value, as JSON<textarea class="json-dialog-value" spellcheck="false" rows="8"></textarea></label>
-    <div class="json-dialog-hint">"text", 12, true, null, {"key": 1}, [1, 2] — Ctrl+Enter (⌘+Enter) to apply, Esc to cancel</div>
+    <label class="json-dialog-label">${text ? 'Text' : 'Value, as JSON'}<textarea class="json-dialog-value" spellcheck="false" rows="8"></textarea></label>
+    <div class="json-dialog-hint">${text ? 'Plain text, line breaks included: saved as a JSON string' : '"text", 12, true, null, {"key": 1}, [1, 2]'} — Ctrl+Enter (⌘+Enter) to apply, Esc to cancel</div>
     <div class="json-dialog-error" role="alert"></div>
     <div class="json-dialog-buttons"><button class="btn json-dialog-apply">Apply</button><button class="btn json-dialog-cancel">Cancel</button></div>
   </div>`;
@@ -47,7 +48,7 @@ export function openJsonDialog({ title, key, value = '', apply }) {
   current = { backdrop };
 
   const submit = async () => {
-    const error = jsonError(valueInput.value);
+    const error = text ? null : jsonError(valueInput.value);
     if (error) { errorEl.textContent = error; return; }
     errorEl.textContent = '';
     const refused = await apply({ key: keyInput?.value, value: valueInput.value });

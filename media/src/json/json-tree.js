@@ -183,6 +183,7 @@ function refresh() {
 const count = n => n.toLocaleString('en-US');
 
 function summary(node) {
+  if (node.preview) { return node.preview; }
   if (node.kind !== 'object' || !node.keys?.length) { return ''; }
   return `{${node.keys.join(', ')}${node.count > node.keys.length ? ', …' : ''}}`;
 }
@@ -731,6 +732,9 @@ function startEdit(entry, part) {
   if (part === 'key') {
     if (entry === root || typeof node.key !== 'string') { return; }
     editing = { entry, part, text: node.key, focus: true };
+  } else if (node.kind === 'string' && (node.bytes || node.value.includes('\n') || node.value.length > 80)) {
+    editLongText(entry);
+    return;
   } else if (isContainer(node) || node.bytes) {
     editAsJson(entry);
     return;
@@ -791,6 +795,21 @@ function editAsJson(entry) {
   });
 }
 
+/** A long string, or one on several lines: edited as text (read whole, when cut). */
+function editLongText(entry) {
+  const open = (text) => openJsonDialog({
+    title: `Edit ${pathText(entry.path)}`,
+    value: text,
+    text: true,
+    apply: ({ value }) => change({ op: 'set', path: entry.path, value: JSON.stringify(value) }),
+  });
+  if (!entry.node.bytes) { open(entry.node.value); return; }
+  request({ type: 'jsonValueText', path: entry.path }, reply => {
+    if (reply.error) { showNotice(reply.error); return; }
+    open(JSON.parse(reply.text));
+  });
+}
+
 /** Ask for a change from the dialog: a promise of the reason it was refused, or null. */
 function change(edit) {
   return new Promise(resolve => {
@@ -798,14 +817,26 @@ function change(edit) {
   });
 }
 
+/** What a new item of a list starts as: like its items (an object: their keys, with null). */
+const BLANKS = { string: '""', number: '0', boolean: 'false', array: '[]', null: 'null' };
+
 /** Add a key to an object, or an item to a list (at `index`; at its end by default). */
 function addInto(entry, index) {
   const object = entry.node.kind === 'object';
-  openJsonDialog({
+  const open = (value) => openJsonDialog({
     title: object ? `Add a key to ${pathText(entry.path)}` : `Add an item to ${pathText(entry.path)}`,
     key: object ? '' : undefined,
-    value: object ? '""' : '{}',
-    apply: ({ key, value }) => (object && !key ? Promise.resolve('Write the key.') : change({ op: 'insert', path: entry.path, index: index ?? entry.count, key: object ? key : undefined, value })),
+    value,
+    apply: ({ key, value: json }) => (object && !key ? Promise.resolve('Write the key.') : change({ op: 'insert', path: entry.path, index: index ?? entry.count, key: object ? key : undefined, value: json })),
+  });
+  if (object) { open('""'); return; }
+  const first = entry.items?.[0];
+  if (first?.kind !== 'object') { open(BLANKS[first?.kind ?? entry.node.itemKind] ?? '{}'); return; }
+  // A list of objects: a new one with the keys of the first
+  request({ type: 'jsonValueText', path: [...entry.path, first.key] }, reply => {
+    let template = '{}';
+    try { template = JSON.stringify(Object.fromEntries(Object.keys(JSON.parse(reply.text)).map(k => [k, null])), null, 2); } catch { /* as {} */ }
+    open(template);
   });
 }
 

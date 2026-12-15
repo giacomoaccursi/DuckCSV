@@ -394,6 +394,52 @@ describe('finding your way', () => {
   });
 });
 
+describe('values easier to read and to write', () => {
+  const menu = (row, label) => {
+    row.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true }));
+    click([...document.querySelectorAll('.context-menu-item')].find(b => b.textContent === label));
+  };
+
+  it('a list or object closed shows how it starts', () => {
+    click(rowOf('orders'));
+    answer('jsonChildren', { type: 'jsonChildren', from: 0, count: 2, nodes: [
+      { ...order(0), preview: '{id: 1, lines: […]}' }, order(1),
+    ] });
+    expect(rowTexts()).toContain('0: {id: 1, lines: […]} 2 keys');
+    expect(rowTexts()).toContain('1: {id, lines} 2 keys');
+  });
+
+  it('a long string, or one of several lines, is edited as text', () => {
+    post({ type: 'jsonView', root: { key: '$', kind: 'object', count: 2 }, fileName: 'n.json', table: null, view: 'tree', reset: true });
+    answer('jsonChildren', { type: 'jsonChildren', from: 0, count: 2, nodes: [
+      { key: 'note', kind: 'string', value: 'line 1\nline 2' },
+      { key: 'long', kind: 'string', value: 'abc', bytes: 9000 },
+    ] });
+    click(rowOf('note'));
+    key('F2');
+    expect(document.querySelector('.json-dialog-value').value).toBe('line 1\nline 2');
+    expect(document.querySelector('.json-dialog-label').textContent).toBe('Text');
+    document.querySelector('.json-dialog-value').value = 'just "one" line';
+    click(document.querySelector('.json-dialog-apply'));
+    expect(sent.at(-1)).toMatchObject({ type: 'jsonEdit', op: 'set', path: ['note'], value: '"just \\"one\\" line"' });
+
+    // Cut: read whole first
+    click(rowOf('long'));
+    key('F2');
+    answer('jsonValueText', { type: 'jsonValueText', text: JSON.stringify('x'.repeat(9000)) });
+    expect(document.querySelector('.json-dialog-value').value).toHaveLength(9000);
+  });
+
+  it('a new item of a list of objects starts with their keys', () => {
+    click(rowOf('orders'));
+    answer('jsonChildren', { type: 'jsonChildren', from: 0, count: 2, nodes: [order(0), order(1)] });
+    menu(rowOf('orders'), 'Add Item…');
+    const asked = answer('jsonValueText', { type: 'jsonValueText', text: '{"id": 1, "lines": [{"q": 2}]}' });
+    expect(asked.path).toEqual(['orders', 0]);
+    expect(JSON.parse(document.querySelector('.json-dialog-value').value)).toEqual({ id: null, lines: null });
+  });
+});
+
 describe('from the table to the tree', () => {
   it("a cell's menu finds it in the tree, which opens there", async () => {
     post({ type: 'jsonView', root: ROOT, fileName: 'shop.json', table: ['orders'], view: 'table', reset: false });
