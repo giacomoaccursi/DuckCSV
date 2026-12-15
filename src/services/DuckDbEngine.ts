@@ -42,6 +42,8 @@ export interface DuckDbEngineOptions {
   threads?: number;
   /** Path of the bundled worker script (default: dist/duckdb-worker.js next to this file). */
   workerPath?: string;
+  /** Script reading the files DuckDB doesn't (default: next to the extension's bundle) */
+  readerPath?: string;
   /** Directory containing the DuckDB WASM bundles (default: same directory as this file). */
   wasmDir?: string;
   /** Bundled DuckDB extensions (default: dist/extensions next to this file). */
@@ -140,6 +142,7 @@ export class DuckDbEngine implements vscode.Disposable, IQueryEngine {
   private readonly nativePath: string;
   private readonly threads?: number;
   private readonly workerPath: string;
+  readonly readerPath: string;
   private readonly wasmDir: string;
   private readonly extensionsDir: string;
   private readonly cacheDir?: string;
@@ -168,6 +171,7 @@ export class DuckDbEngine implements vscode.Disposable, IQueryEngine {
     this.nativePath = options.nativePath ?? join(__dirname, 'duckdb-native.js');
     this.threads = options.threads;
     this.workerPath = options.workerPath ?? join(__dirname, 'duckdb-worker.js');
+    this.readerPath = options.readerPath ?? join(__dirname, 'table-reader.js');
     this.wasmDir = options.wasmDir ?? __dirname;
     this.extensionsDir = options.extensionsDir ?? join(__dirname, 'extensions');
     this.cacheDir = options.cacheDir;

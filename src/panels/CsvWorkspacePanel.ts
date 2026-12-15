@@ -200,13 +200,12 @@ export class CsvWorkspacePanel extends BasePanel {
     if (!kind) {
       const extension = extname(uri.fsPath).slice(1).toLowerCase();
       if (DATABASE_EXTENSIONS.includes(extension)) {
-        throw new Error(`"${fileNameOf(uri.fsPath)}" is not a DuckDB database.`);
+        throw new Error(`"${fileNameOf(uri.fsPath)}" is not a DuckDB or SQLite database.`);
       }
       const meta = await this.tableManager.loadTable(uri);
       this.warnAboutRejectedRows(uri, meta);
       return meta.name;
     }
-    if (kind === 'sqlite') { throw new Error(`"${fileNameOf(uri.fsPath)}" is a SQLite database: not supported yet.`); }
     const names = await this.tableManager.loadDatabase(uri);
     if (names.length === 0) { throw new Error(`"${fileNameOf(uri.fsPath)}" has no tables.`); }
     return names[0];
@@ -314,7 +313,7 @@ export class CsvWorkspacePanel extends BasePanel {
       headers: meta.headers,
       rowCount: meta.rowCount,
       // A database's table not shown yet: DuckDB's estimate, none for a view
-      ...(meta.database && !meta.database.opened ? { rows: meta.database.isView ? 'unknown' as const : 'estimated' as const } : {}),
+      ...(meta.database && !meta.database.opened && !meta.database.counted ? { rows: meta.database.isView ? 'unknown' as const : 'estimated' as const } : {}),
       filePath: meta.filePath,
     }));
     this.postMessage({ type: 'tableList', tables, activeTable: this.activeTable });

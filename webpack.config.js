@@ -98,4 +98,18 @@ const nativeConfig = {
   },
 };
 
-module.exports = [extensionConfig, workerConfig, nativeConfig];
+/**
+ * Reads the files DuckDB doesn't, in a worker thread (see src/workers/table-reader.ts).
+ * @type WebpackConfig
+ */
+const readerConfig = {
+  ...workerConfig,
+  entry: './src/workers/table-reader.ts',
+  output: {
+    path: path.resolve(__dirname, 'dist'),
+    filename: 'table-reader.js',
+    libraryTarget: 'commonjs2'
+  },
+};
+
+module.exports = [extensionConfig, workerConfig, nativeConfig, readerConfig];

@@ -64,7 +64,9 @@
                 "selector": [
                     { "filenamePattern": "*.duckdb" },
                     { "filenamePattern": "*.ddb" },
-                    { "filenamePattern": "*.db" }
+                    { "filenamePattern": "*.db" },
+                    { "filenamePattern": "*.sqlite" },
+                    { "filenamePattern": "*.sqlite3" }
                 ],
                 "priority": "default"
             }

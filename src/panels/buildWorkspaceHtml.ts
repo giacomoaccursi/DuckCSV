@@ -11,7 +11,7 @@ export function buildWorkspaceHtml(webview: vscode.Webview, extensionUri: vscode
   const toolbarHtml = /* html */ `
     <div class="toolbar">
       <div class="toolbar-left">
-        <button id="addTableBtn" class="btn" data-tooltip="Add files to the workspace: CSV, Parquet, DuckDB databases">
+        <button id="addTableBtn" class="btn" data-tooltip="Add files to the workspace: CSV, Parquet, JSON, DuckDB and SQLite databases">
           <svg width="16" height="16" viewBox="0 0 16 16">
             <path fill="currentColor" d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.5" fill="none" stroke-linecap="round"/>
           </svg>

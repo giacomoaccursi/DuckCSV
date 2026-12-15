@@ -187,13 +187,13 @@ describe('DuckDB database files', () => {
     const thumbs = join(tmp, 'Thumbs.db');
     writeFileSync(thumbs, 'not a database at all');
     const p = await open(thumbs);
-    expect(p.last('error').message).toBe('"Thumbs.db" is not a DuckDB database.');
+    expect(p.last('error').message).toBe('"Thumbs.db" is not a DuckDB or SQLite database.');
   });
 
   it('the manifest makes DuckCSV the editor of database files', () => {
     const { contributes } = JSON.parse(readFileSync(join(__dirname, '../../package.json'), 'utf8'));
     const editor = contributes.customEditors.find((e: any) => e.viewType === DATABASE_EDITOR);
-    expect(editor.selector.map((s: any) => s.filenamePattern)).toEqual(['*.duckdb', '*.ddb', '*.db']);
+    expect(editor.selector.map((s: any) => s.filenamePattern)).toEqual(['*.duckdb', '*.ddb', '*.db', '*.sqlite', '*.sqlite3']);
     expect(CsvWorkspacePanel.showInEditor).toBeTypeOf('function');
   });
 });

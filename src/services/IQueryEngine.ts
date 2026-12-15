@@ -10,6 +10,8 @@ import type { CompactOptions, CompactResult, EngineKind } from './DuckDbEngine';
 export type EngineRestartReason = 'cancelled' | 'crashed';
 
 export interface IQueryEngine {
+  /** The worker script reading the files DuckDB doesn't (see services/tableFileSource). */
+  readonly readerPath?: string;
   query(sql: string): Promise<QueryResponse>;
   cancel(): void;
   /** Forget cached contents of a file so the next read sees it fresh (optional for mocks). */

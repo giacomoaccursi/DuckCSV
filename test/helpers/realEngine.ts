@@ -15,6 +15,7 @@ const ROOT = join(__dirname, '..', '..');
 
 export const DUCKDB_DIST = join(ROOT, 'node_modules', '@duckdb', 'duckdb-wasm', 'dist');
 export const WORKER_BUNDLE = join(ROOT, 'node_modules', '.cache', 'duckcsv-test', 'duckdb-worker.js');
+export const READER_BUNDLE = join(ROOT, 'node_modules', '.cache', 'duckcsv-test', 'table-reader.js');
 export const NATIVE_BUNDLE = join(ROOT, 'node_modules', '.cache', 'duckcsv-test', 'duckdb-native.js');
 
 /**
@@ -58,6 +59,21 @@ export function bundleWorker(): string {
   return WORKER_BUNDLE;
 }
 
+let readerBundled = false;
+
+/** Bundle the current source of the worker reading the files DuckDB doesn't (once per test file). */
+export function bundleReader(): string {
+  if (!readerBundled) {
+    mkdirSync(join(READER_BUNDLE, '..'), { recursive: true });
+    buildSync({
+      entryPoints: [join(ROOT, 'src', 'workers', 'table-reader.ts')],
+      bundle: true, platform: 'node', format: 'cjs', outfile: READER_BUNDLE, logLevel: 'silent',
+    });
+    readerBundled = true;
+  }
+  return READER_BUNDLE;
+}
+
 let nativeBundled = false;
 
 /** Bundle the current native process source (once per test file). */
@@ -91,6 +107,7 @@ export function createRealEngine(options: Partial<ConstructorParameters<typeof D
     // Two threads each: test files run side by side, each with its engines
     ...(TEST_ENGINE === 'native' ? { nativePath: bundleNative(), threads: 2 } : {}),
     workerPath: bundleWorker(),
+    readerPath: bundleReader(),
     wasmDir: DUCKDB_DIST,
     extensionsDir: EXTENSIONS_DIR,
     cacheDir: ownCache,

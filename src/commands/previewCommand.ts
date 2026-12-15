@@ -55,7 +55,7 @@ async function openPreview(
   const ext = extname(resolvedUri.fsPath).toLowerCase();
   if (!SUPPORTED_EXTENSIONS.has(ext)) {
     vscode.window.showWarningMessage(
-      `File "${basename(resolvedUri.fsPath)}" is not a supported file (CSV, TSV, Parquet, JSON, or DuckDB database).`
+      `File "${basename(resolvedUri.fsPath)}" is not a supported file (CSV, TSV, Parquet, JSON, DuckDB or SQLite database).`
     );
     return;
   }

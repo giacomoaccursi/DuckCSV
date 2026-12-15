@@ -295,6 +295,12 @@ export abstract class BasePanel {
 
   protected async handleQuery(sql: string, mode: 'inline' | 'side'): Promise<void> {
     const tableName = this.getActiveTableName();
+    try {
+      await this.tableManager.openTablesNamedIn(sql);
+    } catch (error: unknown) {
+      this.postMessage({ type: 'queryError', message: error instanceof Error ? error.message : String(error) });
+      return;
+    }
 
     if (mode === 'side') {
       const meta = this.tableManager.getTableMeta(tableName || '');

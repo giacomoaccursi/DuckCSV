@@ -23,7 +23,9 @@
 
 import { IQueryEngine } from './IQueryEngine';
 import { SqlBuilder, TextOf } from './SqlBuilder';
-import { attachDatabase, databaseTables } from './databaseSource';
+import { attachDatabase, databaseKind, databaseTables } from './databaseSource';
+import { listTables, readTable } from './tableFileSource';
+import type { TableFileKind } from '../workers/table-reader';
 import { readJsonFile } from './jsonSource';
 import { FileFormat, fileFormat } from '../shared/fileFormat';
 import { OWN_CATALOGS } from '../shared/internalColumns';
@@ -43,6 +45,10 @@ export interface DatabaseTableSource {
   table: string;
   isView: boolean;
   opened: boolean;
+  /** Read by us, not DuckDB (a SQLite file): not in DuckDB until opened, then in memory. */
+  reader?: TableFileKind;
+  /** Its number of rows is known before it is opened. */
+  counted?: boolean;
 }
 
 export interface TableMeta {
@@ -1037,6 +1043,7 @@ export class TableManager {
   async loadDatabase(uri: vscode.Uri): Promise<string[]> {
     const path = uri.fsPath;
     const mtime = (await vscode.workspace.fs.stat(uri)).mtime;
+    const kind = await databaseKind(path);
     const id = (schema: string, table: string) => JSON.stringify([schema, table]);
     const before = new Map<string, string>(); // read again: the same names for the same tables
     const close = async () => {
@@ -1047,6 +1054,22 @@ export class TableManager {
       }
       await this.detachDatabase(path);
     };
+    if (kind && kind !== 'duckdb') {
+      const listed = await listTables(this.engine, kind, path);
+      await close();
+      this.databases.set(path, ''); // nothing attached
+      return listed.map(table => {
+        const name = this.allocateName(before.get(id('main', table.name)) ?? table.name, true);
+        this.ownTable({
+          name, filePath: path, mtime,
+          delimiter: 'Comma', delimiterChar: ',',
+          headers: table.columns, columnTypes: table.columns.map(() => 'VARCHAR'), originalTypes: [],
+          rowCount: table.rows ?? 0,
+          database: { schema: 'main', table: table.name, isView: true, opened: false, reader: kind, counted: table.rows !== undefined },
+        });
+        return name;
+      });
+    }
     // Closed once the file could be opened again — DuckDB-WASM would see its old content: before
     const native = await this.engine.engineKind?.().catch(() => undefined) === 'native';
     if (!native) { await close(); }
@@ -1092,8 +1115,17 @@ export class TableManager {
   async openDatabaseTable(name: string): Promise<void> {
     const meta = this.tables.get(name);
     if (!meta?.database || meta.database.opened) { return; }
-    const { schema, table, isView } = meta.database;
-    if (isView) {
+    const { schema, table, isView, reader } = meta.database;
+    if (reader) {
+      const written = await readTable(this.engine, reader, meta.filePath, table, (columns, source) => this.engine.query(
+        `CREATE OR REPLACE TABLE ${this.q(name)} AS SELECT ${columns}, ${this.internalColumnsSelect()} FROM ${source}`
+      ));
+      meta.headers = written.columns.map(c => c.name);
+      meta.columnTypes = written.columns.map(c => c.type);
+      meta.originalTypes = [...meta.columnTypes];
+      meta.rowIdColumn = ROW_ID_COLUMN;
+      meta.rowPosColumn = ROW_POS_COLUMN;
+    } else if (isView) {
       const source = [this.databases.get(meta.filePath)!, schema, table].map(part => this.q(part)).join('.');
       // Run before the name changes hands: a view that fails stays as it is
       const rows = this.q(uniqueTempName('__duckcsv_view_'));
@@ -1107,10 +1139,20 @@ export class TableManager {
     meta.database.opened = true;
   }
 
+  /** Open the tables a query names that DuckDB doesn't have yet (see DatabaseTableSource.reader). */
+  async openTablesNamedIn(sql: string): Promise<void> {
+    const text = sql.toLowerCase();
+    for (const { name, database } of [...this.tables.values()]) {
+      if (!database?.reader || database.opened) { continue; }
+      const plain = name.toLowerCase();
+      if (text.includes(plain) || text.includes(plain.replace(/"/g, '""'))) { await this.openDatabaseTable(name); }
+    }
+  }
+
   private async detachDatabase(path: string): Promise<void> {
     const alias = this.databases.get(path);
-    if (!alias) { return; }
     this.databases.delete(path);
+    if (!alias) { return; }
     await this.engine.query(`DETACH DATABASE IF EXISTS ${this.q(alias)}`).catch(() => { /* gone with a restarted engine */ });
     await this.engine.dropFile?.(path.replace(/\\/g, '/')).catch(() => { /* best effort */ });
   }

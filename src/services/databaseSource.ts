@@ -7,11 +7,12 @@ import { open } from 'fs/promises';
 import { basename } from 'path';
 import { IQueryEngine } from './IQueryEngine';
 import { SqlBuilder } from './SqlBuilder';
+import type { TableFileKind } from '../workers/table-reader';
 
-export type DatabaseKind = 'duckdb' | 'sqlite';
+export type DatabaseKind = 'duckdb' | TableFileKind;
 
 /** File extensions databases usually have (any file is recognized by its content, see databaseKind). */
-export const DATABASE_EXTENSIONS = ['duckdb', 'ddb', 'db'];
+export const DATABASE_EXTENSIONS = ['duckdb', 'ddb', 'db', 'sqlite', 'sqlite3'];
 
 /** A table or view of an attached database. */
 export interface DatabaseTable {
