@@ -252,7 +252,7 @@ function rowHtml(row, index) {
     value = (entry.open ? '' : `<span class="json-summary">${escapeHtml(summary(node))}</span>`) + `<span class="json-badge">${badge({ ...node, count: entry.count })}</span>`;
     if (isTableable(entry)) { value += '<button class="json-row-btn" data-act="table" title="Filter, sort and query this list, edit it as a table">Show as table</button>'; }
   } else {
-    value = `<span class="json-value" title="Double-click to edit · right-click for more">${valueHtml(node)}</span>`;
+    value = `<span class="json-value"${editable() ? ' title="Double-click to edit · right-click for more"' : ''}>${valueHtml(node)}</span>`;
   }
   const expanded = container ? ` aria-expanded="${entry.open}"` : '';
   return `<div class="json-row${entry === selected ? ' selected' : ''}" data-row="${index}" role="treeitem" aria-level="${row.depth + 1}"${expanded} style="padding-left:${pad}px">` +
@@ -523,16 +523,18 @@ function onKey(e) {
       if (selected.open) { setOpen(selected, false); } else if (selected.parent) { select(selected.parent); scrollToEntry(selected); }
       break;
     case 'Enter':
-      if (isContainer(selected.node)) { setOpen(selected, !selected.open); } else { startEdit(selected, 'value'); }
+      if (isContainer(selected.node)) { setOpen(selected, !selected.open); } else if (editable()) { startEdit(selected, 'value'); }
       break;
     case ' ':
       setOpen(selected, !selected.open);
       break;
     case 'F2':
+      if (!editable()) { return; }
       if (e.shiftKey) { startEdit(selected, 'key'); } else { startEdit(selected, 'value'); }
       break;
     case 'Delete':
     case 'Backspace':
+      if (!editable()) { return; }
       removeEntry(selected);
       break;
     case '*':
@@ -888,7 +890,13 @@ function parentIsList(entry) {
   return !!entry.parent && entry.parent.node.kind === 'array';
 }
 
+/** Whether the file can be changed here (not a copy to look at only, such as a CSV's column of JSON). */
+function editable() {
+  return !document.body.dataset.readonly;
+}
+
 function onTreeDoubleClick(e) {
+  if (!editable()) { return; }
   if (e.target.closest('.json-edit')) { return; }
   const rowEl = e.target.closest('.json-row[data-row]');
   const row = rowEl && rows[Number(rowEl.dataset.row)];
@@ -908,6 +916,16 @@ function onTreeContextMenu(e) {
   select(entry);
   const node = entry.node;
   const items = [];
+  if (editable()) { changeItems(entry, items); }
+  items.push({ label: 'Copy Path', action: () => sendMessage({ type: 'copyToClipboard', text: pathText(entry.path) }) });
+  items.push({ label: 'Copy Value', action: () => sendMessage({ type: 'jsonCopyValue', path: entry.path }) });
+  if (isTableable(entry)) { items.push({ label: 'Show as Table', action: () => showAsTable(entry.path) }); }
+  showContextMenu(e.pageX, e.pageY, items);
+}
+
+/** The menu's changes to a value. */
+function changeItems(entry, items) {
+  const node = entry.node;
   if (!isContainer(node)) { items.push({ label: 'Edit Value', title: 'F2, Enter or double-click', action: () => startEdit(entry, 'value') }); }
   items.push({ label: 'Edit as JSON…', title: 'Replace this value with any JSON', action: () => editAsJson(entry) });
   if (entry !== root && typeof node.key === 'string') { items.push({ label: 'Rename Key', title: 'Shift+F2, or double-click the key', action: () => startEdit(entry, 'key') }); }
@@ -920,10 +938,6 @@ function onTreeContextMenu(e) {
     items.push({ label: 'Duplicate', action: () => sendEdit({ op: 'duplicate', path: entry.path }) });
   }
   if (entry !== root) { items.push({ label: 'Delete', title: 'Delete', action: () => removeEntry(entry) }); }
-  items.push({ label: 'Copy Path', action: () => sendMessage({ type: 'copyToClipboard', text: pathText(entry.path) }) });
-  items.push({ label: 'Copy Value', action: () => sendMessage({ type: 'jsonCopyValue', path: entry.path }) });
-  if (isTableable(entry)) { items.push({ label: 'Show as Table', action: () => showAsTable(entry.path) }); }
-  showContextMenu(e.pageX, e.pageY, items);
 }
 
 /** For tests: close what is open. */

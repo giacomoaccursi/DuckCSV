@@ -40,8 +40,13 @@ export function buildContextMenuItems(e) {
     const column = (action, label, disabled = false) => ({
       label, disabled: !!why || disabled, title: why, action: () => sendMessage({ type: 'columnAction', action, columnIndex }),
     });
+    // A CSV's column of JSON: to look at in the JSON viewer
+    const json = !isQueryActive && (state.jsonColumns || []).includes((state.headers || [])[columnIndex])
+      ? [{ label: 'Open column as JSON', title: 'Its cells as one JSON list, in the JSON viewer (to look at)', action: () => sendMessage({ type: 'openColumnAsJson', columnIndex }) }]
+      : [];
     return {
       items: [
+        ...json,
         column('insertLeft', 'Insert column left'),
         column('insertRight', 'Insert column right'),
         column('rename', 'Rename column…'),

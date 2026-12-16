@@ -49,6 +49,17 @@ describe("a column header's menu", () => {
     expect(buildContextMenuItems({ target: header(2) }).items.find(i => i.label === 'Move column right').disabled).toBe(true);
   });
 
+  it('a column of JSON opens as JSON', async () => {
+    const { buildContextMenuItems } = await setup();
+    const { state } = await import('../../media/src/core/state.js');
+    state.jsonColumns = ['b'];
+    const items = buildContextMenuItems({ target: header(1) }).items;
+    expect(items[0].label).toBe('Open column as JSON');
+    items[0].action();
+    expect(sent.at(-1)).toEqual({ type: 'openColumnAsJson', columnIndex: 1 });
+    expect(buildContextMenuItems({ target: header(0) }).items[0].label).toBe('Insert column left');
+  });
+
   it("all disabled, saying why: read-only, a query's result, a JSON file", async () => {
     for (const [attributes, extra, why] of [
       ['data-readonly="true"', '', 'This table is read-only'],

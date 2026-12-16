@@ -91,6 +91,7 @@ export function applyDataPage(data, { setOriginalHeaders = false, trackDirty = t
     state.tableName = data.tableName || '';
     // A CSV's columns of JSON, as tables of their own
     state.extraTables = (data.jsonTables || []).map(t => t.table);
+    state.jsonColumns = (data.jsonTables || []).map(t => t.column);
     // The file's column types, for suggestions (struct fields after "customer.")
     state.originalColumnTypes = Object.fromEntries(data.headers.map((h, i) => [h, (data.columnTypes || [])[i]]));
   }

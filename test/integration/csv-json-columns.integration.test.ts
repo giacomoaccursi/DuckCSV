@@ -9,7 +9,7 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { join } from 'path';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import * as vscode from 'vscode';
 import { createRealEngine, flush } from '../helpers/realEngine';
@@ -137,6 +137,35 @@ describe('CSV columns of JSON', () => {
     expect(await views()).toEqual(['o_dati']);
     panel.dispose();
     await vi.waitFor(async () => expect(await views()).toEqual([]));
+  });
+
+  it('opened as JSON: a list of its cells, in the JSON viewer, to look at only', async () => {
+    const { panel } = await open('o.csv', CSV);
+    const before = new Set(readdirSync(tmpdir()));
+    await panel.send({ type: 'openColumnAsJson', columnIndex: 1 });
+    const made = readdirSync(tmpdir()).filter(d => d.startsWith('duckcsv-column-') && !before.has(d));
+    expect(made).toHaveLength(1);
+    expect(readdirSync(join(tmpdir(), made[0]))).toEqual(['o.payload.json']);
+    expect(panel.last('error')).toBeUndefined();
+    const view = created[created.length - 1];
+    expect(view).not.toBe(panel);
+    expect(view.webview.html).toContain('data-readonly="true"');
+    expect(view.webview.html).not.toContain('id="saveBtn"');
+    await view.send({ type: 'ready' });
+    expect(view.title).toBe('o.csv › payload (read-only)');
+    expect(view.last('jsonView')).toMatchObject({ root: { kind: 'array', count: 3 }, table: [] });
+    await view.send({ type: 'jsonChildren', requestId: 1, path: [0, 'cliente'], from: 0, limit: 5 });
+    expect(view.last('jsonChildren').nodes[0]).toEqual({ key: 'nome', kind: 'string', value: 'Anna' });
+    await view.send({ type: 'jsonChildren', requestId: 2, path: [], from: 2, limit: 5 });
+    expect(view.last('jsonChildren').nodes).toEqual([{ key: 2, kind: 'null', value: 'null' }]);
+    // Nothing changed here
+    await view.send({ type: 'jsonEdit', requestId: 3, op: 'set', path: [0, 'totale'], value: '1' });
+    expect(view.last('jsonFailed')).toEqual({ type: 'jsonFailed', requestId: 3, message: 'This is o.csv › payload, to look at only: change it in its table.' });
+    await view.send({ type: 'save' });
+    expect(view.last('error').message).toMatch(/to look at only/);
+    // Its file goes with it
+    view.dispose();
+    await vi.waitFor(() => expect(readdirSync(tmpdir())).not.toContain(made[0]));
   });
 
   it('a column with anything else in it stays text', async () => {

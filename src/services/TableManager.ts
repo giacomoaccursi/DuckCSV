@@ -807,6 +807,32 @@ export class TableManager {
     meta.jsonTables = undefined;
   }
 
+  /**
+   * The cells of a column of JSON as one JSON list, in the table's order: a
+   * cell's text as written, null for an empty one (see CsvPreviewPanel's
+   * "Open column as JSON").
+   */
+  async writeJsonColumn(tableName: string, columnIndex: number, write: (text: string) => Promise<void>): Promise<number> {
+    const meta = this.tables.get(tableName);
+    if (!meta || !this.isJsonColumn(meta, columnIndex)) { throw new Error('Not a column of JSON.'); }
+    const column = this.q(meta.headers[columnIndex]);
+    const kept = this.q(meta.textColumns![columnIndex]);
+    const order = meta.rowPosColumn ? `${this.q(meta.rowPosColumn)}, ${this.idColumn(meta)}` : this.idColumn(meta);
+    const BATCH = 20_000;
+    let written = 0;
+    for (;; ) {
+      const rows = (await this.engine.query(
+        `SELECT coalesce(${kept}, CAST(to_json(${column}) AS VARCHAR), 'null') FROM ${this.q(tableName)} ORDER BY ${order} LIMIT ${BATCH} OFFSET ${written}`
+      )).rows;
+      if (rows.length === 0) { break; }
+      await write((written === 0 ? '[\n' : ',\n') + rows.map(r => r[0]).join(',\n'));
+      written += rows.length;
+      if (rows.length < BATCH) { break; }
+    }
+    await write(written === 0 ? '[]\n' : '\n]\n');
+    return written;
+  }
+
   /** The tables of a table's columns of JSON (see makeJsonTables): column name, table name. */
   jsonTablesOf(tableName: string): { column: string; table: string }[] {
     const meta = this.tables.get(tableName);

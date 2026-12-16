@@ -4,7 +4,9 @@
  */
 
 import * as vscode from 'vscode';
-import { basename, extname } from 'path';
+import { basename, extname, join } from 'path';
+import { mkdtemp, open, rm } from 'fs/promises';
+import { tmpdir } from 'os';
 import { samePath } from '../shared/samePath';
 import { rejectedRowsSavePrompt } from '../shared/rejectedRows';
 import { showReadIssues } from './readIssues';
@@ -37,6 +39,11 @@ const OVERWRITE = 'Overwrite';
 const SAVE_ANYWAY = 'Save Anyway';
 const SAVE_AS_UTF8 = 'Save as UTF-8';
 
+/** What a copy to look at only refuses (see readOnlyOf). */
+const READ_ONLY_REFUSED = new Set<WebviewMessage['type']>([
+  'save', 'undo', 'redo', 'jsonEdit', 'editCell', 'addRow', 'addRowAt', 'deleteRow', 'deleteRows', 'pasteCells', 'columnAction',
+]);
+
 
 export class CsvPreviewPanel extends BasePanel {
   private static readonly viewType = 'csvPreview';
@@ -65,11 +72,16 @@ export class CsvPreviewPanel extends BasePanel {
 
   // ─── Public API ──────────────────────────────────────────────────────────
 
+  /**
+   * `readOnlyOf`: the file is a copy of something else to look at only (a
+   * CSV's column of JSON): its name, and the folder to remove when it closes.
+   */
   static createOrShow(
     extensionUri: vscode.Uri,
     services: Services,
     uri: vscode.Uri,
-    viewColumn: vscode.ViewColumn | undefined
+    viewColumn: vscode.ViewColumn | undefined,
+    readOnlyOf?: { label: string; dir: string }
   ): void {
     const column = viewColumn || vscode.ViewColumn.Beside;
     const key = uri.toString();
@@ -92,7 +104,7 @@ export class CsvPreviewPanel extends BasePanel {
       }
     );
 
-    const instance = new CsvPreviewPanel(panel, extensionUri, services, uri);
+    const instance = new CsvPreviewPanel(panel, extensionUri, services, uri, readOnlyOf);
     CsvPreviewPanel.panels.set(key, instance);
   }
 
@@ -109,14 +121,15 @@ export class CsvPreviewPanel extends BasePanel {
   private constructor(
     panel: vscode.WebviewPanel,
     extensionUri: vscode.Uri,
-    services: Services,
-    uri: vscode.Uri
+    private readonly services: Services,
+    uri: vscode.Uri,
+    private readonly readOnlyOf?: { label: string; dir: string }
   ) {
     // Each preview owns its TableManager (tables + materialized view): sharing
     // one between previews let mutations in one panel touch another's view.
     const tableManager = new TableManager(services.engine);
     const json = fileFormat(uri.fsPath) === 'json';
-    super(panel, extensionUri, tableManager, services.engine, defaultSidePanelOpener, buildPreviewHtml(panel.webview, extensionUri, false, json));
+    super(panel, extensionUri, tableManager, services.engine, defaultSidePanelOpener, buildPreviewHtml(panel.webview, extensionUri, !!readOnlyOf, json));
     this.tableExporter = new TableExporter(services.engine, tableManager);
     this.currentUri = uri;
     if (json) { this.json = new JsonPreview(uri.fsPath, message => this.postMessage(message), dirty => this.jsonChanged(dirty)); }
@@ -175,6 +188,16 @@ export class CsvPreviewPanel extends BasePanel {
   }
 
   protected async handleSubclassMessage(message: WebviewMessage): Promise<boolean> {
+    // A copy to look at only (a CSV's column of JSON): changes go to where it comes from
+    if (this.readOnlyOf && READ_ONLY_REFUSED.has(message.type)) {
+      const refused = `This is ${this.readOnlyOf.label}, to look at only: change it in its table.`;
+      if (message.type === 'jsonEdit') {
+        this.postMessage({ type: 'jsonFailed', requestId: message.requestId, message: refused });
+      } else {
+        this.postError(new Error(refused));
+      }
+      return true;
+    }
     // A JSON file: changed from its tree and from its table, both changes in the file's history
     if (this.json) {
       const json = this.json;
@@ -253,6 +276,9 @@ export class CsvPreviewPanel extends BasePanel {
       case 'columnAction':
         await this.serialize(() => this.handleColumnAction(message.action, message.columnIndex));
         return true;
+      case 'openColumnAsJson':
+        await this.openColumnAsJson(message.columnIndex);
+        return true;
       case 'save':
         await this.serialize(() => this.handleSave());
         return true;
@@ -288,6 +314,7 @@ export class CsvPreviewPanel extends BasePanel {
   protected onDispose(): void {
     // Rows kept for undoing deletes go with the history
     this.commandHistory.clear();
+    if (this.readOnlyOf) { rm(this.readOnlyOf.dir, { recursive: true, force: true, maxRetries: 5 }).catch(() => { /* best effort */ }); }
     this.json?.dispose().catch(() => { /* best effort */ });
     // Only our own entry: after Save As another preview may own this key
     if (CsvPreviewPanel.panels.get(this.currentUri.toString()) === this) {
@@ -482,7 +509,7 @@ export class CsvPreviewPanel extends BasePanel {
 
       if (this.json) {
         await this.loadJson(reason);
-        this.panel.title = this.fileName;
+        this.panel.title = this.readOnlyOf ? `${this.readOnlyOf.label} (read-only)` : this.fileName;
         log(`opened ${this.fileName} (${this.formatSize(this.fileSize)}) in ${Date.now() - started} ms`);
         return;
       }
@@ -991,6 +1018,30 @@ export class CsvPreviewPanel extends BasePanel {
       await this.commandHistory.execute(command);
       this.markDirty();
       await this.sendCurrentPage();
+    } catch (error: unknown) {
+      this.postError(error);
+    }
+  }
+
+  /**
+   * A CSV's column of JSON, opened in the JSON viewer (tree, its lists as
+   * tables): its cells written as one JSON list to a file of its own, looked
+   * at only.
+   */
+  private async openColumnAsJson(index: number): Promise<void> {
+    try {
+      const column = this.tableManager.getTableMeta(this.tableName)?.headers[index];
+      if (column === undefined) { return; }
+      const dir = await mkdtemp(join(tmpdir(), 'duckcsv-column-'));
+      const name = `${basename(this.fileName, extname(this.fileName))}.${column.replace(/[^\p{L}\p{N}_-]/gu, '_')}.json`;
+      const file = join(dir, name);
+      const out = await open(file, 'w');
+      try {
+        await this.tableManager.writeJsonColumn(this.tableName, index, text => out.write(text).then(() => undefined));
+      } finally {
+        await out.close();
+      }
+      CsvPreviewPanel.createOrShow(this.extensionUri, this.services, vscode.Uri.file(file), vscode.ViewColumn.Beside, { label: `${this.fileName} › ${column}`, dir });
     } catch (error: unknown) {
       this.postError(error);
     }

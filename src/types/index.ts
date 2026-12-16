@@ -217,4 +217,5 @@ export type WebviewMessage =
   | { type: 'jsonShowRow'; rowid: number; columnIndex?: number }
   // Cells pasted from the top-left one at its displayed row and column; `fill`: one value over the selection (rows × columns)
   | { type: 'pasteCells'; startRow: number; startCol: number; rows: string[][]; fill?: { rows: number; cols: number } }
+  | { type: 'openColumnAsJson'; columnIndex: number }
   | { type: 'columnAction'; action: 'insertLeft' | 'insertRight' | 'rename' | 'delete' | 'moveLeft' | 'moveRight'; columnIndex: number };
