@@ -125,6 +125,34 @@ export class DeleteRowsCommand implements Command {
 }
 
 /**
+ * Several commands as one (a paste: rows added, cells changed): undone
+ * together, in reverse order.
+ */
+export class BatchCommand implements Command {
+  constructor(readonly description: string, readonly commands: Command[]) {}
+
+  get rowids(): number[] { return this.commands.flatMap(c => c.rowids); }
+
+  async execute(): Promise<void> {
+    const done: Command[] = [];
+    try {
+      for (const command of this.commands) { await command.execute(); done.push(command); }
+    } catch (error) {
+      for (const command of done.reverse()) { await command.undo(); }
+      throw error;
+    }
+  }
+
+  async undo(): Promise<void> {
+    for (const command of [...this.commands].reverse()) { await command.undo(); }
+  }
+
+  async dispose(): Promise<void> {
+    for (const command of this.commands) { await command.dispose?.(); }
+  }
+}
+
+/**
  * CommandHistory — maintains undo/redo stacks.
  */
 export class CommandHistory {
@@ -140,6 +168,16 @@ export class CommandHistory {
     await command.execute();
     this.undoStack.push(command);
     // A new action: what was undone can't be redone any more
+    this.discard(this.redoStack);
+    this.redoStack = [];
+    if (this.undoStack.length > this.maxSize) {
+      this.discard([this.undoStack.shift()!]);
+    }
+  }
+
+  /** A command done already (outside the history): undone and redone from now on like the others. */
+  record(command: Command): void {
+    this.undoStack.push(command);
     this.discard(this.redoStack);
     this.redoStack = [];
     if (this.undoStack.length > this.maxSize) {

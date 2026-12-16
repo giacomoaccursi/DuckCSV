@@ -15,6 +15,7 @@ const SHORTCUTS = [
   // Windows' own redo (see edit-shortcuts.js)
   ...(IS_MAC ? [] : [{ keys: 'Ctrl Y', desc: 'Redo' }]),
   { keys: `${MOD} C`, desc: 'Copy selection' },
+  { keys: `${MOD} V`, desc: 'Paste cells from the selected one (one value fills the selection)' },
   { keys: '↑ ↓ ← → Tab', desc: 'Navigate cells' },
   { keys: 'Enter', desc: 'Edit cell (a list, struct or map: inspect it)' },
   { keys: 'Enter  Tab', desc: 'Confirm the edit' },

@@ -210,4 +210,6 @@ export type WebviewMessage =
   | { type: 'jsonEdit'; requestId: number; op: 'set' | 'rename' | 'remove' | 'insert' | 'duplicate'; path: JsonPath; value?: string; key?: string; index?: number }
   | { type: 'jsonValueText'; requestId: number; path: JsonPath }
   | { type: 'jsonLists'; requestId: number }
-  | { type: 'jsonShowRow'; rowid: number; columnIndex?: number };
+  | { type: 'jsonShowRow'; rowid: number; columnIndex?: number }
+  // Cells pasted from the top-left one at its displayed row and column; `fill`: one value over the selection (rows × columns)
+  | { type: 'pasteCells'; startRow: number; startCol: number; rows: string[][]; fill?: { rows: number; cols: number } };

@@ -451,7 +451,7 @@ function quoteIfNeeded(val, delimiter) {
   return val;
 }
 
-function getDelimiterChar(delimiterName) {
+export function getDelimiterChar(delimiterName) {
   switch (delimiterName) {
     case 'Comma': return ',';
     case 'Semicolon': return ';';

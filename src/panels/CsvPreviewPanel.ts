@@ -14,7 +14,7 @@ import { InlineEditError } from '../services/InlineQueryManager';
 import { EngineRestartReason } from '../services/IQueryEngine';
 import { Services } from '../services/Services';
 import { defaultSidePanelOpener } from './SidePanelOpener';
-import { CommandHistory, Command, EditCellCommand, InsertRowCommand, DeleteRowsCommand } from '../services/CommandHistory';
+import { CommandHistory, Command, EditCellCommand, InsertRowCommand, DeleteRowsCommand, BatchCommand } from '../services/CommandHistory';
 import { pickFormatAndSave } from '../shared/formatPicker';
 import { WebviewMessage, DataPagePayload, RowMutationPayload } from '../types';
 import { buildPreviewHtml } from './buildPreviewHtml';
@@ -200,6 +200,9 @@ export class CsvPreviewPanel extends BasePanel {
         case 'deleteRows':
           await this.serialize(() => this.jsonDeleteRows(message));
           return true;
+        case 'pasteCells':
+          await this.serialize(() => this.handlePaste(message));
+          return true;
         case 'jsonShowRow':
           try {
             this.postMessage({ type: 'jsonRevealPath', path: await this.rowPath(message.rowid, message.columnIndex) });
@@ -234,6 +237,9 @@ export class CsvPreviewPanel extends BasePanel {
         return true;
       case 'deleteRows':
         await this.serialize(() => this.handleDeleteRows(message));
+        return true;
+      case 'pasteCells':
+        await this.serialize(() => this.handlePaste(message));
         return true;
       case 'save':
         await this.serialize(() => this.handleSave());
@@ -558,8 +564,10 @@ export class CsvPreviewPanel extends BasePanel {
       if (!command) { return; }
       if (command instanceof EditCellCommand) {
         await this.confirmCell(command.rowid, command.columnIndex);
-      } else {
+      } else if (command instanceof InsertRowCommand || command instanceof DeleteRowsCommand) {
         this.postMessage({ type: 'rowMutation', data: await this.rowCounts() });
+      } else {
+        await this.sendCurrentPage();
       }
     } catch (error: unknown) {
       this.postError(error);
@@ -921,6 +929,78 @@ export class CsvPreviewPanel extends BasePanel {
     const filteredRows = await this.tableManager.getFilteredCount(this.tableName, this.viewState);
     const { filters, searchTerm } = this.viewState;
     return { totalRows, filteredRows, filters, searchTerm };
+  }
+
+  // ─── Paste ───────────────────────────────────────────────────────────────
+
+  /**
+   * Cells pasted (from Excel, another table, this one): written from the
+   * cell at displayed row `startRow`, column `startCol`, down and right;
+   * rows added at the end when the table has too few; columns past its last
+   * left out. One value over a selection fills it. All of it one undo step
+   * (for a JSON file, in the file too).
+   */
+  private async handlePaste({ startRow, startCol, rows, fill }: Extract<WebviewMessage, { type: 'pasteCells' }>): Promise<void> {
+    try {
+      if (this.inlineQuery.isActive()) {
+        throw new Error("Cells can't be pasted into a query's result: clear the query to paste into the table.");
+      }
+      const jsonPath = this.json ? this.jsonTablePath() : undefined;
+      const meta = this.tableManager.getTableMeta(this.tableName);
+      if (!meta || rows.length === 0) { return; }
+      const block = fill && rows.length === 1 && rows[0].length === 1
+        ? Array.from({ length: fill.rows }, () => Array<string>(fill.cols).fill(rows[0][0]))
+        : rows;
+      const width = Math.max(...block.map(r => r.length));
+      const columns = Math.min(width, meta.headers.length - startCol);
+      if (columns <= 0) { return; }
+      const ids = await this.tableManager.displayedRowIds(this.tableName, startRow, startRow + block.length - 1, this.viewState);
+      const commands: Command[] = [];
+      const added: number[] = [];
+      try {
+        for (let i = ids.length; i < block.length; i++) {
+          const insert = new InsertRowCommand(this.tableManager, this.tableName);
+          await insert.execute();
+          commands.push(insert);
+          ids.push(insert.rowids[0]);
+          added.push(insert.rowids[0]);
+        }
+        for (let r = 0; r < block.length; r++) {
+          for (let c = 0; c < columns; c++) {
+            const edit = new EditCellCommand(this.tableManager, this.tableName, ids[r], startCol + c, block[r][c] ?? '');
+            await edit.execute();
+            commands.push(edit);
+          }
+        }
+        const batch = new BatchCommand(`Paste ${block.length} × ${columns}`, commands);
+        if (jsonPath) {
+          // The file: the items added, then each cell at its key
+          const places = await this.tableManager.rowPlaces(this.tableName, ids);
+          const cells: { place: number; keys: string[]; json: string }[] = [];
+          for (let r = 0; r < block.length; r++) {
+            for (let c = 0; c < columns; c++) {
+              cells.push({ place: places.get(ids[r])!, keys: this.columnKeys(meta.headers[startCol + c]), json: await this.cellJson(ids[r], startCol + c, block[r][c] ?? '') });
+            }
+          }
+          await this.json!.fromTable(async (doc, done) => {
+            for (const id of added) { done.push(await doc.insert(jsonPath, places.get(id)!, '{}')); }
+            for (const cell of cells) { done.push(...await doc.setKeys([...jsonPath, cell.place], cell.keys, cell.json)); }
+          }, batch, jsonPath, jsonPath);
+        } else {
+          this.commandHistory.record(batch);
+          this.markDirty();
+        }
+      } catch (error) {
+        for (const command of [...commands].reverse()) { await command.undo().catch(() => { /* best effort */ }); }
+        throw error;
+      }
+      if (width > columns) {
+        vscode.window.showInformationMessage(`DuckCSV: ${width - columns} pasted ${width - columns === 1 ? 'column' : 'columns'} past the table's last ${width - columns === 1 ? 'was' : 'were'} left out.`);
+      }
+      await this.sendCurrentPage();
+    } catch (error: unknown) {
+      this.postError(error);
+    }
   }
 
   // ─── Helpers ─────────────────────────────────────────────────────────────

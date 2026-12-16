@@ -36,6 +36,7 @@ import { clearSavedStatus, onSaveMessage } from './ui/save-status.js';
 import { handleEditShortcut } from './ui/edit-shortcuts.js';
 import { failQueryTimer } from './query/query-timer.js';
 import { initJsonTree, handleJsonMessage } from './json/json-tree.js';
+import { bindPaste } from './ui/paste.js';
 
 // ─── Message Handler ─────────────────────────────────────────────────────────
 
@@ -217,6 +218,7 @@ bindSqlHighlight(document.getElementById('queryInput'), document.getElementById(
 bindAutoPairs(document.getElementById('queryInput'));
 bindShortcutsButton();
 initJsonTree();
+bindPaste();
 showPlatformKeys();
 setAfterCommit((row, col) => selectCell(row, col));
 initSelectionStats();
