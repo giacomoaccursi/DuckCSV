@@ -18,6 +18,7 @@ import { escapeHtml, formatFileSize } from '../core/utils.js';
 import { showContextMenu } from '../ui/ui.js';
 import { openJsonDialog, closeJsonDialog } from './json-dialog.js';
 import * as grid from './json-grid.js';
+import { editorText, typedJson, selectForEditing, nodeOfJson } from './json-values.js';
 
 /** A row's height in px (.json-row). */
 export const ROW_HEIGHT = 22;
@@ -274,12 +275,22 @@ function render() {
   el.rows.style.transform = `translateY(${first * ROW_HEIGHT}px)`;
   let html = '';
   for (let i = first; i < last; i++) { html += rowHtml(rows[i], i); }
+  // The editor typed in, drawn again: the focus and the caret kept
+  const active = document.activeElement;
+  const typing = editing && active?.classList?.contains('json-edit') ? { start: active.selectionStart, end: active.selectionEnd } : null;
   el.rows.innerHTML = html;
-  // The editor drawn again: its text, and the focus at first
+  // The editor drawn again: its text; the focus at first, or where it was
   const input = editing && el.rows.querySelector('.json-edit');
   if (input) {
     input.value = editing.text;
-    if (editing.focus) { editing.focus = false; input.focus(); input.select(); }
+    if (editing.focus) {
+      editing.focus = false;
+      input.focus();
+      if (editing.part === 'value') { selectForEditing(input); } else { input.select(); }
+    } else if (typing) {
+      input.focus();
+      input.setSelectionRange(typing.start, typing.end);
+    }
   }
 }
 
@@ -788,11 +799,6 @@ function readAgain(entry) {
   load(entry, entry.from, Math.max(PAGE, entry.items.length), 'replace');
 }
 
-/** The value of a row as the editor shows it: a string's text, else its JSON. */
-function editText(node) {
-  return node.value ?? '';
-}
-
 /** Edit the value (or the key) of `entry` in its row; a list, an object or a value cut: as JSON. */
 function startEdit(entry, part) {
   if (!entry) { return; }
@@ -807,7 +813,7 @@ function startEdit(entry, part) {
     editAsJson(entry.path);
     return;
   } else {
-    editing = { entry, part: 'value', text: editText(node), focus: true };
+    editing = { entry, part: 'value', text: editorText(node), focus: true };
   }
   select(entry);
   scrollToEntry(entry);
@@ -821,8 +827,9 @@ function cancelEdit() {
 }
 
 /**
- * Apply the edit: a key renamed; a string stays a string; another value is
- * what is typed if it is JSON (5, true, null, [1]), else the text typed.
+ * Apply the edit: a key renamed; a value is what is typed if it is JSON (5,
+ * true, null, [1], "5" a string), else the text typed. Shown at once; put
+ * back if the change is refused.
  */
 function commitEdit() {
   const { entry, part, text } = editing;
@@ -830,18 +837,44 @@ function commitEdit() {
   el.tree.focus({ preventScroll: true });
   const node = entry.node;
   if (part === 'key') {
-    if (text !== node.key) { sendEdit({ op: 'rename', path: entry.path, key: text }); }
+    const old = node.key;
+    if (text !== old) {
+      if (entry.parent.items?.some(n => n.key === text)) {
+        showNotice(`${filePath(entry.parent.path)} already has the key ${JSON.stringify(text)}.`);
+      } else {
+        sendEdit({ op: 'rename', path: entry.path, key: text }, message => { showNotice(message); rekey(entry, old); render(); });
+        rekey(entry, text);
+      }
+    }
     render();
     return;
   }
-  let value;
-  if (node.kind === 'string') {
-    value = JSON.stringify(text);
-  } else {
-    try { JSON.parse(text); value = text.trim(); } catch { value = JSON.stringify(text); }
+  const value = typedJson(text);
+  if (value !== editorText(node)) {
+    const before = { ...node };
+    sendEdit({ op: 'set', path: entry.path, value }, message => {
+      showNotice(message);
+      for (const k of Object.keys(node)) { delete node[k]; }
+      Object.assign(node, before);
+      render();
+    });
+    for (const k of Object.keys(node)) { if (k !== 'key') { delete node[k]; } }
+    Object.assign(node, nodeOfJson(node.key, value), { key: node.key });
+    entry.count = node.count ?? 0;
+    entry.items = null;
+    entry.open = false;
   }
-  if (value !== (node.kind === 'string' ? JSON.stringify(node.value) : node.value)) { sendEdit({ op: 'set', path: entry.path, value }); }
   render();
+}
+
+/** A key renamed in the tree (before the file is): its entry, and those below it, under the new one. */
+function rekey(entry, key) {
+  const parent = entry.parent;
+  parent.kids.delete(entry.node.key);
+  entry.node.key = key;
+  parent.kids.set(key, entry);
+  const repath = (e, path) => { e.path = path; for (const [k, below] of e.kids) { repath(below, [...path, k]); } };
+  repath(entry, [...parent.path, key]);
 }
 
 function onEditorKey(e) {

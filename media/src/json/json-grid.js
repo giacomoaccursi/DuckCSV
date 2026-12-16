@@ -16,6 +16,7 @@
 import { sendMessage } from '../core/messaging.js';
 import { showContextMenu } from '../ui/ui.js';
 import { isJsonDialogOpen } from './json-dialog.js';
+import { editorText, typedJson, selectForEditing, nodeOfJson } from './json-values.js';
 
 /** Items shown of a list or object at first; more at a time. */
 export const FIRST = 20;
@@ -351,7 +352,7 @@ function showEditor(typing) {
   if (editing.focus !== false) {
     const first = inputs[editing.focusAt ?? 0] ?? inputs[0];
     first.focus();
-    first.select();
+    selectForEditing(first);
     editing.focus = false;
   } else if (typing && inputs[typing.at]) {
     inputs[typing.at].focus();
@@ -453,15 +454,76 @@ export function reveal(path) {
 // ─── Changes ────────────────────────────────────────────────────────────────
 
 /**
- * Ask for a change. `moves`: what it does to the places of items (an item
- * removed or added: those after it move), applied once made.
+ * Ask for a change; `now`: what it does, shown at once (the file is read
+ * again once it is made; refused, what is shown is read again).
  */
-function change(edit, { moves, done } = {}) {
+function change(edit, { now, done } = {}) {
   const requestId = deps.request({ type: 'jsonEdit', ...edit }, reply => {
-    if (reply.error) { ownEdits.delete(requestId); deps.showNotice(reply.error); return; }
+    if (reply.error) {
+      ownEdits.delete(requestId);
+      deps.showNotice(reply.error);
+      readShownAgain();
+      render();
+      return;
+    }
     done?.();
   });
-  ownEdits.set(requestId, { moves });
+  ownEdits.set(requestId, {});
+  if (now) {
+    // What was asked for before it, answered after: not shown over it
+    for (const d of data.values()) { d.token = ++tokens; }
+    now();
+    render();
+  }
+}
+
+function readShownAgain() {
+  for (const key of [...data.keys()]) {
+    if (drawn.has(key)) { fetch(JSON.parse(key)); } else { data.delete(key); }
+  }
+}
+
+// ─── Changes shown at once ──────────────────────────────────────────────────
+
+/** `node` becomes the value `json`. */
+function setNode(node, json) {
+  for (const k of Object.keys(node)) { if (k !== 'key') { delete node[k]; } }
+  Object.assign(node, nodeOfJson(node.key, json), { key: node.key });
+}
+
+/** The row (an object in a list) at `path`, if read. */
+function rowAt(path) {
+  return data.get(id(path.slice(0, -1)))?.nodes.find(n => n.key === path[path.length - 1]);
+}
+
+/** An item put at `index` of the list at `list` (null: one removed there), the items after it moved. */
+function itemsMoved(list, index, node) {
+  const d = data.get(id(list));
+  if (d?.ready) {
+    if (node) {
+      for (const n of d.nodes) { if (n.key >= index) { n.key++; } }
+      if (index <= d.nodes.length) { d.nodes.splice(index, 0, node); }
+      d.count++;
+    } else {
+      d.nodes = d.nodes.filter(n => n.key !== index);
+      for (const n of d.nodes) { if (n.key > index) { n.key--; } }
+      d.count--;
+    }
+  }
+  move(list, index, node ? 1 : -1);
+}
+
+/** A key of an object, or of an item of a list (a cell), shown removed. */
+function keyRemoved(path) {
+  const key = path[path.length - 1];
+  const d = data.get(id(path.slice(0, -1)));
+  if (d?.ready && d.nodes.some(n => n.key === key)) {
+    d.nodes = d.nodes.filter(n => n.key !== key);
+    d.count--;
+    return;
+  }
+  const row = rowAt(path.slice(0, -1));
+  if (row?.cells) { row.cells = row.cells.filter(c => c.key !== key); row.count--; }
 }
 
 /** A change made (from here or not), or undone: what it changed read again. */
@@ -479,11 +541,8 @@ export function edited(message) {
     return;
   }
   if (message.root) { rootNode = message.root; }
-  // An item added or removed here: what is open after it moves with it; a
-  // value replaced: what was open in it closes
-  if (own?.moves) {
-    move(own.moves.list, own.moves.index, own.moves.by);
-  } else if (message.drop !== undefined) {
+  // A value replaced (not from here, which moved what was open in it at once): what was open in it closes
+  if (!own && message.drop !== undefined) {
     forgetBelow([...message.refresh, message.drop]);
   }
   // Not shown: read again when it is
@@ -497,9 +556,7 @@ export function edited(message) {
     scrollPending = true;
   }
   // What is shown read again (kept on screen until it is)
-  for (const key of [...data.keys()]) {
-    if (drawn.has(key)) { fetch(JSON.parse(key)); } else { data.delete(key); }
-  }
+  readShownAgain();
   render();
 }
 
@@ -515,32 +572,38 @@ function forgetBelow(path) {
 /** An item added (`by` 1) or removed (-1) at `index` of the list at `list`: what is open below the items after it moves with them. */
 function move(list, index, by) {
   const n = list.length;
-  const shift = key => {
-    const path = JSON.parse(key);
-    if (path.length <= n || id(path.slice(0, n)) !== id(list) || typeof path[n] !== 'number') { return key; }
+  remap(path => {
+    if (path.length <= n || id(path.slice(0, n)) !== id(list) || typeof path[n] !== 'number') { return path; }
     if (by < 0 && path[n] === index) { return null; }
     if (path[n] >= index) { path[n] += by; }
-    return id(path);
-  };
+    return path;
+  });
+}
+
+/** A key renamed (in the object at `parent`, or with `every`, in every item of the list at `parent`): what is open in its value moves with it. */
+function renamed(parent, key, to, every = false) {
+  const n = parent.length + (every ? 1 : 0);
+  remap(path => {
+    if (path.length <= n || id(path.slice(0, parent.length)) !== id(parent) || path[n] !== key) { return path; }
+    if (every && typeof path[parent.length] !== 'number') { return path; }
+    path[n] = to;
+    return path;
+  });
+}
+
+/** The paths of what is open, shown and read, changed by `change` (null: let go). */
+function remap(change) {
+  const of = key => { const path = change(JSON.parse(key)); return path ? id(path) : null; };
   for (const set of [open, drawn]) {
-    const keys = [...set].map(shift).filter(k => k !== null);
+    const keys = [...set].map(of).filter(k => k !== null);
     set.clear();
     keys.forEach(k => set.add(k));
   }
   for (const map of [shown, expanding, data]) {
-    const entries = [...map].map(([k, v]) => [shift(k), v]).filter(([k]) => k !== null);
+    const entries = [...map].map(([k, v]) => [of(k), v]).filter(([k]) => k !== null);
     map.clear();
     for (const [k, v] of entries) { map.set(k, v); }
   }
-}
-
-/**
- * What is typed as a value: a string as it is where strings are (`hint`),
- * else JSON when it is JSON (12, true, null, [1]), else the text.
- */
-function typed(text, hint) {
-  if (hint === 'string') { return JSON.stringify(text); }
-  try { JSON.parse(text); return text.trim(); } catch { return JSON.stringify(text); }
 }
 
 /** Edit the value at `path` in its cell; a list, an object, a long string: in the dialog. */
@@ -551,7 +614,7 @@ function startEdit(path) {
   if (isContainer(node) || node.bytes) { deps.editAsJson(path); return; }
   if (node.kind === 'string' && (node.value.includes('\n') || node.value.length > 80)) { deps.editLongText(path, node); return; }
   select(path);
-  editing = { kind: 'value', path, node, text: node.value ?? 'null' };
+  editing = { kind: 'value', path, node, text: editorText(node) };
   render();
 }
 
@@ -569,40 +632,67 @@ function commitEdit(next = 0) {
   switch (e.kind) {
     case 'value': {
       const node = e.node;
-      const value = node.kind === 'string' ? JSON.stringify(e.text) : typed(e.text, null);
-      const was = node.kind === 'string' ? JSON.stringify(node.value) : node.value ?? 'null';
-      if (value !== was) { change({ op: 'set', path: e.path, value }); }
+      const value = typedJson(e.text);
+      if (value !== editorText(node)) { change({ op: 'set', path: e.path, value }, { now: () => setNode(node, value) }); }
       break;
     }
     case 'add': {
-      const text = e.text;
-      const value = text === '' ? (e.hint === 'string' ? '""' : 'null') : typed(text, e.hint);
-      change({ op: 'insert', path: e.path.slice(0, -1), key: e.path[e.path.length - 1], value });
+      const key = e.path[e.path.length - 1];
+      const value = e.text.trim() === '' ? 'null' : typedJson(e.text);
+      change({ op: 'insert', path: e.path.slice(0, -1), key, value }, {
+        now: () => { const row = rowAt(e.path.slice(0, -1)); if (row?.cells) { row.cells.push(nodeOfJson(key, value)); row.count++; } },
+      });
       break;
     }
     case 'key': {
       const old = e.path[e.path.length - 1];
-      if (e.text && e.text !== old) { change({ op: 'rename', path: e.path, key: e.text }); }
+      if (!e.text || e.text === old) { break; }
+      const parent = e.path.slice(0, -1);
+      change({ op: 'rename', path: e.path, key: e.text }, {
+        now: () => {
+          const node = data.get(id(parent))?.nodes.find(n => n.key === old);
+          if (node) { node.key = e.text; }
+          renamed(parent, old, e.text);
+        },
+      });
       break;
     }
     case 'column':
-      if (e.text && e.text !== e.key) { change({ op: 'renameKeyInItems', path: e.path, key: e.key, newKey: e.text }); }
+      if (!e.text || e.text === e.key) { break; }
+      change({ op: 'renameKeyInItems', path: e.path, key: e.key, newKey: e.text }, {
+        now: () => {
+          for (const row of data.get(id(e.path))?.nodes ?? []) {
+            const c = row.cells?.find(x => x.key === e.key);
+            if (c && !row.cells.some(x => x.key === e.text)) { c.key = e.text; }
+          }
+          renamed(e.path, e.key, e.text, true);
+        },
+      });
       break;
     case 'newKey': {
       if (!e.key) { deps.showNotice('Write the key.'); editing = { ...e, focus: true, focusAt: 0 }; render(); return; }
-      change({ op: 'insert', path: e.path, key: e.key, value: e.text === '' ? 'null' : typed(e.text, null) });
+      const value = e.text.trim() === '' ? 'null' : typedJson(e.text);
+      change({ op: 'insert', path: e.path, key: e.key, value }, {
+        now: () => { const d = data.get(id(e.path)); if (d?.ready) { if (d.nodes.length === d.count) { d.nodes.push(nodeOfJson(e.key, value)); } d.count++; } },
+      });
       break;
     }
     case 'newItem': {
-      const fields = e.columns.map((key, i) => [key, e.texts[i] ?? '']).filter(([, text]) => text !== '');
-      const value = `{${fields.map(([key, text]) => `${JSON.stringify(key)}: ${typed(text, e.hints[key])}`).join(', ')}}`;
-      change({ op: 'insert', path: e.path, index: e.index, value }, { moves: { list: e.path, index: e.index, by: 1 } });
+      // The keys typed (not one left as it was)
+      const fields = e.columns.map((key, i) => [key, e.texts[i] ?? e.initial[i]]).filter(([, text], i) => text.trim() !== '' && text !== e.initial[i]);
+      const cells = fields.map(([key, text]) => nodeOfJson(key, typedJson(text)));
+      const value = `{${fields.map(([key, text]) => `${JSON.stringify(key)}: ${typedJson(text)}`).join(', ')}}`;
+      change({ op: 'insert', path: e.path, index: e.index, value }, {
+        now: () => itemsMoved(e.path, e.index, { key: e.index, kind: 'object', count: cells.length, keys: cells.slice(0, 3).map(c => c.key), cells }),
+      });
       break;
     }
-    case 'newValue':
-      if (e.text === '' && e.hint !== 'string') { break; }
-      change({ op: 'insert', path: e.path, index: e.index, value: typed(e.text, e.hint) }, { moves: { list: e.path, index: e.index, by: 1 } });
+    case 'newValue': {
+      if (e.text.trim() === '') { break; }
+      const value = typedJson(e.text);
+      change({ op: 'insert', path: e.path, index: e.index, value }, { now: () => itemsMoved(e.path, e.index, nodeOfJson(e.index, value)) });
       break;
+    }
   }
   if (next && (e.kind === 'value' || e.kind === 'add')) {
     const sibling = siblingCell(cellOf(e.path) ?? missingCell(e.path), next);
@@ -640,7 +730,7 @@ function addCell(path) {
   const d = data.get(id(list));
   const items = d ? d.nodes.slice(0, shownOf(list, d)) : [];
   select(path);
-  editing = { kind: 'add', path, hint: hintOf(items, path[path.length - 1]), text: '' };
+  editing = { kind: 'add', path, text: hintOf(items, path[path.length - 1]) === 'string' ? '""' : '' };
   render();
 }
 
@@ -654,11 +744,13 @@ function addItem(path, index) {
   const items = d.nodes.slice(0, shownOf(path, d));
   if (isTable(items)) {
     const columns = columnsOf(items);
-    if (columns.length === 0) { change({ op: 'insert', path, index: at, value: '{}' }, { moves: { list: path, index: at, by: 1 } }); return; }
-    editing = { kind: 'newItem', path, index: at, columns, texts: [], hints: Object.fromEntries(columns.map(k => [k, hintOf(items, k)])) };
+    if (columns.length === 0) { change({ op: 'insert', path, index: at, value: '{}' }, { now: () => itemsMoved(path, at, { key: at, kind: 'object', count: 0, keys: [], cells: [] }) }); return; }
+    // A column of strings: typed in its quotes
+    const initial = columns.map(k => (hintOf(items, k) === 'string' ? '""' : ''));
+    editing = { kind: 'newItem', path, index: at, columns, initial, texts: [...initial] };
   } else {
     const kinds = new Set(items.filter(n => !isContainer(n)).map(n => n.kind));
-    editing = { kind: 'newValue', path, index: at, hint: kinds.size === 1 && kinds.has('string') ? 'string' : null, text: '' };
+    editing = { kind: 'newValue', path, index: at, text: kinds.size === 1 && kinds.has('string') ? '""' : '' };
   }
   render();
 }
@@ -673,13 +765,17 @@ function remove(path) {
   if (!editable() || path.length === 0) { return; }
   const last = path[path.length - 1];
   const parent = path.slice(0, -1);
-  const moves = typeof last === 'number' ? { list: parent, index: last, by: -1 } : undefined;
-  change({ op: 'remove', path }, { moves, done: () => deps.showNotice(`Deleted ${deps.filePath(path)}.`, true) });
+  change({ op: 'remove', path }, {
+    now: () => (typeof last === 'number' ? itemsMoved(parent, last, null) : keyRemoved(path)),
+    done: () => deps.showNotice(`Deleted ${deps.filePath(path)}.`, true),
+  });
 }
 
 function duplicate(path) {
   const last = path[path.length - 1];
-  change({ op: 'duplicate', path }, { moves: { list: path.slice(0, -1), index: last + 1, by: 1 } });
+  const list = path.slice(0, -1);
+  const node = nodeAt(path);
+  change({ op: 'duplicate', path }, { now: () => node && itemsMoved(list, last + 1, { ...JSON.parse(JSON.stringify(node)), key: last + 1 }) });
 }
 
 /** A key added to every item of the list at `path`: its name and value asked for. */
@@ -694,7 +790,10 @@ function addColumn(path) {
 }
 
 function removeColumn(path, key) {
-  change({ op: 'removeKeyFromItems', path, key }, { done: () => deps.showNotice(`Deleted ${key} from every item of ${deps.filePath(path)}.`, true) });
+  change({ op: 'removeKeyFromItems', path, key }, {
+    now: () => { for (const row of data.get(id(path))?.nodes ?? []) { if (row.cells?.some(c => c.key === key)) { keyRemoved([...path, row.key, key]); } } },
+    done: () => deps.showNotice(`Deleted ${key} from every item of ${deps.filePath(path)}.`, true),
+  });
 }
 
 function renameColumn(path, key) {

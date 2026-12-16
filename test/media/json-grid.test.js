@@ -10,8 +10,9 @@ import { JSDOM } from 'jsdom';
 
 let sent;
 
+/** A message from the extension: a copy, as VS Code gives it. */
 function post(data) {
-  window.dispatchEvent(new window.MessageEvent('message', { data }));
+  window.dispatchEvent(new window.MessageEvent('message', { data: JSON.parse(JSON.stringify(data)) }));
 }
 
 /** Answer the last request of `type` (for `path`, if given) with `reply`. */
@@ -185,11 +186,20 @@ describe('the grid', () => {
 });
 
 describe('changing the file from the grid', () => {
-  it('a value edited in its cell: a string stays a string, another value its JSON or the text', () => {
+  it('a value edited in its cell: what is typed is its JSON (a string in quotes), else the text; shown at once', () => {
     dblclick(cell([1, 'note']));
-    expect(inputs()[0].value).toBe('gift');
+    expect(inputs()[0].value).toBe('"gift"');
+    expect([inputs()[0].selectionStart, inputs()[0].selectionEnd]).toEqual([1, 5]);
     type('42');
+    expect(lastEdit()).toMatchObject({ op: 'set', path: [1, 'note'], value: '42' });
+    expect(cell([1, 'note']).textContent).toBe('42×');
+    dblclick(cell([1, 'note']));
+    type('"42"');
     expect(lastEdit()).toMatchObject({ op: 'set', path: [1, 'note'], value: '"42"' });
+    dblclick(cell([1, 'note']));
+    type('to the door');
+    expect(lastEdit()).toMatchObject({ op: 'set', path: [1, 'note'], value: '"to the door"' });
+    expect(cell([1, 'note']).textContent).toBe('"to the door"×');
     dblclick(cell([0, 'id']));
     type('true');
     expect(lastEdit()).toMatchObject({ op: 'set', path: [0, 'id'], value: 'true' });
@@ -217,17 +227,30 @@ describe('changing the file from the grid', () => {
     expect(document.getElementById('jsonNotice').textContent).toBe('Deleted orders.json[1].note.Undo');
   });
 
-  it('+ in a cell an item lacks: the key added, as the column holds (text here)', () => {
+  it('+ in a cell an item lacks: typed in quotes in a column of strings; added at once', () => {
     click(missing([0, 'note']).querySelector('[data-act="addCell"]'));
-    type('call first');
+    expect(inputs()[0].value).toBe('""');
+    type('"call first"');
     expect(lastEdit()).toMatchObject({ op: 'insert', path: [0], key: 'note', value: '"call first"' });
+    expect(cell([0, 'note']).textContent).toBe('"call first"×');
+  });
+
+  it('a change refused: said, and what is shown read again', () => {
+    dblclick(cell([0, 'id']));
+    type('7');
+    expect(cell([0, 'id']).textContent).toBe('7×');
+    const before = sent.length;
+    post({ type: 'jsonFailed', requestId: lastEdit().requestId, message: 'No.' });
+    expect(document.getElementById('jsonNotice').textContent).toBe('No.');
+    expect(sent.slice(before).filter(m => m.type === 'jsonChildren').map(m => m.path)).toEqual([[]]);
   });
 
   it('+ Add item: a row to type it in, the keys of the others; the columns typed only', () => {
     click(grid().querySelector('[data-act="addItem"]'));
     expect(inputs().map(i => i.placeholder)).toEqual(['id', 'customer', 'lines', 'note']);
+    expect(inputs().map(i => i.value)).toEqual(['', '', '', '""']);
     type('21', null, inputs()[0]);
-    type('new', 'Enter', inputs()[3]);
+    type('"new"', 'Enter', inputs()[3]);
     expect(lastEdit()).toMatchObject({ op: 'insert', path: [], index: 450, value: '{"id": 21, "note": "new"}' });
   });
 
@@ -241,10 +264,12 @@ describe('changing the file from the grid', () => {
     expect(lastEdit()).toMatchObject({ op: 'insert', path: [], index: 4, value: '{}' });
   });
 
-  it("after an item is removed, what is open below the items after it moves with them", () => {
+  it("an item removed: gone at once, what is open below the items after it moved with them", () => {
     click(cell([5, 'customer']).querySelector('.jg-twisty'));
     answer('jsonChildren', { type: 'jsonChildren', from: 0, count: 0, nodes: [] }, [5, 'customer']);
     click(cell([2]).querySelector('[data-act="remove"]'));
+    expect(cell([2, 'id']).textContent).toBe('4×');
+    expect(cell([4, 'customer']).querySelector('.jg-twisty').textContent).toBe('▾');
     const removed = lastEdit();
     const before = sent.length;
     post({ type: 'jsonEdited', requestId: removed.requestId, refresh: [], reset: true, select: [2], replaced: false, root: { ...ROOT, count: 449 } });
@@ -256,8 +281,10 @@ describe('changing the file from the grid', () => {
     dblclick(header('note'));
     type('remark');
     expect(lastEdit()).toMatchObject({ op: 'renameKeyInItems', path: [], key: 'note', newKey: 'remark' });
-    click(header('note').querySelector('[data-act="removeColumn"]'));
-    expect(lastEdit()).toMatchObject({ op: 'removeKeyFromItems', path: [], key: 'note' });
+    expect(header('note')).toBeUndefined();
+    click(header('remark').querySelector('[data-act="removeColumn"]'));
+    expect(lastEdit()).toMatchObject({ op: 'removeKeyFromItems', path: [], key: 'remark' });
+    expect(header('remark')).toBeUndefined();
     click(grid().querySelector('[data-act="addColumn"]'));
     document.querySelector('.json-dialog-key').value = 'paid';
     document.querySelector('.json-dialog-value').value = 'false';

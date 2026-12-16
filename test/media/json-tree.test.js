@@ -10,8 +10,9 @@ import { JSDOM } from 'jsdom';
 let sent;
 let tree;
 
+/** A message from the extension: a copy, as VS Code gives it. */
 function post(data) {
-  window.dispatchEvent(new window.MessageEvent('message', { data }));
+  window.dispatchEvent(new window.MessageEvent('message', { data: JSON.parse(JSON.stringify(data)) }));
 }
 
 /** Answer the last request of `type` with `reply`. */
@@ -268,12 +269,24 @@ describe('changing the file from the tree', () => {
     answer('jsonChildren', { type: 'jsonChildren', from: 0, count: 2, nodes: [{ key: 'port', kind: 'number', value: '80' }, { key: 'tls', kind: 'boolean', value: 'true' }] });
   };
 
-  it('a value edited in its row: a string stays a string; another value is its JSON, or the text typed', () => {
+  it('a value edited in its row: what is typed is its JSON (a string in quotes), else the text; shown at once', () => {
     dblclick(rowOf('name').querySelector('.json-str'));
-    expect(editor().value).toBe('shop');
+    expect(editor().value).toBe('"shop"');
+    // The string's text selected, its quotes not
+    expect([editor().selectionStart, editor().selectionEnd]).toEqual([1, 5]);
     type('my "shop"');
     expect(sent.at(-1)).toMatchObject({ type: 'jsonEdit', op: 'set', path: ['name'], value: '"my \\"shop\\""' });
     expect(editor()).toBeNull();
+    expect(rowTexts()[1]).toBe('name: "my "shop""');
+    // A number typed without quotes: a number
+    dblclick(rowOf('name').querySelector('.json-str'));
+    type('42');
+    expect(sent.at(-1)).toMatchObject({ op: 'set', path: ['name'], value: '42' });
+    expect(rowTexts()[1]).toBe('name: 42');
+    // In quotes: a string
+    dblclick(rowOf('name').querySelector('.json-num'));
+    type('"42"');
+    expect(sent.at(-1)).toMatchObject({ op: 'set', path: ['name'], value: '"42"' });
 
     openServer();
     dblclick(rowOf('port'));
@@ -291,7 +304,7 @@ describe('changing the file from the tree', () => {
     type('other', 'Escape');
     expect(editor()).toBeNull();
     dblclick(rowOf('name').querySelector('.json-str'));
-    type('shop');
+    type('"shop"');
     expect(sent.length).toBe(before);
   });
 
