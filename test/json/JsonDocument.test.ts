@@ -314,6 +314,26 @@ describe('previews of lists and objects', () => {
   });
 });
 
+describe("the grid's rows: the keys and values of a list's objects", () => {
+  it('each object of a list with its cells; not one with more keys than asked, nor an object of an object', async () => {
+    const doc = await docOf(JSON.stringify({ list: [...orders, 'x', { a: 1, b: 2, c: 3, d: 4 }], one: { a: { b: 1 } } }));
+    const { nodes } = await doc.children(['list'], 0, 10, true, 3);
+    expect(nodes[1].cells).toBeUndefined();
+    const first = (await doc.children(['list'], 0, 1, true, 5)).nodes[0];
+    expect(first.cells).toEqual([
+      { key: 'id', kind: 'number', value: '1' },
+      { key: 'cliente', kind: 'object', count: 2, keys: ['nome', 'indirizzo'], preview: '{nome: "Anna", indirizzo: {…}}' },
+      { key: 'righe', kind: 'array', count: 2, itemKind: 'object', preview: '[{…}, {…}]' },
+      { key: 'note', kind: 'null', value: 'null' },
+      { key: 'pagato', kind: 'boolean', value: 'true' },
+    ]);
+    const all = (await doc.children(['list'], 0, 10, false, 5)).nodes;
+    expect(all.map(n => n.cells?.length)).toEqual([5, 5, 5, undefined, 4]);
+    expect(all[0].cells![1].preview).toBeUndefined();
+    expect((await doc.children(['one'], 0, 5, true, 5)).nodes[0].cells).toBeUndefined();
+  });
+});
+
 describe('pathText', () => {
   it('writes keys that are not names in brackets', () => {
     expect(pathText(['orders', 12, 'first name', '*', 'a1'])).toBe('$.orders[12]["first name"][*].a1');

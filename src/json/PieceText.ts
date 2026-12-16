@@ -72,6 +72,8 @@ export class PieceText {
   async read(position: number, length: number): Promise<Buffer> {
     length = Math.max(0, Math.min(length, this.total - position));
     const out = Buffer.allocUnsafe(length);
+    /** The parts of the file to read: where, how many bytes, where they go in `out`. */
+    const reads: { at: number; count: number; to: number }[] = [];
     let done = 0;
     for (let p = this.pieceAt(position); done < length && p < this.pieces.length; p++) {
       const piece = this.pieces[p];
@@ -80,16 +82,35 @@ export class PieceText {
       if (piece.added) {
         piece.added.copy(out, done, from, from + count);
       } else {
-        let read = 0;
-        while (read < count) {
-          const { bytesRead } = await this.file.read(out, done + read, count - read, piece.start + from + read);
-          if (bytesRead === 0) { throw new Error('The file became shorter while it was read.'); }
-          read += bytesRead;
-        }
+        reads.push({ at: piece.start + from, count, to: done });
       }
       done += count;
     }
+    // Many small pieces near each other in the file (a key added to every
+    // item of a list): the file read once from the first to the last
+    if (reads.length > 1) {
+      let lo = Infinity;
+      let hi = 0;
+      for (const r of reads) { lo = Math.min(lo, r.at); hi = Math.max(hi, r.at + r.count); }
+      if (hi - lo <= 2 * length + 65_536) {
+        const all = Buffer.allocUnsafe(hi - lo);
+        await this.readFile(all, 0, hi - lo, lo);
+        for (const r of reads) { all.copy(out, r.to, r.at - lo, r.at - lo + r.count); }
+        return out;
+      }
+    }
+    for (const r of reads) { await this.readFile(out, r.to, r.count, r.at); }
     return out;
+  }
+
+  /** `count` bytes of the file from `at`, into `out` from `to`. */
+  private async readFile(out: Buffer, to: number, count: number, at: number): Promise<void> {
+    let read = 0;
+    while (read < count) {
+      const { bytesRead } = await this.file.read(out, to + read, count - read, at + read);
+      if (bytesRead === 0) { throw new Error('The file became shorter while it was read.'); }
+      read += bytesRead;
+    }
   }
 
   /** Make a piece start at `position`; its index. */
@@ -119,6 +140,36 @@ export class PieceText {
     this.pieces.splice(first, last - first, ...added);
     this.index();
     return old;
+  }
+
+  /**
+   * Put each part's `bytes` in place of the text from its `start` to its
+   * `end`: parts in order, not overlapping, at their places in the text as it
+   * is. One pass, however many parts (a key added to every item of a list).
+   */
+  replaceMany(parts: { start: number; end: number; bytes: Buffer }[]): void {
+    const pieces: Piece[] = [];
+    let at = 0;
+    for (const part of parts) {
+      this.copyPieces(at, part.start, pieces);
+      if (part.bytes.length > 0) { pieces.push({ start: 0, length: part.bytes.length, added: Buffer.from(part.bytes) }); }
+      at = part.end;
+    }
+    this.copyPieces(at, this.total, pieces);
+    this.pieces = pieces;
+    this.index();
+  }
+
+  /** Add to `out` the pieces of the text from `from` to `to` (those cut by them, in part). */
+  private copyPieces(from: number, to: number, out: Piece[]): void {
+    if (to <= from) { return; }
+    for (let p = this.pieceAt(from); p < this.pieces.length && this.offsets[p] < to; p++) {
+      const piece = this.pieces[p];
+      const a = Math.max(from, this.offsets[p]) - this.offsets[p];
+      const b = Math.min(to, this.offsets[p] + piece.length) - this.offsets[p];
+      if (b <= a) { continue; }
+      out.push(piece.added ? { start: 0, length: b - a, added: piece.added.subarray(a, b) } : { start: piece.start + a, length: b - a });
+    }
   }
 
   /** Every byte, a few MB at a time. */

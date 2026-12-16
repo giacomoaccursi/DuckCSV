@@ -553,6 +553,23 @@ describe('JSON files', () => {
       expect(readFileSync(join(tmp, 'log.ndjson'), 'utf8')).toBe('{"a":1}\n{"a":1.5}\n{"a":2}\n');
     });
 
+    it("the grid's columns: a key added, renamed and removed in every item, each undone in one step", async () => {
+      const panel = await preview('shop.json', pretty);
+      await edit(panel, { op: 'addKeyToItems', path: ['items'], key: 'paid', value: 'false' });
+      expect(panel.last('jsonEdited')).toMatchObject({ requestId: next, refresh: ['items'], reset: true, select: ['items'] });
+      await edit(panel, { op: 'renameKeyInItems', path: ['items'], key: 'qty', newKey: 'quantity' });
+      await edit(panel, { op: 'removeKeyFromItems', path: ['items'], key: 'id' });
+      await panel.send({ type: 'jsonChildren', requestId: 7, path: ['items'], from: 0, limit: 10, cells: true });
+      expect(panel.last('jsonChildren').nodes.map((n: { cells: { key: string; value: string }[] }) => n.cells.map(c => `${c.key}=${c.value}`))).toEqual([
+        ['quantity=2', 'paid=false'], ['quantity=5', 'paid=false'],
+      ]);
+      await edit(panel, { op: 'removeKeyFromItems', path: ['items'], key: 'id' });
+      expect(panel.last('jsonFailed')).toMatchObject({ requestId: next, message: 'No item of $.items has the key "id".' });
+      await panel.send({ type: 'undo' });
+      await panel.send({ type: 'save' });
+      expect(readFileSync(join(tmp, 'shop.json'), 'utf8')).toBe(pretty.replace(/"qty"/g, '"quantity"').replace(/(\d)\}/g, '$1, "paid": false}'));
+    });
+
     it('a value given whole to edit as JSON', async () => {
       const panel = await preview('shop.json', pretty);
       await panel.send({ type: 'jsonValueText', requestId: 9, path: ['items', 0] });

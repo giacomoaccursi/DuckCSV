@@ -206,12 +206,17 @@ export type WebviewMessage =
   // The rows given (rowids), or the rows displayed at positions startRow..endRow (a selection larger than the grid holds)
   | { type: 'copyCells'; rowids?: number[]; startRow?: number; endRow?: number; columns: number[]; header: boolean; delimiter: string }
   // A JSON file's tree: its items, a path opened, a search (an empty query stops one), a value copied, a list as the table
-  | { type: 'jsonChildren'; requestId: number; path: JsonPath; from: number; limit: number }
+  | { type: 'jsonChildren'; requestId: number; path: JsonPath; from: number; limit: number; cells?: boolean }
   | { type: 'jsonReveal'; requestId: number; path: JsonPath }
   | { type: 'jsonSearch'; requestId: number; query: string }
   | { type: 'jsonCopyValue'; path: JsonPath }
   | { type: 'jsonShowTable'; path: JsonPath; flat?: boolean }
-  | { type: 'jsonEdit'; requestId: number; op: 'set' | 'rename' | 'remove' | 'insert' | 'duplicate'; path: JsonPath; value?: string; key?: string; index?: number }
+  | {
+    type: 'jsonEdit'; requestId: number;
+    /** The last three: a key in every object of the list at `path` (the grid's columns). */
+    op: 'set' | 'rename' | 'remove' | 'insert' | 'duplicate' | 'addKeyToItems' | 'removeKeyFromItems' | 'renameKeyInItems';
+    path: JsonPath; value?: string; key?: string; index?: number; newKey?: string;
+  }
   | { type: 'jsonValueText'; requestId: number; path: JsonPath }
   | { type: 'jsonLists'; requestId: number }
   | { type: 'jsonShowRow'; rowid: number; columnIndex?: number }

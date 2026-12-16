@@ -35,6 +35,8 @@ export interface JsonNode {
   itemKind?: JsonKind;
   /** Lists and objects, when asked for: how they start (`{id: 1, name: "Ann", …}`). */
   preview?: string;
+  /** An object in a list, when asked for (the grid's rows): its keys and values. */
+  cells?: JsonNode[];
 }
 
 /** A change made: enough to undo and redo it. */
@@ -46,6 +48,18 @@ export interface JsonEdit {
   parent?: number;
   /** The whole value of the file replaced. */
   root: boolean;
+  /**
+   * A change in several places (a key added to every item of a list): each
+   * part at its place in the text before the change, in order; `removed`
+   * and `inserted` are then empty.
+   */
+  parts?: JsonEditPart[];
+}
+
+export interface JsonEditPart {
+  start: number;
+  removed: Buffer;
+  inserted: Buffer;
 }
 
 /** A list of the file (see JsonDocument.lists). */
@@ -337,17 +351,21 @@ export class JsonDocument {
 
   /**
    * Items `from` to `from + limit` of the list or object at `path`, and how
-   * many it has; with `previews`, how its lists and objects start.
+   * many it has; with `previews`, how its lists and objects start. With
+   * `cells`, the keys and values of each object of a list (one with more
+   * keys than `cells`: none).
    */
-  async children(path: JsonPath, from: number, limit: number, previews = false): Promise<{ count: number; nodes: JsonNode[] }> {
+  async children(path: JsonPath, from: number, limit: number, previews = false, cells = 0): Promise<{ count: number; nodes: JsonNode[] }> {
     const ref = await this.resolve(path);
     if (!isContainer(ref.kind)) { return { count: 0, nodes: [] }; }
     const { count } = await this.scanOf(ref);
     const items = await this.page(ref, from, limit);
+    const list = ref.kind !== 'object';
     const nodes = await Promise.all(items.map(async ch => {
-      const node = await this.nodeOf(ch);
-      if (previews && (ch.kind === 'object' || ch.kind === 'array') && ch.count > 0) {
-        node.preview = previewOf((await this.read(ch.start, Math.min(PREVIEW_BYTES, ch.end - ch.start))).toString('utf8'));
+      const node = await this.nodeOf(ch, previews);
+      // An object in a list, as a row: its keys and values (not when it has more than `cells`)
+      if (list && cells > 0 && ch.kind === 'object' && ch.count <= cells) {
+        node.cells = await Promise.all((await this.page(ch, 0, cells)).map(key => this.nodeOf(key, previews)));
       }
       return node;
     }));
@@ -586,12 +604,109 @@ export class JsonDocument {
     return this.insert(parentPath, index + 1, (await this.read(item.start, item.end - item.start)).toString('utf8'));
   }
 
+  // ─── A key in every item of a list (the grid's columns) ─────────────────
+  //
+  // One change in as many places as items: the list read once, the text
+  // changed in one pass (see PieceText.replaceMany), undone in one step.
+
+  /** Give each object of the list at `path` that lacks the key `key` the value `json`, at its end. */
+  async addKeyToItems(path: JsonPath, key: string, json: string): Promise<JsonEdit> {
+    const pretty = checkedJson(json, false);
+    // (on one line in a file of one value per line)
+    const oneLine = compactJson(pretty);
+    return this.changeItems(path, `Every item of ${pathText(path)} has the key ${JSON.stringify(key)} already.`, async (doc, keys, item, lines) => {
+      if (keys.some(k => k.key === key)) { return []; }
+      const value = lines ? oneLine : pretty;
+      const last = keys[keys.length - 1];
+      if (!last) { return [{ start: item.start + 1, end: item.start + 1, text: `${JSON.stringify(key)}: ${value}` }]; }
+      const colon = (await doc.read(last.keyEnd!, last.start - last.keyEnd!)).toString('utf8');
+      // The spaces before its last key; none (its only key, on one line): one, if its colon has one
+      const space = await doc.spaceBefore(last.itemStart) || (colon.includes(' ') ? ' ' : '');
+      return [{ start: last.end, end: last.end, text: `,${space}${JSON.stringify(key)}${colon}${value}` }];
+    });
+  }
+
+  /** Remove the key `key` (and its value) from each object of the list at `path` that has it. */
+  async removeKeyFromItems(path: JsonPath, key: string): Promise<JsonEdit> {
+    return this.changeItems(path, `No item of ${pathText(path)} has the key ${JSON.stringify(key)}.`, async (_doc, keys) => {
+      const at = keys.findIndex(k => k.key === key);
+      if (at < 0) { return []; }
+      const [prev, it, next] = [keys[at - 1], keys[at], keys[at + 1]];
+      // With the comma after it, or else the one before it (as remove)
+      const [start, end] = next ? [it.itemStart, next.itemStart] : prev ? [prev.end, it.end] : [it.itemStart, it.end];
+      return [{ start, end, text: '' }];
+    });
+  }
+
+  /** Rename the key `key` to `to` in each object of the list at `path` that has it. */
+  async renameKeyInItems(path: JsonPath, key: string, to: string): Promise<JsonEdit> {
+    return this.changeItems(path, `No item of ${pathText(path)} has the key ${JSON.stringify(key)}.`, async (_doc, keys, item) => {
+      const it = keys.find(k => k.key === key);
+      if (!it || key === to) { return []; }
+      if (keys.some(k => k.key === to)) { throw new Error(`${pathText([...path, item.index])} already has the key ${JSON.stringify(to)}.`); }
+      return [{ start: it.itemStart, end: it.keyEnd!, text: JSON.stringify(to) }];
+    });
+  }
+
+  /**
+   * One change to the objects of the list at `path`: `partsOf` gives what to
+   * change in each (from its keys); `none`: the error when nothing is.
+   */
+  private async changeItems(
+    path: JsonPath, none: string,
+    partsOf: (doc: JsonDocument, keys: Child[], item: Child, lines: boolean) => Promise<{ start: number; end: number; text: string }[]>
+  ): Promise<JsonEdit> {
+    const list = await this.resolve(path);
+    if (list.kind !== 'array' && list.kind !== 'lines') { throw new Error(`${pathText(path)} is not a list.`); }
+    const parts: { start: number; end: number; bytes: Buffer; removed: Buffer }[] = [];
+    let objects = 0;
+    await this.forEachInMemory(list, async (item, doc) => {
+      if (item.kind !== 'object') { return; }
+      objects++;
+      const keys = await doc.page(item, 0, Number.MAX_SAFE_INTEGER);
+      for (const part of await partsOf(doc, keys, item, list.kind === 'lines')) {
+        // (copied: not a view of the part of the file read, kept with the change)
+        parts.push({ start: part.start, end: part.end, bytes: Buffer.from(part.text, 'utf8'), removed: Buffer.from(await doc.read(part.start, part.end - part.start)) });
+      }
+    });
+    if (objects === 0) { throw new Error(`The items of ${pathText(path)} are not objects: they have no keys.`); }
+    if (parts.length === 0) { throw new Error(none); }
+    await this.changeParts(parts.map(p => ({ start: p.start, end: p.end, bytes: p.bytes })), list.start);
+    return {
+      start: parts[0].start, removed: Buffer.alloc(0), inserted: Buffer.alloc(0), parent: list.start, root: false,
+      parts: parts.map(p => ({ start: p.start, removed: p.removed, inserted: p.bytes })),
+    };
+  }
+
+  /** Change the text in several places at once (see replaceMany): what was read of it, as after one change over them all. */
+  private async changeParts(parts: { start: number; end: number; bytes: Buffer }[], parent: number | undefined): Promise<void> {
+    this.text.replaceMany(parts);
+    const first = parts[0].start;
+    const last = parts[parts.length - 1].end;
+    const delta = parts.reduce((sum, p) => sum + p.bytes.length - (p.end - p.start), 0);
+    await this.afterChange(first, last, last - first + delta, parent, false);
+  }
+
   async undo(edit: JsonEdit): Promise<void> {
+    if (edit.parts) {
+      // Each part where it is after the change: moved by those before it
+      let shift = 0;
+      await this.changeParts(edit.parts.map(p => {
+        const start = p.start + shift;
+        shift += p.inserted.length - p.removed.length;
+        return { start, end: start + p.inserted.length, bytes: p.removed };
+      }), edit.parent);
+      return;
+    }
     await this.text.replace(edit.start, edit.start + edit.inserted.length, edit.removed);
     await this.afterChange(edit.start, edit.start + edit.inserted.length, edit.removed.length, edit.parent, edit.root);
   }
 
   async redo(edit: JsonEdit): Promise<void> {
+    if (edit.parts) {
+      await this.changeParts(edit.parts.map(p => ({ start: p.start, end: p.start + p.removed.length, bytes: p.inserted })), edit.parent);
+      return;
+    }
     await this.text.replace(edit.start, edit.start + edit.removed.length, edit.inserted);
     await this.afterChange(edit.start, edit.start + edit.removed.length, edit.inserted.length, edit.parent, edit.root);
   }
@@ -939,7 +1054,8 @@ export class JsonDocument {
     }
   }
 
-  private async nodeOf(ch: Child): Promise<JsonNode> {
+  /** An item as a node; with `preview`, how it starts (a list or object not empty). */
+  private async nodeOf(ch: Child, preview = false): Promise<JsonNode> {
     const node: JsonNode = { key: ch.key ?? ch.index, kind: ch.kind };
     if (ch.kind === 'object') {
       node.count = ch.count;
@@ -949,6 +1065,9 @@ export class JsonDocument {
       if (ch.itemKind) { node.itemKind = ch.itemKind; }
     } else {
       Object.assign(node, await this.scalar(ch));
+    }
+    if (preview && (ch.kind === 'object' || ch.kind === 'array') && ch.count > 0) {
+      node.preview = previewOf((await this.read(ch.start, Math.min(PREVIEW_BYTES, ch.end - ch.start))).toString('utf8'));
     }
     return node;
   }

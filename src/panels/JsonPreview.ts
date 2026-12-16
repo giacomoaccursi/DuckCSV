@@ -22,6 +22,8 @@ const AROUND = 50;
 const PAGE = 200;
 /** The largest value given to edit as JSON text, in bytes. */
 const EDIT_MAX = 4 << 20;
+/** The most keys of an object in a list sent as a row of the grid. */
+const GRID_KEYS = 100;
 
 /** A change, and what of the tree to read again after it (or after undoing it). */
 interface Change {
@@ -126,9 +128,9 @@ export class JsonPreview {
   async handle(message: WebviewMessage): Promise<boolean> {
     switch (message.type) {
       case 'jsonChildren': {
-        const { requestId, path, from, limit } = message;
+        const { requestId, path, from, limit, cells } = message;
         await this.answer(requestId, async () => {
-          const { count, nodes } = await this.document().children(path, from, Math.min(limit, 1000), true);
+          const { count, nodes } = await this.document().children(path, from, Math.min(limit, 1000), true, cells ? GRID_KEYS : 0);
           this.post({ type: 'jsonChildren', requestId, from, count, nodes });
         });
         return true;
@@ -214,6 +216,17 @@ export class JsonPreview {
       }
       case 'duplicate':
         change = { edits: [await doc.duplicate(path)], refresh: parent, reset: true, select: [...parent, (last as number) + 1] };
+        break;
+      // A key in every object of the list at `path`
+      case 'addKeyToItems':
+        change = { edits: [await doc.addKeyToItems(path, message.key ?? '', message.value ?? 'null')], refresh: path, reset: true, select: path };
+        break;
+      case 'removeKeyFromItems':
+        change = { edits: [await doc.removeKeyFromItems(path, message.key ?? '')], refresh: path, reset: true, select: path };
+        break;
+      case 'renameKeyInItems':
+        if (message.newKey === undefined || message.newKey === message.key) { return; }
+        change = { edits: [await doc.renameKeyInItems(path, message.key ?? '', message.newKey)], refresh: path, reset: true, select: path };
         break;
     }
     await this.record(change, message.requestId);

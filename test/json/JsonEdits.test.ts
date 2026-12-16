@@ -276,6 +276,91 @@ describe('setKeys: a value through the objects inside an item', () => {
   });
 });
 
+// The grid's columns: one change in every item, undone in one step
+describe('a key in every item of a list', () => {
+  const list = `{
+  "users": [
+    {
+      "id": 1,
+      "name": "Ann"
+    },
+    {"id": 2, "name": "Bob", "age": 30},
+    {},
+    "not an object",
+    {"name": "Cy"}
+  ]
+}
+`;
+
+  it('added where it is missing, with the spaces of each item', async () => {
+    const doc = await docOf(list);
+    const edit = await doc.addKeyToItems(['users'], 'age', '0');
+    expect(await textOf(doc)).toBe(list
+      .replace('"name": "Ann"', '"name": "Ann",\n      "age": 0')
+      .replace('{}', '{"age": 0}')
+      .replace('{"name": "Cy"}', '{"name": "Cy", "age": 0}'));
+    // Read again after it, as the file read from scratch
+    expect((await doc.children(['users'], 0, 10, false, 10)).nodes.map(n => n.cells?.map(c => `${c.key}=${c.value}`).join(' '))).toEqual([
+      'id=1 name=Ann age=0', 'id=2 name=Bob age=30', 'age=0', undefined, 'name=Cy age=0',
+    ]);
+    await doc.undo(edit);
+    expect(await textOf(doc)).toBe(list);
+    await doc.redo(edit);
+    expect(JSON.parse(await textOf(doc)).users[4]).toEqual({ name: 'Cy', age: 0 });
+  });
+
+  it('removed with its comma wherever it is: first, middle, last, only', async () => {
+    const doc = await docOf('[{"a":1,"b":2,"c":3},{"b":2,"c":3},{"a":1,"b":2},{"b":2},{"a":1}]');
+    const edit = await doc.removeKeyFromItems([], 'b');
+    expect(await textOf(doc)).toBe('[{"a":1,"c":3},{"c":3},{"a":1},{},{"a":1}]');
+    await doc.undo(edit);
+    expect(await textOf(doc)).toBe('[{"a":1,"b":2,"c":3},{"b":2,"c":3},{"a":1,"b":2},{"b":2},{"a":1}]');
+  });
+
+  it('renamed; refused, with nothing changed, when an item has the new key', async () => {
+    const doc = await docOf(list);
+    await doc.renameKeyInItems(['users'], 'name', 'full name');
+    expect(await textOf(doc)).toBe(list.replace(/"name"/g, '"full name"'));
+    await expect(doc.renameKeyInItems(['users'], 'id', 'full name')).rejects.toThrow('$.users[0] already has the key "full name".');
+    expect(await textOf(doc)).toBe(list.replace(/"name"/g, '"full name"'));
+  });
+
+  it('on one line in a file of one value per line', async () => {
+    const doc = await docOf('{"a":1}\n{"a":2,"b":{"x":1}}\n', 'x.ndjson');
+    await doc.addKeyToItems([], 'tags', '[\n  "x"\n]');
+    expect(await textOf(doc)).toBe('{"a":1,"tags":["x"]}\n{"a":2,"b":{"x":1},"tags":["x"]}\n');
+  });
+
+  it('refused when there is nothing to change', async () => {
+    const doc = await docOf(list);
+    await expect(doc.addKeyToItems(['users', 0], 'x', '1')).rejects.toThrow('$.users[0] is not a list.');
+    await expect(doc.removeKeyFromItems(['users'], 'none')).rejects.toThrow('No item of $.users has the key "none".');
+    await doc.addKeyToItems(['users'], 'x', '1');
+    await expect(doc.addKeyToItems(['users'], 'x', '2')).rejects.toThrow('Every item of $.users has the key "x" already.');
+    await expect(doc.addKeyToItems(['users'], 'y', 'nope')).rejects.toThrow(/^Not valid JSON/);
+    const scalars = await docOf('[1, 2]');
+    await expect(scalars.addKeyToItems([], 'x', '1')).rejects.toThrow('The items of $ are not objects: they have no keys.');
+  });
+
+  it('25,000 items: one pass, and what was read stays right', async () => {
+    const items = Array.from({ length: 25_000 }, (_, i) => ({ id: i, name: `n${i}`, lines: [{ q: i % 7 }] }));
+    const text = JSON.stringify({ meta: { n: 1 }, items, tail: [1, 2] }, null, 2);
+    const doc = await docOf(text);
+    await doc.children(['items'], 24_000, 5);
+    const started = Date.now();
+    const edit = await doc.addKeyToItems(['items'], 'paid', 'false');
+    await doc.renameKeyInItems(['items'], 'name', 'title');
+    const removed = await doc.removeKeyFromItems(['items'], 'lines');
+    expect(Date.now() - started).toBeLessThan(15_000);
+    expect((await doc.children(['items'], 24_998, 5, false, 10)).nodes.map(n => n.cells?.map(c => c.key).join(','))).toEqual(['id,title,paid', 'id,title,paid']);
+    expect((await doc.children(['tail'], 0, 5)).nodes.map(n => n.value)).toEqual(['1', '2']);
+    await doc.undo(removed);
+    const parsed = JSON.parse(await textOf(doc));
+    expect(parsed.items[12_345]).toEqual({ id: 12_345, title: 'n12345', lines: [{ q: 12_345 % 7 }], paid: false });
+    expect(edit.parts).toHaveLength(25_000);
+  }, 60_000);
+});
+
 describe('compactJson', () => {
   it('drops spaces outside strings, keeps numbers as written', () => {
     expect(compactJson('{ "a b" : [ 1.50 , "x\\" y" ],\n "n": 12345678901234567890 }')).toBe('{"a b":[1.50,"x\\" y"],"n":12345678901234567890}');
