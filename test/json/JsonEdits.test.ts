@@ -190,7 +190,8 @@ describe('undo, redo, save', () => {
 // Saving over the file goes through a copy, the file closed before it is
 // replaced: Windows refuses to replace an open file (CI runs there)
 describe('saving over the file', () => {
-  it('not replaced: the changes are kept, still to save', async () => {
+  // (a folder can't be made read-only with chmod on Windows)
+  it.skipIf(process.platform === 'win32')('not replaced: the changes are kept, still to save', async () => {
     const doc = await docOf(pretty);
     await doc.setValue(['port'], '2');
     chmodSync(dir, 0o555);
