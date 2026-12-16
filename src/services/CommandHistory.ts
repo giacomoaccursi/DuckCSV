@@ -9,7 +9,7 @@
  * same id and position, so every other command in the history stays valid.
  */
 
-import { CellSnapshot, RowSnapshot, RowStash, TableManager } from './TableManager';
+import { CellSnapshot, ColumnStash, RowSnapshot, RowStash, TableManager, movedIndex } from './TableManager';
 
 export interface Command {
   execute(): Promise<void>;
@@ -28,14 +28,22 @@ export class EditCellCommand implements Command {
   /** Otherwise the cell as it was, taken right before the first edit */
   private previous: CellSnapshot | null = null;
 
+  /** Its column's id: found where it is now, columns inserted, moved or deleted since (see TableManager.columnId). */
+  private readonly columnId: number;
+
   constructor(
     private readonly tableManager: TableManager,
     readonly tableName: string,
     readonly rowid: number,
-    readonly columnIndex: number,
+    columnIndex: number,
     private readonly newValue: string
   ) {
     this.description = `Edit cell [${rowid}, ${columnIndex}]`;
+    this.columnId = tableManager.columnId(tableName, columnIndex);
+  }
+
+  get columnIndex(): number {
+    return this.tableManager.columnIndexOf(this.tableName, this.columnId);
   }
 
   get rowids(): number[] { return [this.rowid]; }
@@ -121,6 +129,105 @@ export class DeleteRowsCommand implements Command {
     const stash = this.stash;
     this.stash = null;
     if (stash) { await this.tableManager.dropStash(stash); }
+  }
+}
+
+/** Told where each column went after a column change (undefined: deleted), to move what refers to it. */
+export type ColumnsMoved = (position: (old: number) => number | undefined) => void;
+
+/** Insert an empty text column. */
+export class InsertColumnCommand implements Command {
+  readonly description: string;
+  readonly rowids: number[] = [];
+  private id: number | undefined;
+
+  constructor(
+    private readonly tableManager: TableManager, private readonly tableName: string,
+    private readonly index: number, private readonly name: string, private readonly moved: ColumnsMoved = () => {}
+  ) {
+    this.description = `Insert column ${name}`;
+  }
+
+  async execute(): Promise<void> {
+    this.id = await this.tableManager.insertColumn(this.tableName, this.index, this.name, this.id);
+    this.moved(old => (old >= this.index ? old + 1 : old));
+  }
+
+  async undo(): Promise<void> {
+    const stash = await this.tableManager.deleteColumn(this.tableName, this.tableManager.columnIndexOf(this.tableName, this.id!));
+    await this.tableManager.dropColumnStash(stash);
+    this.moved(old => (old === this.index ? undefined : old > this.index ? old - 1 : old));
+  }
+}
+
+export class RenameColumnCommand implements Command {
+  readonly description: string;
+  readonly rowids: number[] = [];
+  private readonly id: number;
+
+  constructor(private readonly tableManager: TableManager, private readonly tableName: string, index: number, private readonly from: string, private readonly to: string) {
+    this.description = `Rename column ${from} to ${to}`;
+    this.id = tableManager.columnId(tableName, index);
+  }
+
+  async execute(): Promise<void> {
+    await this.tableManager.renameColumn(this.tableName, this.tableManager.columnIndexOf(this.tableName, this.id), this.to);
+  }
+
+  async undo(): Promise<void> {
+    await this.tableManager.renameColumn(this.tableName, this.tableManager.columnIndexOf(this.tableName, this.id), this.from);
+  }
+}
+
+export class MoveColumnCommand implements Command {
+  readonly description = 'Move column';
+  readonly rowids: number[] = [];
+
+  constructor(
+    private readonly tableManager: TableManager, private readonly tableName: string,
+    private readonly from: number, private readonly to: number, private readonly moved: ColumnsMoved = () => {}
+  ) {}
+
+  async execute(): Promise<void> {
+    this.tableManager.moveColumn(this.tableName, this.from, this.to);
+    this.moved(old => movedIndex(old, this.from, this.to));
+  }
+
+  async undo(): Promise<void> {
+    this.tableManager.moveColumn(this.tableName, this.to, this.from);
+    this.moved(old => movedIndex(old, this.to, this.from));
+  }
+}
+
+/** Delete a column; undo puts it back with its values, id and place. */
+export class DeleteColumnCommand implements Command {
+  readonly description: string;
+  readonly rowids: number[] = [];
+  private stash: ColumnStash | null = null;
+
+  constructor(
+    private readonly tableManager: TableManager, private readonly tableName: string,
+    private readonly index: number, private readonly moved: ColumnsMoved = () => {}
+  ) {
+    this.description = `Delete column ${index}`;
+  }
+
+  async execute(): Promise<void> {
+    await this.dispose();
+    this.stash = await this.tableManager.deleteColumn(this.tableName, this.index);
+    this.moved(old => (old === this.index ? undefined : old > this.index ? old - 1 : old));
+  }
+
+  async undo(): Promise<void> {
+    if (!this.stash) { return; }
+    await this.tableManager.restoreColumn(this.tableName, this.index, this.stash);
+    this.moved(old => (old >= this.index ? old + 1 : old));
+  }
+
+  async dispose(): Promise<void> {
+    const stash = this.stash;
+    this.stash = null;
+    if (stash) { await this.tableManager.dropColumnStash(stash); }
   }
 }
 

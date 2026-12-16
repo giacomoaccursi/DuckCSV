@@ -28,6 +28,30 @@ export function buildContextMenuItems(e) {
   const json = !!document.getElementById('jsonTree') && !isQueryActive;
   const showInTree = (rowid, columnIndex) => ({ label: 'Show in Tree', title: 'Open the tree at this item of the file', action: () => sendMessage({ type: 'jsonShowRow', rowid, columnIndex }) });
 
+  // A column's header: insert, rename, move, delete it
+  const th = e.target.closest('th.sortable-header');
+  if (th) {
+    const columnIndex = parseInt(th.dataset.columnIndex, 10);
+    if (isNaN(columnIndex)) { return null; }
+    const why = isReadonly ? 'This table is read-only'
+      : isQueryActive ? "Clear the query to change the table's columns"
+      : document.getElementById('jsonTree') ? "A JSON file's columns are its keys: change them in the tree" : undefined;
+    const last = (state.headers || []).length - 1;
+    const column = (action, label, disabled = false) => ({
+      label, disabled: !!why || disabled, title: why, action: () => sendMessage({ type: 'columnAction', action, columnIndex }),
+    });
+    return {
+      items: [
+        column('insertLeft', 'Insert column left'),
+        column('insertRight', 'Insert column right'),
+        column('rename', 'Rename column…'),
+        column('moveLeft', 'Move column left', columnIndex === 0),
+        column('moveRight', 'Move column right', columnIndex >= last),
+        column('delete', 'Delete column', last === 0),
+      ],
+    };
+  }
+
   // Case 1: right-click on a row number
   const rowNum = e.target.closest('td.row-number');
   if (rowNum) {

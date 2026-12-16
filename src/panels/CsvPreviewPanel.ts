@@ -14,7 +14,10 @@ import { InlineEditError } from '../services/InlineQueryManager';
 import { EngineRestartReason } from '../services/IQueryEngine';
 import { Services } from '../services/Services';
 import { defaultSidePanelOpener } from './SidePanelOpener';
-import { CommandHistory, Command, EditCellCommand, InsertRowCommand, DeleteRowsCommand, BatchCommand } from '../services/CommandHistory';
+import {
+  CommandHistory, Command, EditCellCommand, InsertRowCommand, DeleteRowsCommand, BatchCommand,
+  InsertColumnCommand, RenameColumnCommand, MoveColumnCommand, DeleteColumnCommand,
+} from '../services/CommandHistory';
 import { pickFormatAndSave } from '../shared/formatPicker';
 import { WebviewMessage, DataPagePayload, RowMutationPayload } from '../types';
 import { buildPreviewHtml } from './buildPreviewHtml';
@@ -203,6 +206,9 @@ export class CsvPreviewPanel extends BasePanel {
         case 'pasteCells':
           await this.serialize(() => this.handlePaste(message));
           return true;
+        case 'columnAction':
+          this.postError(new Error("The columns of a JSON file's table are its keys: rename or remove them in the tree."));
+          return true;
         case 'jsonShowRow':
           try {
             this.postMessage({ type: 'jsonRevealPath', path: await this.rowPath(message.rowid, message.columnIndex) });
@@ -240,6 +246,9 @@ export class CsvPreviewPanel extends BasePanel {
         return true;
       case 'pasteCells':
         await this.serialize(() => this.handlePaste(message));
+        return true;
+      case 'columnAction':
+        await this.serialize(() => this.handleColumnAction(message.action, message.columnIndex));
         return true;
       case 'save':
         await this.serialize(() => this.handleSave());
@@ -929,6 +938,74 @@ export class CsvPreviewPanel extends BasePanel {
     const filteredRows = await this.tableManager.getFilteredCount(this.tableName, this.viewState);
     const { filters, searchTerm } = this.viewState;
     return { totalRows, filteredRows, filters, searchTerm };
+  }
+
+  // ─── Columns ─────────────────────────────────────────────────────────────
+
+  /** Insert, rename, delete or move a column: each one undo step. */
+  private async handleColumnAction(action: Extract<WebviewMessage, { type: 'columnAction' }>['action'], index: number): Promise<void> {
+    try {
+      if (this.inlineQuery.isActive()) {
+        throw new Error("A query's result has no columns to change: clear the query to change the table's.");
+      }
+      const meta = this.tableManager.getTableMeta(this.tableName);
+      if (!meta || index < 0 || index >= meta.headers.length) { return; }
+      const moved = (position: (old: number) => number | undefined) => this.moveViewColumns(position);
+      let command: Command | undefined;
+      switch (action) {
+        case 'insertLeft':
+        case 'insertRight': {
+          let n = meta.headers.length + 1;
+          while (meta.headers.some(h => h.toLowerCase() === `column${n}`)) { n++; }
+          const name = await vscode.window.showInputBox({
+            title: 'Insert Column', prompt: 'The new column\'s name', value: `column${n}`,
+            validateInput: value => this.tableManager.checkColumnName(this.tableName, value),
+          });
+          if (name === undefined) { return; }
+          command = new InsertColumnCommand(this.tableManager, this.tableName, action === 'insertLeft' ? index : index + 1, name, moved);
+          break;
+        }
+        case 'rename': {
+          const name = await vscode.window.showInputBox({
+            title: 'Rename Column', prompt: `A new name for "${meta.headers[index]}"`, value: meta.headers[index],
+            validateInput: value => this.tableManager.checkColumnName(this.tableName, value, index),
+          });
+          if (name === undefined || name === meta.headers[index]) { return; }
+          command = new RenameColumnCommand(this.tableManager, this.tableName, index, meta.headers[index], name);
+          break;
+        }
+        case 'delete':
+          command = new DeleteColumnCommand(this.tableManager, this.tableName, index, moved);
+          break;
+        case 'moveLeft':
+        case 'moveRight': {
+          const to = action === 'moveLeft' ? index - 1 : index + 1;
+          if (to < 0 || to >= meta.headers.length) { return; }
+          command = new MoveColumnCommand(this.tableManager, this.tableName, index, to, moved);
+          break;
+        }
+      }
+      await this.commandHistory.execute(command);
+      this.markDirty();
+      await this.sendCurrentPage();
+    } catch (error: unknown) {
+      this.postError(error);
+    }
+  }
+
+  /** The sort and filters follow their columns (a deleted column's are dropped). */
+  private moveViewColumns(position: (old: number) => number | undefined): void {
+    const view = this.viewState;
+    if (view.sort.columnIndex >= 0) {
+      const to = position(view.sort.columnIndex);
+      view.applySort(to === undefined ? -1 : to, to === undefined ? 'none' : view.sort.direction);
+    }
+    const filters: Record<number, string[]> = {};
+    for (const [index, values] of Object.entries(view.filters)) {
+      const to = position(Number(index));
+      if (to !== undefined) { filters[to] = values; }
+    }
+    view.applyFilters(filters);
   }
 
   // ─── Paste ───────────────────────────────────────────────────────────────

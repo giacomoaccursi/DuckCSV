@@ -51,6 +51,7 @@ export const window = {
   registerCustomEditorProvider: () => ({ dispose: () => {} }),
   createOutputChannel: (_name: string) => ({ appendLine: (_line: string) => {}, dispose: () => {} }),
   setStatusBarMessage: (_text: string, _ms?: number) => ({ dispose: () => {} }),
+  showInputBox: async (_options?: unknown) => undefined as string | undefined,
   showOpenDialog: async () => undefined,
   showErrorMessage: () => {},
   showWarningMessage: () => {},

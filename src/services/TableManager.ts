@@ -98,6 +98,13 @@ export interface TableMeta {
   layout?: CsvLayout;
   /** Excel: rows above the sheet's table (a title, notes), not shown. */
   skippedRows?: number;
+  /**
+   * Each column's id, by position: it stays the same when columns are
+   * inserted, moved or deleted (and deleted ones come back with it), so the
+   * undo history's commands find their column (see columnId).
+   */
+  columnIds?: number[];
+  nextColumnId?: number;
   /** The file's format (files only). */
   format?: FileFormat;
   /** Parquet only: how it was written, kept when saving. */
@@ -284,6 +291,26 @@ interface ViewSearch {
   columns: string[];
   /** The search (no filters) on the table aliased `t`, see SqlBuilder.searchMatch */
   match: string;
+}
+
+/** A column deleted, kept aside to be put back (see TableManager.deleteColumn). */
+export interface ColumnStash {
+  /** The temporary table holding its values (and its kept text), by row id. */
+  table: string;
+  name: string;
+  id: number;
+  type: string;
+  originalType: string;
+  headerName?: string;
+  kept?: string;
+}
+
+/** Where a column at `index` is after the one at `from` moved to `to`. */
+export function movedIndex(index: number, from: number, to: number): number {
+  if (index === from) { return to; }
+  if (from < to && index > from && index <= to) { return index - 1; }
+  if (to < from && index >= to && index < from) { return index + 1; }
+  return index;
 }
 
 /** A number written with a decimal comma (3,75 — 1.234,5 — -12) as DuckDB reads it (3.75); undefined: not one. */
@@ -591,8 +618,150 @@ export class TableManager {
   }
 
   /** The hidden column keeping the file's text of column `index`. */
-  private keptTextColumn(index: number): string {
-    return `${INTERNAL_PREFIX}text_${index}`;
+  private keptTextColumn(index: number, meta?: TableMeta): string {
+    return `${INTERNAL_PREFIX}text_${meta ? this.columnIdsOf(meta)[index] : index}`;
+  }
+
+  // ─── Columns: their ids, and changes to them ─────────────────────────────
+
+  /** The columns' ids (made the first time: their positions then). */
+  private columnIdsOf(meta: TableMeta): number[] {
+    if (!meta.columnIds || meta.columnIds.length !== meta.headers.length) {
+      meta.columnIds = meta.headers.map((_, i) => i);
+      meta.nextColumnId = meta.headers.length;
+    }
+    return meta.columnIds;
+  }
+
+  /** The id of the column at `index` (see TableMeta.columnIds). */
+  columnId(tableName: string, index: number): number {
+    const meta = this.tables.get(tableName);
+    return meta ? this.columnIdsOf(meta)[index] ?? index : index;
+  }
+
+  /** Where the column with id `id` is now (-1: not in the table). */
+  columnIndexOf(tableName: string, id: number): number {
+    const meta = this.tables.get(tableName);
+    return meta ? this.columnIdsOf(meta).indexOf(id) : id;
+  }
+
+  /** A table whose columns can change: loaded from a file, not a database's. */
+  private columnsTable(tableName: string): TableMeta {
+    const meta = this.tables.get(tableName);
+    if (!meta) { throw new Error(`Table "${tableName}" not found`); }
+    if (meta.database || !meta.rowIdColumn) { throw new Error("This table's columns can't be changed."); }
+    this.columnIdsOf(meta);
+    return meta;
+  }
+
+  /** A column name that can be used: not empty, not taken (in any case), not one of ours. */
+  checkColumnName(tableName: string, name: string, except?: number): string | undefined {
+    const meta = this.tables.get(tableName);
+    if (!name.trim()) { return 'Write a name.'; }
+    if (isInternalColumn(name)) { return `Names starting with "${INTERNAL_PREFIX}" are reserved by DuckCSV.`; }
+    const taken = meta?.headers.findIndex((h, i) => i !== except && h.toLowerCase() === name.toLowerCase());
+    return taken !== undefined && taken >= 0 ? `There is a column "${meta!.headers[taken]}" already.` : undefined;
+  }
+
+  /** After a column change: the hidden text columns follow their columns, the views are built again. */
+  private columnsChanged(meta: TableMeta, position: (old: number) => number | undefined): void {
+    if (meta.textColumns) {
+      const moved: Record<number, string> = {};
+      for (const [index, kept] of Object.entries(meta.textColumns)) {
+        const to = position(Number(index));
+        if (to !== undefined) { moved[to] = kept; }
+      }
+      meta.textColumns = Object.keys(moved).length > 0 ? moved : undefined;
+    }
+    this.dropViewFor(meta.name);
+    this.invalidateView();
+    this.pageChunk.delete(meta.name);
+  }
+
+  /** Insert an empty text column `name` at `index` (`id`: the one it had, put back). */
+  async insertColumn(tableName: string, index: number, name: string, id?: number): Promise<number> {
+    const meta = this.columnsTable(tableName);
+    const problem = this.checkColumnName(tableName, name);
+    if (problem) { throw new Error(problem); }
+    await this.engine.query(`ALTER TABLE ${this.q(tableName)} ADD COLUMN ${this.q(name)} VARCHAR`);
+    const columnId = id ?? meta.nextColumnId!++;
+    meta.headers.splice(index, 0, name);
+    meta.columnTypes.splice(index, 0, 'VARCHAR');
+    meta.originalTypes.splice(index, 0, 'VARCHAR');
+    meta.columnIds!.splice(index, 0, columnId);
+    meta.layout?.headerNames?.splice(index, 0, name);
+    this.columnsChanged(meta, old => (old >= index ? old + 1 : old));
+    return columnId;
+  }
+
+  async renameColumn(tableName: string, index: number, name: string): Promise<void> {
+    const meta = this.columnsTable(tableName);
+    if (meta.headers[index] === name) { return; }
+    const problem = this.checkColumnName(tableName, name, index);
+    if (problem) { throw new Error(problem); }
+    await this.engine.query(`ALTER TABLE ${this.q(tableName)} RENAME COLUMN ${this.q(meta.headers[index])} TO ${this.q(name)}`);
+    meta.headers[index] = name;
+    if (meta.layout?.headerNames) { meta.layout.headerNames[index] = name; }
+    this.columnsChanged(meta, old => old);
+  }
+
+  /** Move the column at `from` to `to`. */
+  moveColumn(tableName: string, from: number, to: number): void {
+    const meta = this.columnsTable(tableName);
+    if (from === to) { return; }
+    const move = <T>(list: T[] | undefined) => { if (list) { list.splice(to, 0, ...list.splice(from, 1)); } };
+    move(meta.headers);
+    move(meta.columnTypes);
+    move(meta.originalTypes);
+    move(meta.columnIds);
+    move(meta.layout?.headerNames);
+    this.columnsChanged(meta, old => movedIndex(old, from, to));
+  }
+
+  /** Delete the column at `index`: its values kept aside, to put it back (restoreColumn, dropColumnStash). */
+  async deleteColumn(tableName: string, index: number): Promise<ColumnStash> {
+    const meta = this.columnsTable(tableName);
+    if (meta.headers.length === 1) { throw new Error("A table's only column can't be deleted."); }
+    const quoted = this.q(tableName);
+    const name = meta.headers[index];
+    const kept = meta.textColumns?.[index];
+    const stash = uniqueTempName('__duckcsv_column_');
+    await this.engine.query(
+      `CREATE TEMP TABLE ${this.q(stash)} AS SELECT ${this.idColumn(meta)} AS id, ${this.q(name)} AS v${kept ? `, ${this.q(kept)} AS k` : ''} FROM ${quoted}`
+    );
+    await this.engine.query(`ALTER TABLE ${quoted} DROP COLUMN ${this.q(name)}`);
+    if (kept) { await this.engine.query(`ALTER TABLE ${quoted} DROP COLUMN ${this.q(kept)}`); }
+    const removed: ColumnStash = {
+      table: stash, name, id: meta.columnIds![index], type: meta.columnTypes[index], originalType: meta.originalTypes[index],
+      headerName: meta.layout?.headerNames?.[index], kept,
+    };
+    for (const list of [meta.headers, meta.columnTypes, meta.originalTypes, meta.columnIds!]) { list.splice(index, 1); }
+    meta.layout?.headerNames?.splice(index, 1);
+    this.columnsChanged(meta, old => (old === index ? undefined : old > index ? old - 1 : old));
+    return removed;
+  }
+
+  /** Put back a column deleted (deleteColumn), at `index`, with its values and id. */
+  async restoreColumn(tableName: string, index: number, stash: ColumnStash): Promise<void> {
+    const meta = this.columnsTable(tableName);
+    const quoted = this.q(tableName);
+    await this.engine.query(`ALTER TABLE ${quoted} ADD COLUMN ${this.q(stash.name)} ${stash.type}`);
+    if (stash.kept) { await this.engine.query(`ALTER TABLE ${quoted} ADD COLUMN ${this.q(stash.kept)} VARCHAR`); }
+    await this.engine.query(
+      `UPDATE ${quoted} SET ${this.q(stash.name)} = s.v${stash.kept ? `, ${this.q(stash.kept)} = s.k` : ''} ` +
+      `FROM ${this.q(stash.table)} s WHERE ${quoted}.${this.idColumn(meta)} = s.id`
+    );
+    meta.headers.splice(index, 0, stash.name);
+    meta.columnTypes.splice(index, 0, stash.type);
+    meta.originalTypes.splice(index, 0, stash.originalType);
+    meta.columnIds!.splice(index, 0, stash.id);
+    if (meta.layout?.headerNames) { meta.layout.headerNames.splice(index, 0, stash.headerName ?? stash.name); }
+    this.columnsChanged(meta, old => (old >= index ? old + 1 : old));
+    if (stash.kept) { meta.textColumns = { ...meta.textColumns, [index]: stash.kept }; }
+  }
+
+  async dropColumnStash(stash: ColumnStash): Promise<void> {
+    await this.engine.query(`DROP TABLE IF EXISTS ${this.q(stash.table)}`).catch(() => { /* best effort */ });
   }
 
   /**
@@ -643,14 +812,14 @@ export class TableManager {
       const keep = typed.filter((_, k) => Number(row[k + 1]) > 0);
       if (keep.length === 0) { return; }
       for (const i of keep) {
-        await this.engine.query(`ALTER TABLE ${table} ADD COLUMN ${this.q(this.keptTextColumn(i))} VARCHAR`);
-        added.push(this.keptTextColumn(i));
+        await this.engine.query(`ALTER TABLE ${table} ADD COLUMN ${this.q(this.keptTextColumn(i, meta))} VARCHAR`);
+        added.push(this.keptTextColumn(i, meta));
       }
       await this.engine.query(
-        `UPDATE ${table} t SET ${keep.map(i => `${this.q(this.keptTextColumn(i))} = CASE WHEN ${differs(i)} THEN r.${this.q(meta.headers[i])} END`).join(', ')} ` +
+        `UPDATE ${table} t SET ${keep.map(i => `${this.q(this.keptTextColumn(i, meta))} = CASE WHEN ${differs(i)} THEN r.${this.q(meta.headers[i])} END`).join(', ')} ` +
         `FROM ${readQ} r WHERE t.rowid = r.rowid AND (${keep.map(differs).join(' OR ')})`
       );
-      meta.textColumns = Object.fromEntries(keep.map(i => [i, this.keptTextColumn(i)]));
+      meta.textColumns = Object.fromEntries(keep.map(i => [i, this.keptTextColumn(i, meta)]));
     } catch {
       // Can't be read alike: cells in DuckDB's form, as before (none half kept)
       for (const kept of added) {
@@ -2311,7 +2480,7 @@ export class TableManager {
     const targets: string[] = [];
     const values: string[] = [];
     meta.headers.forEach((h, i) => {
-      const kept = this.keptTextColumn(i);
+      const kept = this.keptTextColumn(i, meta);
       if (meta.columnTypes[i] === 'VARCHAR' && stashed.has(kept)) {
         targets.push(this.q(h));
         values.push(`coalesce(${this.q(kept)}, CAST(${this.q(h)} AS VARCHAR))`);
@@ -2683,7 +2852,7 @@ export class TableManager {
   /** The hidden column keeping the file's text of column `index`, added if needed. */
   private async ensureKeptText(meta: TableMeta, quoted: string, index: number): Promise<void> {
     if (meta.textColumns?.[index]) { return; }
-    const kept = this.keptTextColumn(index);
+    const kept = this.keptTextColumn(index, meta);
     await this.engine.query(`ALTER TABLE ${quoted} ADD COLUMN IF NOT EXISTS ${this.q(kept)} VARCHAR`);
     meta.textColumns = { ...meta.textColumns, [index]: kept };
   }
