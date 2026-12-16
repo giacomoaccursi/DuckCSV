@@ -46,6 +46,8 @@ export interface JsonEdit {
   inserted: Buffer;
   /** The list or object whose items changed (read again). */
   parent?: number;
+  /** How many items `parent` gained (1) or lost (-1). */
+  items?: number;
   /** The whole value of the file replaced. */
   root: boolean;
   /**
@@ -267,8 +269,8 @@ export class JsonDocument {
   async rootNode(): Promise<JsonNode> {
     const node: JsonNode = { key: '$', kind: this.root.kind === 'lines' ? 'array' : this.root.kind };
     if (this.root.kind === 'lines' || this.root.kind === 'array' || this.root.kind === 'object') {
-      const [page, scan] = await Promise.all([this.page(this.root, 0, 1), this.scanOf(this.root)]);
-      node.count = scan.count;
+      const [page, count] = await Promise.all([this.page(this.root, 0, 1), this.countOf(this.root)]);
+      node.count = count;
       if (this.root.kind === 'object') { node.keys = (await this.page(this.root, 0, FIRST_KEYS)).map(c => c.key!); }
       else if (page[0]) { node.itemKind = page[0].kind; }
     } else {
@@ -313,7 +315,7 @@ export class JsonDocument {
         const every = path.includes('*');
         const items = await this.page(ref, 0, 1);
         if (items.length > 0) {
-          found.push({ path, count: every ? undefined : (await this.scanOf(ref)).count, itemKind: items[0].kind });
+          found.push({ path, count: every ? undefined : await this.countOf(ref), itemKind: items[0].kind });
           // What is in its items: read in the first one
           queue.push({ ref: { kind: items[0].kind, start: items[0].start, end: items[0].end }, path: [...path, '*'], depth: depth + 1 });
         }
@@ -358,7 +360,7 @@ export class JsonDocument {
   async children(path: JsonPath, from: number, limit: number, previews = false, cells = 0): Promise<{ count: number; nodes: JsonNode[] }> {
     const ref = await this.resolve(path);
     if (!isContainer(ref.kind)) { return { count: 0, nodes: [] }; }
-    const { count } = await this.scanOf(ref);
+    const count = await this.countOf(ref);
     const items = await this.page(ref, from, limit);
     const list = ref.kind !== 'object';
     const nodes = await Promise.all(items.map(async ch => {
@@ -467,7 +469,7 @@ export class JsonDocument {
    * memory: the items are read a few MB at a time.
    */
   private async forEachInMemory(ref: Ref, visit: (ch: Child, doc: JsonDocument) => Promise<void>): Promise<void> {
-    const { count } = await this.scanOf(ref);
+    const count = await this.countOf(ref);
     for (let from = 0; from < count; from += CHECKPOINT) {
       const items = await this.page(ref, from, CHECKPOINT);
       for (let i = 0; i < items.length;) {
@@ -524,7 +526,7 @@ export class JsonDocument {
     if (parent.kind === 'lines' && !prev && !next) { throw new Error("The file's only value can't be removed: change it instead."); }
     // The comma (or line end) after it, or else the one before it
     const [start, end] = next ? [item.itemStart, next.itemStart] : prev ? [prev.end, item.end] : [item.itemStart, item.end];
-    return this.change(start, end, '', parent.start);
+    return this.change(start, end, '', parent.start, false, -1);
   }
 
   /**
@@ -539,7 +541,7 @@ export class JsonDocument {
     if (object && key === undefined) { throw new Error('A key is needed to add to an object.'); }
     if (object && await this.findKey(ref, key!)) { throw new Error(`${pathText(path)} already has the key ${JSON.stringify(key)}.`); }
     const value = checkedJson(json, ref.kind === 'lines');
-    const { count } = await this.scanOf(ref);
+    const count = await this.countOf(ref);
     index = Math.max(0, Math.min(index, count));
     const near = count === 0 ? [] : await this.page(ref, Math.max(0, index - 1), 2);
     const before = near.find(c => c.index === index - 1);
@@ -549,12 +551,12 @@ export class JsonDocument {
     const item = object ? `${JSON.stringify(key)}${colon}${value}` : value;
     if (ref.kind === 'lines') {
       return after
-        ? this.change(after.itemStart, after.itemStart, `${item}\n`, ref.start)
-        : this.change(before!.end, before!.end, `\n${item}`, ref.start);
+        ? this.change(after.itemStart, after.itemStart, `${item}\n`, ref.start, false, 1)
+        : this.change(before!.end, before!.end, `\n${item}`, ref.start, false, 1);
     }
-    if (after) { return this.change(after.itemStart, after.itemStart, `${item},${await this.spaceBefore(after.itemStart)}`, ref.start); }
-    if (before) { return this.change(before.end, before.end, `,${await this.spaceBefore(before.itemStart)}${item}`, ref.start); }
-    return this.change(ref.start + 1, ref.start + 1, item, ref.start);
+    if (after) { return this.change(after.itemStart, after.itemStart, `${item},${await this.spaceBefore(after.itemStart)}`, ref.start, false, 1); }
+    if (before) { return this.change(before.end, before.end, `,${await this.spaceBefore(before.itemStart)}${item}`, ref.start, false, 1); }
+    return this.change(ref.start + 1, ref.start + 1, item, ref.start, false, 1);
   }
 
   /**
@@ -699,7 +701,7 @@ export class JsonDocument {
       return;
     }
     await this.text.replace(edit.start, edit.start + edit.inserted.length, edit.removed);
-    await this.afterChange(edit.start, edit.start + edit.inserted.length, edit.removed.length, edit.parent, edit.root);
+    await this.afterChange(edit.start, edit.start + edit.inserted.length, edit.removed.length, edit.parent, edit.root, -(edit.items ?? 0));
   }
 
   async redo(edit: JsonEdit): Promise<void> {
@@ -708,7 +710,7 @@ export class JsonDocument {
       return;
     }
     await this.text.replace(edit.start, edit.start + edit.removed.length, edit.inserted);
-    await this.afterChange(edit.start, edit.start + edit.removed.length, edit.inserted.length, edit.parent, edit.root);
+    await this.afterChange(edit.start, edit.start + edit.removed.length, edit.inserted.length, edit.parent, edit.root, edit.items ?? 0);
   }
 
   /**
@@ -758,20 +760,22 @@ export class JsonDocument {
     if (dir) { await rm(dir, { recursive: true, force: true, maxRetries: 5 }).catch(() => { /* best effort */ }); }
   }
 
-  private async change(start: number, end: number, text: string, parent?: number, root = false): Promise<JsonEdit> {
+  /** `items`: how many items `parent` gains or loses by it. */
+  private async change(start: number, end: number, text: string, parent?: number, root = false, items = 0): Promise<JsonEdit> {
     const inserted = Buffer.from(text, 'utf8');
     const removed = await this.text.replace(start, end, inserted);
-    await this.afterChange(start, end, inserted.length, parent, root);
-    return { start, removed, inserted, parent, root };
+    await this.afterChange(start, end, inserted.length, parent, root, items);
+    return { start, removed, inserted, parent, root, ...(items ? { items } : {}) };
   }
 
   /**
    * After the bytes `start` to `end` became `length` bytes: what was read of
    * the containers after them moves, of those around them its end and later
-   * checkpoints move; the container whose items changed (`parent`) and any
-   * the change cut into are read again when needed.
+   * checkpoints move. The container whose items changed (`parent`, which
+   * gained `items` items) keeps its size; its checkpoints after the change
+   * are read again when needed, as is any container the change cut into.
    */
-  private async afterChange(start: number, end: number, length: number, parent: number | undefined, root: boolean): Promise<void> {
+  private async afterChange(start: number, end: number, length: number, parent: number | undefined, root: boolean, items = 0): Promise<void> {
     this.refs.clear();
     if (root) {
       this.scanned.clear();
@@ -787,6 +791,14 @@ export class JsonDocument {
       } else if (at >= end && at !== lines) {
         next.set(at + delta, { count: scan.count, end: scan.end < 0 ? -1 : scan.end + delta, checkpoints: scan.checkpoints.map(c => c + delta) });
       } else if (at < start) {
+        const around = scan.end >= 0 && (end < scan.end || (at === lines && end <= scan.end));
+        if (at === parent && around && scan.count >= 0) {
+          // Its items changed: their number is known; its checkpoints up to
+          // the change stay (the item at one is the same number), those after
+          // it are read again when needed
+          next.set(at, { count: scan.count + items, end: scan.end + delta, checkpoints: scan.checkpoints.filter(c => c <= start) });
+          continue;
+        }
         // Around the change: its checkpoints before it stay, those after it
         // move; from one the change cut into (or, in `parent`, from the
         // change on: the items' numbers changed) it is read again when needed
@@ -795,7 +807,6 @@ export class JsonDocument {
         for (const c of scan.checkpoints) {
           if (c < start || (c === start && end > start && whole)) { checkpoints.push(c); } else if (c >= end && whole) { checkpoints.push(c + delta); } else { whole = false; break; }
         }
-        const around = scan.end >= 0 && (end < scan.end || (at === lines && end <= scan.end));
         next.set(at, whole && around ? { count: scan.count, end: scan.end + delta, checkpoints } : { count: -1, end: -1, checkpoints });
       }
     }
@@ -1013,10 +1024,16 @@ export class JsonDocument {
 
   // ─── Scanning ────────────────────────────────────────────────────────────
 
-  /** The container scanned through (once): its size and checkpoints. */
+  /** How many items a container has (known after a change without scanning it again, see afterChange). */
+  private async countOf(ref: Ref): Promise<number> {
+    const known = this.scanned.get(ref.start);
+    return known && known.count >= 0 ? known.count : (await this.scanOf(ref)).count;
+  }
+
+  /** The container scanned through (once): its size and all its checkpoints. */
   private async scanOf(ref: Ref): Promise<Scanned> {
     const known = this.scanned.get(ref.start);
-    if (known && known.count >= 0) { return known; }
+    if (known && known.count >= 0 && known.checkpoints.length >= Math.ceil(known.count / CHECKPOINT)) { return known; }
     // Only its first checkpoints known: from the last of them
     const from = known && known.checkpoints.length > 1 ? known.checkpoints.length - 1 : 0;
     const scan = from > 0 ? await this.scan(ref, known!.checkpoints[from], from * CHECKPOINT) : await this.scan(ref, ref.start + 1, 0);
@@ -1048,7 +1065,7 @@ export class JsonDocument {
 
   /** Every item of a container, in order (read in pages). */
   private async forEachItem(ref: Ref, visit: (ch: Child) => Promise<void>): Promise<void> {
-    const { count } = await this.scanOf(ref);
+    const count = await this.countOf(ref);
     for (let from = 0; from < count; from += CHECKPOINT) {
       for (const ch of await this.page(ref, from, CHECKPOINT)) { await visit(ch); }
     }

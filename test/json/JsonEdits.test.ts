@@ -218,6 +218,27 @@ describe('what was read stays right after changes', () => {
     return other;
   }
 
+  it('an item added or removed, a key in every item: the size of a long list known without reading it again', async () => {
+    const items = Array.from({ length: CHECKPOINT * 3 }, (_, i) => ({ i, text: 'x'.repeat(2000) }));
+    const doc = await docOf(JSON.stringify(items));
+    await doc.children([], CHECKPOINT * 3 - 2, 2);
+    // What is read past the first MBs of the file
+    const text = (doc as unknown as { text: { read: (position: number, length: number) => Promise<Buffer> } }).text;
+    const read = text.read.bind(text);
+    let far = 0;
+    text.read = async (position, length) => { if (position > 3_000_000) { far++; } return read(position, length); };
+    const removed = await doc.remove([5]);
+    await doc.insert([], 7, '{"i": -1}');
+    expect((await doc.rootNode()).count).toBe(CHECKPOINT * 3);
+    expect((await doc.children([], 0, 3)).count).toBe(CHECKPOINT * 3);
+    await doc.undo(removed);
+    expect((await doc.rootNode()).count).toBe(CHECKPOINT * 3 + 1);
+    expect(far).toBe(0);
+    // Further down: read again when asked for, and right
+    const other = await fresh(doc);
+    expect(await doc.children([], CHECKPOINT * 2 + 5, 3)).toEqual(await other.children([], CHECKPOINT * 2 + 5, 3));
+  });
+
   it('random changes on a long list: the same items as the file read again', async () => {
     let seed = 7;
     const random = (n: number) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
