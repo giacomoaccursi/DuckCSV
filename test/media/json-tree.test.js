@@ -180,6 +180,16 @@ describe('the tree', () => {
     expect(sent.at(-1)).toEqual({ type: 'jsonShowTable', path: [] });
   });
 
+  it("the file's own list is called by the file's name, not $", () => {
+    post({ type: 'jsonView', root: { key: '$', kind: 'array', count: 3 }, fileName: 'orders.json', table: [], tableLists: [], view: 'table', reset: true });
+    expect(document.getElementById('jsonPath').textContent).toBe('Table of orders.json');
+    post({ type: 'jsonView', root: { key: '$', kind: 'array', count: 3 }, fileName: 'orders.json', table: ['*', 'lines'], tableLists: [[]], view: 'table', reset: false });
+    expect(barButtons()[0]).toBe('Up: orders.json');
+    click(document.getElementById('jsonListsBtn'));
+    answer('jsonLists', { type: 'jsonLists', lists: [{ path: [], count: 3, itemKind: 'object' }, { path: ['*', 'lines'], itemKind: 'object' }] });
+    expect([...document.querySelectorAll('.context-menu-item')].map(i => i.textContent)).toEqual(['orders.json  (3 items)', '✓ $[*].lines  (in every item)']);
+  });
+
   it("the table's nested columns opened up, and closed again", () => {
     post({ type: 'jsonView', root: ROOT, fileName: 'shop.json', table: ['orders'], view: 'table', reset: false });
     click([...document.querySelectorAll('#jsonActions button')].find(b => b.textContent === 'Expand nested columns'));
