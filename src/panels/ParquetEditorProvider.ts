@@ -12,6 +12,9 @@ import { Services } from '../services/Services';
 
 export { PARQUET_EDITOR };
 
+/** DuckCSV as an editor of CSV and TSV files: offered ("Reopen Editor With…"), or the default if the user makes it so. */
+export const CSV_EDITOR = 'duckcsv.csv';
+
 export class ParquetEditorProvider implements vscode.CustomReadonlyEditorProvider {
   constructor(
     private readonly extensionUri: vscode.Uri,
@@ -28,10 +31,17 @@ export class ParquetEditorProvider implements vscode.CustomReadonlyEditorProvide
   }
 }
 
-/** Register DuckCSV as the editor of *.parquet files (see package.json, customEditors). */
+/**
+ * Register DuckCSV as the editor of *.parquet files, and as one of *.csv and
+ * *.tsv files (see package.json, customEditors): the same grid as the preview.
+ */
 export function registerParquetEditor(context: vscode.ExtensionContext, services: Services): void {
+  for (const viewType of [PARQUET_EDITOR, CSV_EDITOR]) { register(context, services, viewType); }
+}
+
+function register(context: vscode.ExtensionContext, services: Services, viewType: string): void {
   context.subscriptions.push(vscode.window.registerCustomEditorProvider(
-    PARQUET_EDITOR,
+    viewType,
     new ParquetEditorProvider(context.extensionUri, services),
     {
       // Hidden, the tab keeps its grid (scroll position, selection, query), like the preview

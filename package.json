@@ -49,6 +49,19 @@
         ],
         "customEditors": [
             {
+                "viewType": "duckcsv.csv",
+                "displayName": "DuckCSV",
+                "selector": [
+                    {
+                        "filenamePattern": "*.csv"
+                    },
+                    {
+                        "filenamePattern": "*.tsv"
+                    }
+                ],
+                "priority": "option"
+            },
+            {
                 "viewType": "duckcsv.parquet",
                 "displayName": "DuckCSV",
                 "selector": [
@@ -84,7 +97,7 @@
             "editor/title": [
                 {
                     "command": "duckcsv.preview",
-                    "when": "(resourceExtname == .csv || resourceExtname == .tsv || resourceExtname == .parquet || resourceExtname == .json || resourceExtname == .ndjson || resourceExtname == .jsonl || resourceExtname == .xlsx || resourceExtname == .xlsm || resourceLangId == csv) && activeCustomEditorId != 'duckcsv.parquet' && activeCustomEditorId != 'duckcsv.excel'",
+                    "when": "(resourceExtname == .csv || resourceExtname == .tsv || resourceExtname == .parquet || resourceExtname == .json || resourceExtname == .ndjson || resourceExtname == .jsonl || resourceExtname == .xlsx || resourceExtname == .xlsm || resourceLangId == csv) && activeCustomEditorId != 'duckcsv.parquet' && activeCustomEditorId != 'duckcsv.excel' && activeCustomEditorId != 'duckcsv.csv'",
                     "group": "navigation"
                 }
             ],

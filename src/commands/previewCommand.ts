@@ -6,7 +6,7 @@ import * as vscode from 'vscode';
 import { extname, basename } from 'path';
 import { CsvPreviewPanel } from '../panels/CsvPreviewPanel';
 import { CsvWorkspacePanel } from '../panels/CsvWorkspacePanel';
-import { PARQUET_EDITOR } from '../panels/ParquetEditorProvider';
+import { CSV_EDITOR, PARQUET_EDITOR } from '../panels/ParquetEditorProvider';
 import { DATABASE_EDITOR, EXCEL_EDITOR } from '../panels/DatabaseEditorProvider';
 import { DATABASE_EXTENSIONS, EXCEL_EXTENSIONS } from '../services/databaseSource';
 import { TABLE_EXTENSIONS } from '../shared/fileFormat';
@@ -74,7 +74,35 @@ async function openPreview(
     await vscode.commands.executeCommand('vscode.openWith', resolvedUri, DATABASE_EDITOR, viewColumn);
     return;
   }
+  // A CSV file in DuckCSV's editor of CSV files: a tab of its own, kept when the window opens again
+  if (ext === '.csv' || ext === '.tsv') {
+    await vscode.commands.executeCommand('vscode.openWith', resolvedUri, CSV_EDITOR, viewColumn);
+    await offerCsvDefault(context);
+    return;
+  }
   CsvPreviewPanel.createOrShow(context.extensionUri, services, resolvedUri, viewColumn);
+}
+
+const ASKED_CSV_DEFAULT = 'duckcsv.askedCsvDefault';
+const OPEN_IN_DUCKCSV = 'Always Open in DuckCSV';
+
+/**
+ * The first time a CSV file is opened in DuckCSV: offer to open CSV and TSV
+ * files in it from then on (VS Code opens them as text); asked once.
+ */
+async function offerCsvDefault(context: vscode.ExtensionContext): Promise<void> {
+  const state = context.globalState;
+  if (!state || state.get<boolean>(ASKED_CSV_DEFAULT)) { return; }
+  await state.update(ASKED_CSV_DEFAULT, true);
+  const config = vscode.workspace.getConfiguration('workbench');
+  const associations = config.get<Record<string, string>>('editorAssociations') ?? {};
+  if (associations['*.csv']) { return; }
+  const choice = await vscode.window.showInformationMessage(
+    'Open CSV and TSV files in DuckCSV from now on? ("Reopen Editor With…" still opens them as text.)',
+    OPEN_IN_DUCKCSV, 'Not Now'
+  );
+  if (choice !== OPEN_IN_DUCKCSV) { return; }
+  await config.update('editorAssociations', { ...associations, '*.csv': CSV_EDITOR, '*.tsv': CSV_EDITOR }, vscode.ConfigurationTarget.Global);
 }
 
 async function openWorkspace(

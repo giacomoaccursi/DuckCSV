@@ -37,6 +37,9 @@ export const workspace = {
       const name = section ? `${section}.${key}` : key;
       return configuration.has(name) ? configuration.get(name) as T : defaultValue;
     },
+    update: async (key: string, value: unknown, _target?: unknown) => {
+      configuration.set(section ? `${section}.${key}` : key, value);
+    },
   }),
   fs: {
     stat: async (uri: Uri) => {
@@ -72,3 +75,5 @@ export const commands = {
   registerCommand: () => ({ dispose: () => {} }),
   executeCommand: async () => {},
 };
+
+export const ConfigurationTarget = { Global: 1, Workspace: 2, WorkspaceFolder: 3 };
