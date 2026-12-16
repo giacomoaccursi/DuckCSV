@@ -116,6 +116,8 @@ interface CsvDialect {
   header?: boolean;
   /** The line limit it was sniffed with, when its lines are longer than DuckDB reads by default. */
   lineLimit?: number;
+  /** Numbers written with a decimal comma and dots between thousands (1.234,56): see usesDecimalComma. */
+  decimalComma?: boolean;
 }
 
 /**
@@ -127,6 +129,8 @@ export interface CsvLayout {
   newline: '\n' | '\r\n' | '\r';
   /** The file starts with a UTF-8 byte order mark (Excel needs it to read accents). */
   bom: boolean;
+  /** Its numbers are written 1.234,56 (read so; numbers typed so too). */
+  decimalComma?: boolean;
   /** Not UTF-8: the encoding it is read from and saved in (see shared/textEncoding). */
   encoding?: Exclude<TextEncoding, 'utf-8'>;
   /** The first line holds the column names. */
@@ -280,6 +284,13 @@ interface ViewSearch {
   columns: string[];
   /** The search (no filters) on the table aliased `t`, see SqlBuilder.searchMatch */
   match: string;
+}
+
+/** A number written with a decimal comma (3,75 — 1.234,5 — -12) as DuckDB reads it (3.75); undefined: not one. */
+export function decimalCommaNumber(text: string): string | undefined {
+  const t = text.trim();
+  if (!/^[-+]?(\d{1,3}(\.\d{3})+|\d+)(,\d+)?$/.test(t)) { return undefined; }
+  return t.replace(/\./g, '').replace(',', '.');
 }
 
 export class TableManager {
@@ -443,6 +454,7 @@ export class TableManager {
     let rejected: { count: number; samples: { line: number; error: string }[]; lineLimit?: number } = { count: 0, samples: [] };
     // Dialect as detected by DuckDB (quotes taken into account), CSV only
     const dialect = !isCsv ? undefined : await this.sniffDialect(safeFilePath);
+    if (dialect && dialect.delimiter !== ',') { dialect.decimalComma = await this.usesDecimalComma(safeFilePath, dialect); }
 
     // Drop only this table (and its view) — never anything owned by other panels
     this.dropViewFor(tableName);
@@ -530,6 +542,7 @@ export class TableManager {
 
     const layout = !isCsv ? undefined : await this.readLayout(textPath, safeFilePath, headers, dialect, lineLimit);
     if (layout && encoding) { layout.encoding = encoding; }
+    if (layout && dialect?.decimalComma) { layout.decimalComma = true; }
     const parquet = format === 'parquet' ? await this.readParquetWriteOptions(safeFilePath) : undefined;
 
     const meta: TableMeta = {
@@ -675,6 +688,42 @@ export class TableManager {
     );
   }
 
+  /**
+   * Whether the file writes its numbers with a decimal comma (1.234,56, as
+   * Excel does in Italy, Germany, France…): some column holds only such
+   * numbers, one at least with a comma; and no column holds numbers with a
+   * decimal point (1.5 — "1.234" may be either: a thousand, here). Read from
+   * the first rows.
+   */
+  private async usesDecimalComma(safeFilePath: string, dialect: CsvDialect): Promise<boolean> {
+    const lit = (v: string) => `'${v.replace(/'/g, "''")}'`;
+    const quoting = dialect.quote ? `quote=${lit(dialect.quote)}, escape=${lit(dialect.escape || dialect.quote)}` : `quote=''`;
+    let rows: (string | null)[][];
+    try {
+      rows = (await this.engine.query(
+        `SELECT * FROM read_csv('${safeFilePath}', header=false, all_varchar=true, delim=${lit(dialect.delimiter)}, ${quoting}, ` +
+        `skip=${dialect.skipRows}, null_padding=true, ignore_errors=true${dialect.comment ? `, comment=${lit(dialect.comment)}` : ''}` +
+        `${lineOption(dialect.lineLimit)}) LIMIT 2001`
+      )).rows;
+    } catch {
+      return false;
+    }
+    if (dialect.header !== false) { rows = rows.slice(1); }
+    const comma = /^[-+]?(\d{1,3}(\.\d{3})+|\d+)(,\d+)?$/;
+    const point = /^[-+]?\d*\.\d+$/;
+    const thousands = /^[-+]?\d{1,3}(\.\d{3})+$/;
+    let commaColumn = false;
+    const width = Math.max(0, ...rows.map(r => r.length));
+    for (let c = 0; c < width; c++) {
+      const values = rows.map(r => (r[c] ?? '').trim()).filter(v => v !== '');
+      if (values.length === 0) { continue; }
+      // A column of numbers with a decimal point: not a file of decimal commas
+      if (values.every(v => /^[-+]?\d+(\.\d+)?$/.test(v)) && values.some(v => point.test(v) && !thousands.test(v))) { return false; }
+      if (values.every(v => comma.test(v)) && values.some(v => v.includes(','))) { commaColumn = true; }
+    }
+    return commaColumn;
+  }
+
   /** Delimiter and quote character DuckDB detects for the file ('' = no quoting). */
   private async sniffDialect(safeFilePath: string): Promise<CsvDialect | undefined> {
     // Lines longer than DuckDB reads by default: sniffed again with a limit as long as they are
@@ -734,6 +783,7 @@ export class TableManager {
         ['Delimiter', `${meta.delimiter} (${JSON.stringify(meta.delimiterChar)})`],
         ['Line endings', newline],
         ['Encoding', encodingLabel(layout?.encoding ?? 'utf-8')],
+        ['Numbers', layout?.decimalComma ? 'decimal comma: 1.234,56' : 'decimal point: 1234.56'],
         ['Byte order mark (BOM)', yesNo(layout?.bom || layout?.encoding?.startsWith('utf-16'))],
         ['Header row', yesNo(layout?.header ?? true)],
       ];
@@ -933,7 +983,8 @@ export class TableManager {
     const sniffed = !dialect ? '' : `, delim=${lit(dialect.delimiter)}, quote=${lit(dialect.quote)}, escape=${lit(dialect.escape)}` +
       (dialect.header === undefined ? '' : `, header=${dialect.header}`) +
       (dialect.skipRows > 0 ? `, skip=${dialect.skipRows}` : '') +
-      (dialect.comment ? `, comment=${lit(dialect.comment)}` : '');
+      (dialect.comment ? `, comment=${lit(dialect.comment)}` : '') +
+      (dialect.decimalComma ? `, decimal_separator=',', thousands='.'` : '');
     // DuckDB guesses each column's type from a sample: a row whose value
     // doesn't fit it (text far down a column of numbers) was skipped — and
     // lost on save. Such columns are read as text instead (their text is what
@@ -1903,10 +1954,15 @@ export class TableManager {
     if (columnIndex < 0 || columnIndex >= headers.length) { return; }
 
     const colName = this.q(headers[columnIndex]);
-    const escapedValue = value.replace(/'/g, "''");
     const quoted = this.q(tableName);
     const types = meta ? meta.columnTypes : await this.getColumnTypes(tableName);
     const idCol = this.idColumn(meta);
+    // A file of decimal commas: a number typed so (3,75 — 1.234,5) is that number, its text kept as typed
+    const typedText = value;
+    const local = meta?.layout?.decimalComma && /^(TINYINT|SMALLINT|INTEGER|BIGINT|HUGEINT|U\w*INT|FLOAT|DOUBLE|REAL|DECIMAL)/.test(types[columnIndex] ?? '')
+      ? decimalCommaNumber(value) : undefined;
+    if (local !== undefined) { value = local; }
+    const escapedValue = value.replace(/'/g, "''");
 
     // Lists, structs and maps keep their type (a Parquet file would lose its
     // structure): the value is read as DuckDB writes it or as JSON, or refused
@@ -1940,10 +1996,11 @@ export class TableManager {
     const typed = !typeWidened && types[columnIndex] !== undefined && types[columnIndex] !== 'VARCHAR';
     const sqlValue = value === '' && typed ? 'NULL' : `'${escapedValue}'`;
     // A CSV keeps the text typed where DuckDB would write it otherwise ("2.50", not 2.5)
-    const keep = typed && value !== '' && meta?.format === 'csv' && await this.writesDifferently(`'${escapedValue}'`, types[columnIndex]!);
+    const keep = typed && value !== '' && meta?.format === 'csv' &&
+      (typedText !== value || await this.writesDifferently(`'${escapedValue}'`, types[columnIndex]!));
     if (keep && meta) { await this.ensureKeptText(meta, quoted, columnIndex); }
     const kept = meta?.textColumns?.[columnIndex];
-    const keptSet = kept && typed ? `, ${this.q(kept)} = ${keep ? `'${escapedValue}'` : 'NULL'}` : '';
+    const keptSet = kept && typed ? `, ${this.q(kept)} = ${keep ? `'${typedText.replace(/'/g, "''")}'` : 'NULL'}` : '';
     try {
       await this.engine.query(`UPDATE ${quoted} SET ${colName} = ${sqlValue}${keptSet} WHERE ${idCol} = ${rowid}`);
     } catch (err) {
