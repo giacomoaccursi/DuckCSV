@@ -155,6 +155,8 @@ export class CsvPreviewPanel extends BasePanel {
       // A Parquet file has no delimiter: its format and compression instead
       delimiter: this.fileFormatLabel() ?? meta.delimiter,
       fileName: this.fileName,
+      // A JSON file's list inside it: the SQL hint names its path, not the file
+      sourceName: this.json && this.jsonTable && this.jsonTable.length > 0 ? this.fileName + pathText(this.jsonTable).slice(1) : undefined,
       fileSize: this.fileSize,
       sort: this.viewState.sort,
       filters: this.viewState.filters,

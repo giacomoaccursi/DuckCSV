@@ -58,10 +58,17 @@ export function pathText(path) {
   return '$' + path.map(p => (p === '*' ? '[*]' : typeof p === 'number' ? `[${p}]` : /^[A-Za-z_][A-Za-z0-9_]*$/.test(p) ? `.${p}` : `[${JSON.stringify(p)}]`)).join('');
 }
 
-/** A path as shown: the file's own value by the file's name ("$" means nothing to most). */
-function shownPath(path) {
-  return path.length === 0 ? fileName : pathText(path);
+/**
+ * A path as shown: JSONPath, its root by the file's name in place of "$"
+ * (`orders.json[*].lines`, `orders.json.results[3]`). "Copy path" copies
+ * the standard form, with "$".
+ */
+export function filePath(path, file = fileName) {
+  return file + pathText(path).slice(1);
 }
+
+/** What "[*]" means, where it shows. */
+const EVERY_ITEM = '[*] = every item, all in one table';
 
 /**
  * The lists like the one at `path` in every item of the list around it:
@@ -290,23 +297,20 @@ function button(act, label, title) {
 function renderBar() {
   if (!el.path) { return; }
   if (view === 'table' && tablePath) {
-    // Its steps: those that are lists show that list as the table instead
-    const lists = new Set(tableLists.map(list => list.length));
-    const steps = [{ text: tablePath.length === 0 ? fileName : '$', depth: 0 }, ...tablePath.map((p, i) => ({ text: pathText([p]).slice(1), depth: i + 1 }))];
-    el.path.innerHTML = 'Table of <span class="json-code">' + steps.map(({ text, depth }) => lists.has(depth)
-      ? `<span class="json-crumb json-table-crumb" data-table-depth="${depth}" title="Show ${escapeHtml(shownPath(tablePath.slice(0, depth)))} as the table">${escapeHtml(text)}</span>`
-      : escapeHtml(text)).join('') + '</span>';
+    // A list put together from every row of another: said whole, with what tells the rows apart
+    const every = tablePath.includes('*') ? ` title="${escapeHtml(`${EVERY_ITEM}: parent_index (and parent_id) is the item each row comes from`)}"` : '';
+    el.path.innerHTML = `Table <span class="json-code"${every}>${escapeHtml(filePath(tablePath))}</span>`;
     const up = tableLists[tableLists.length - 1];
-    el.actions.innerHTML = (up ? button('tableUp', `Up: ${shownPath(up)}`, 'Show the list this one is in as the table') : '') +
+    el.actions.innerHTML = (up ? button('tableUp', '↑ Up', `Show ${filePath(up)}, the list this one is in, as the table`) : '') +
       button('showInTree', 'Show in tree', 'Show this list in the tree') +
       (tableFlat
-        ? button('flat', 'Collapse nested columns', 'Show each object of the items in one column again')
-        : button('flat', 'Expand nested columns', 'Open the objects of the items into columns of their own (customer.name, customer.city…): filter, sort and edit them'));
+        ? button('flat', 'Collapse columns', 'Show each object of the items in one column again')
+        : button('flat', 'Expand columns', 'Open the objects of the items into columns of their own (customer.name, customer.city…): filter, sort and edit them'));
     return;
   }
   const entry = selected ?? root;
   if (!entry) { el.path.innerHTML = ''; el.actions.innerHTML = ''; return; }
-  const crumbs = [`<span class="json-crumb" data-depth="0" title="The file's value ($)">${escapeHtml(entry.path.length === 0 ? fileName : '$')}</span>`];
+  const crumbs = [`<span class="json-crumb" data-depth="0" title="The file's value ($)">${escapeHtml(fileName)}</span>`];
   entry.path.forEach((p, i) => {
     crumbs.push(`<span class="json-crumb" data-depth="${i + 1}">${escapeHtml(pathText([p]).slice(1))}</span>`);
   });
@@ -317,7 +321,10 @@ function renderBar() {
   if (isTableable(entry)) {
     actions += button('table', 'Show as table', 'Show this list as a table: filter, sort, query it with SQL, save it as CSV or Parquet');
     const every = everyItemPath(entry.path);
-    if (every) { actions += button('tableAll', `Table of all: ${pathText(every)}`, 'One table of these lists in every item, each row with the index of its item (parent_index) and its id (parent_id), when it has one'); }
+    if (every) {
+      actions += button('tableAll', `Table ${filePath(every)}`,
+        `${EVERY_ITEM}: these lists of every item, each row with the item it comes from (parent_index, and parent_id when the items have an id)`);
+    }
   }
   el.actions.innerHTML = actions;
   renderInfo();
@@ -423,7 +430,7 @@ function runSearch(query) {
     const { matches, more } = reply;
     const head = matches.length === 0 ? 'No matches' : more ? `First ${count(matches.length)} matches` : matches.length === 1 ? '1 match' : `${count(matches.length)} matches`;
     el.results.innerHTML = `<div class="json-results-head">${head}</div>` + matches.map((m, i) =>
-      `<div class="json-result" data-match="${i}"><span class="json-result-path">${escapeHtml(pathText(m.path))}</span>` +
+      `<div class="json-result" data-match="${i}"><span class="json-result-path">${escapeHtml(filePath(m.path))}</span>` +
       `<span class="json-result-text">${m.inKey ? '(key)' : escapeHtml(m.text)}</span></div>`).join('');
     el.results.matches = matches;
   });
@@ -481,7 +488,7 @@ function onView(message) {
     if (isContainer(message.root)) { root.open = true; load(root, 0, PAGE, 'replace'); }
   }
   if (el.tableBtn) {
-    el.tableBtn.dataset.tooltip = tablePath === null ? 'Choose a list of the file to show as a table' : `Show the table of ${shownPath(tablePath)}`;
+    el.tableBtn.dataset.tooltip = tablePath === null ? 'Choose a list of the file to show as a table' : `Show the table of ${filePath(tablePath)}`;
   }
   setView(message.view ?? view ?? 'tree');
   refresh();
@@ -566,8 +573,6 @@ function onTreeClick(e) {
 }
 
 function onBarClick(e) {
-  const tableCrumb = e.target.closest('.json-table-crumb');
-  if (tableCrumb) { showAsTable(tablePath.slice(0, Number(tableCrumb.dataset.tableDepth))); return; }
   const crumb = e.target.closest('.json-crumb');
   if (crumb) {
     const entry = entryAtDepth(Number(crumb.dataset.depth));
@@ -674,14 +679,15 @@ function chooseList(anchor) {
   request({ type: 'jsonLists' }, reply => {
     if (reply.error) { showNotice(reply.error); return; }
     const box = anchor.getBoundingClientRect();
-    const shown = tablePath ? shownPath(tablePath) : null;
-    const items = reply.lists.length === 0
-      ? [{ label: 'This file has no lists', disabled: true, action: () => {} }]
-      : reply.lists.map(list => {
-        const text = shownPath(list.path);
-        const size = list.count === undefined ? 'in every item' : list.count === 1 ? '1 item' : `${count(list.count)} items`;
-        return { label: `${text === shown ? '✓ ' : ''}${text}  (${size})`, title: `Show ${text} as the table`, action: () => showAsTable(list.path) };
-      });
+    const shown = tablePath ? pathText(tablePath) : null;
+    const item = (list, label) => {
+      const size = list.count === undefined ? '' : list.count === 1 ? '  ·  1 row' : `  ·  ${count(list.count)} rows`;
+      return { label: `${pathText(list.path) === shown ? '✓ ' : ''}${label}${size}`, title: 'Show it as the table', action: () => showAsTable(list.path) };
+    };
+    // What [*] means first, when some list has it
+    const items = reply.lists.some(list => list.path.includes('*')) ? [{ label: EVERY_ITEM, disabled: true, action: () => {} }] : [];
+    for (const list of reply.lists) { items.push(item(list, filePath(list.path))); }
+    if (items.length === 0) { items.push({ label: 'This file has no lists', disabled: true, action: () => {} }); }
     showContextMenu(box.left + window.scrollX, box.bottom + window.scrollY, items);
   });
 }
@@ -818,7 +824,7 @@ function editAsJson(entry) {
   request({ type: 'jsonValueText', path: entry.path }, reply => {
     if (reply.error) { showNotice(reply.error); return; }
     openJsonDialog({
-      title: `Edit ${shownPath(entry.path)} as JSON`,
+      title: `Edit ${filePath(entry.path)} as JSON`,
       value: reply.text,
       apply: ({ value }) => change({ op: 'set', path: entry.path, value }),
     });
@@ -828,7 +834,7 @@ function editAsJson(entry) {
 /** A long string, or one on several lines: edited as text (read whole, when cut). */
 function editLongText(entry) {
   const open = (text) => openJsonDialog({
-    title: `Edit ${shownPath(entry.path)}`,
+    title: `Edit ${filePath(entry.path)}`,
     value: text,
     text: true,
     apply: ({ value }) => change({ op: 'set', path: entry.path, value: JSON.stringify(value) }),
@@ -854,7 +860,7 @@ const BLANKS = { string: '""', number: '0', boolean: 'false', array: '[]', null:
 function addInto(entry, index) {
   const object = entry.node.kind === 'object';
   const open = (value) => openJsonDialog({
-    title: object ? `Add a key to ${shownPath(entry.path)}` : `Add an item to ${shownPath(entry.path)}`,
+    title: object ? `Add a key to ${filePath(entry.path)}` : `Add an item to ${filePath(entry.path)}`,
     key: object ? '' : undefined,
     value,
     apply: ({ key, value: json }) => (object && !key ? Promise.resolve('Write the key.') : change({ op: 'insert', path: entry.path, index: index ?? entry.count, key: object ? key : undefined, value: json })),
@@ -874,7 +880,7 @@ function removeEntry(entry) {
   if (!entry || entry === root) { return; }
   const path = entry.path;
   request({ type: 'jsonEdit', op: 'remove', path }, reply => {
-    if (reply.error) { showNotice(reply.error); } else { showNotice(`Deleted ${pathText(path)}.`, true); }
+    if (reply.error) { showNotice(reply.error); } else { showNotice(`Deleted ${filePath(path)}.`, true); }
   });
 }
 

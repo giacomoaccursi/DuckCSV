@@ -372,6 +372,13 @@ describe('JSON files', () => {
       expect(readFileSync(path, 'utf8')).toBe('parent_index,parent_id,product,qty\n0,1,Cup,2\n0,1,Bag,1\n2,3,Pen,5\n');
     });
 
+    it("a list inside the file: the SQL hint names its path, not the file", async () => {
+      const panel = await preview('orders.json', JSON.stringify(orders));
+      expect(page(panel).sourceName).toBeUndefined();
+      await panel.send({ type: 'jsonShowTable', path: ['*', 'lines'] });
+      expect(page(panel)).toMatchObject({ sourceName: 'orders.json[*].lines', tableName: 'lines' });
+    });
+
     it('a list shown as the table: the lists it is in, to go back to one of them', async () => {
       const panel = await preview('api.json', api);
       await panel.send({ type: 'jsonShowTable', path: ['results', 0, 'lines'] });

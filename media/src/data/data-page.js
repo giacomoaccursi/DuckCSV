@@ -25,7 +25,8 @@ export function getDataWindow() { return dataWindow; }
 /**
  * Above the query bar: the name to use for the file in SQL. Only when it
  * differs from the file name (the preview: "people.csv" is the table
- * "people", or "people_2" when another preview already uses "people").
+ * "people", or "people_2" when another preview already uses "people"). A
+ * JSON file's list inside it is named by its path (`orders.json[*].lines`).
  */
 function showQueryHint(fileName, tableName) {
   const hint = document.getElementById('queryHint');
@@ -103,7 +104,7 @@ export function applyDataPage(data, { setOriginalHeaders = false, trackDirty = t
   if (queryInput && data.tableName) {
     queryInput.setAttribute('placeholder', `SELECT * FROM ${data.tableName} WHERE ... ORDER BY ... LIMIT 100`);
   }
-  showQueryHint(data.fileName, data.tableName);
+  showQueryHint(data.sourceName || data.fileName, data.tableName);
   state.sort = data.sort;
   state.filters = data.filters;
   state.searchTerm = data.searchTerm;

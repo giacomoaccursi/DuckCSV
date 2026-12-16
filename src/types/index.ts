@@ -55,6 +55,8 @@ export interface ColumnProfile {
 export type NestedValues = Record<number, string[]>;
 
 export interface DataPagePayload {
+  /** What the table is of, when not the whole file (a JSON file's list: its path, `orders.json[*].lines`). */
+  sourceName?: string;
   headers: string[];
   columnTypes: string[];
   rows: string[][];

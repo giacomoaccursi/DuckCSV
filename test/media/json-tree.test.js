@@ -86,8 +86,9 @@ describe('the tree', () => {
       { path: ['orders', '*', 'lines'], itemKind: 'object' },
     ] });
     const items = [...document.querySelectorAll('.context-menu-item')];
-    expect(items.map(i => i.textContent)).toEqual(['$.orders  (450 items)', '$.orders[*].lines  (in every item)']);
-    click(items[1]);
+    expect(items.map(i => i.textContent)).toEqual(['[*] = every item, all in one table', 'shop.json.orders  ·  450 rows', 'shop.json.orders[*].lines']);
+    expect(items[0].disabled).toBe(true);
+    click(items[2]);
     expect(sent.at(-1)).toEqual({ type: 'jsonShowTable', path: ['orders', '*', 'lines'] });
   });
 
@@ -95,7 +96,7 @@ describe('the tree', () => {
     post({ type: 'jsonView', root: ROOT, fileName: 'shop.json', table: ['orders'], view: 'table', reset: false });
     click(document.getElementById('jsonListsBtn'));
     answer('jsonLists', { type: 'jsonLists', lists: [{ path: ['orders'], count: 450, itemKind: 'object' }] });
-    expect(document.querySelector('.context-menu-item').textContent).toBe('✓ $.orders  (450 items)');
+    expect(document.querySelector('.context-menu-item').textContent).toBe('✓ shop.json.orders  ·  450 rows');
   });
 
   it('a file with no lists says so', () => {
@@ -133,7 +134,7 @@ describe('the tree', () => {
     expect(document.querySelector('.json-row.selected').textContent).toContain('port');
     key('ArrowLeft');
     expect(document.querySelector('.json-row.selected').textContent).toContain('server');
-    expect(document.getElementById('jsonPath').textContent).toBe('$.server');
+    expect(document.getElementById('jsonPath').textContent).toBe('shop.json.server');
   });
 
   it('the bar: copy the path or the value, a list as a table, the lists of every item as one', () => {
@@ -146,7 +147,7 @@ describe('the tree', () => {
     click(rowOf('0:'));
     answer('jsonChildren', { type: 'jsonChildren', from: 0, count: 2, nodes: [{ key: 'id', kind: 'number', value: '1' }, { key: 'lines', kind: 'array', count: 3, itemKind: 'object' }] });
     click(rowOf('lines'));
-    expect(barButtons()).toEqual(['Copy path', 'Copy value', 'Expand', 'Collapse all', 'Show as table', 'Table of all: $.orders[*].lines']);
+    expect(barButtons()).toEqual(['Copy path', 'Copy value', 'Expand', 'Collapse all', 'Show as table', 'Table shop.json.orders[*].lines']);
     click([...document.querySelectorAll('#jsonActions button')].at(-1));
     expect(sent.at(-1)).toEqual({ type: 'jsonShowTable', path: ['orders', '*', 'lines'] });
     // The table's view at once (its loading screen); the extension sends the table
@@ -156,7 +157,7 @@ describe('the tree', () => {
   it('switches to the table shown, and back to its list in the tree', () => {
     post({ type: 'jsonView', root: ROOT, fileName: 'shop.json', table: ['orders'], view: 'table', reset: false });
     expect(document.body.dataset.jsonView).toBe('table');
-    expect(document.getElementById('jsonPath').textContent).toBe('Table of $.orders');
+    expect(document.getElementById('jsonPath').textContent).toBe('Table shop.json.orders');
     expect(document.getElementById('jsonTableBtn').disabled).toBe(false);
     click(document.querySelector('#jsonActions button'));
     expect(document.body.dataset.jsonView).toBe('tree');
@@ -169,33 +170,31 @@ describe('the tree', () => {
 
   it('from a list shown as the table, back to a list it is in', () => {
     post({ type: 'jsonView', root: ROOT, fileName: 'shop.json', table: ['orders', 3, 'lines'], tableLists: [[], ['orders']], view: 'table', reset: false });
-    expect(document.getElementById('jsonPath').textContent).toBe('Table of $.orders[3].lines');
-    expect(barButtons()).toEqual(['Up: $.orders', 'Show in tree', 'Expand nested columns']);
+    expect(document.getElementById('jsonPath').textContent).toBe('Table shop.json.orders[3].lines');
+    expect(barButtons()).toEqual(['↑ Up', 'Show in tree', 'Expand columns']);
     click(document.querySelector('#jsonActions button'));
     expect(sent.at(-1)).toEqual({ type: 'jsonShowTable', path: ['orders'] });
-    // Its steps that are lists: the root here
-    const crumbs = [...document.querySelectorAll('.json-table-crumb')];
-    expect(crumbs.map(c => c.textContent)).toEqual(['$', '.orders']);
-    click(crumbs[0]);
-    expect(sent.at(-1)).toEqual({ type: 'jsonShowTable', path: [] });
   });
 
   it("the file's own list is called by the file's name, not $", () => {
     post({ type: 'jsonView', root: { key: '$', kind: 'array', count: 3 }, fileName: 'orders.json', table: [], tableLists: [], view: 'table', reset: true });
-    expect(document.getElementById('jsonPath').textContent).toBe('Table of orders.json');
+    expect(document.getElementById('jsonPath').textContent).toBe('Table orders.json');
     post({ type: 'jsonView', root: { key: '$', kind: 'array', count: 3 }, fileName: 'orders.json', table: ['*', 'lines'], tableLists: [[]], view: 'table', reset: false });
-    expect(barButtons()[0]).toBe('Up: orders.json');
+    expect(barButtons()[0]).toBe('↑ Up');
+    expect(document.querySelector('#jsonActions button').title).toBe('Show orders.json, the list this one is in, as the table');
+    expect(document.getElementById('jsonPath').textContent).toBe('Table orders.json[*].lines');
+    expect(document.querySelector('#jsonPath .json-code').title).toMatch(/^\[\*\] = every item, all in one table/);
     click(document.getElementById('jsonListsBtn'));
     answer('jsonLists', { type: 'jsonLists', lists: [{ path: [], count: 3, itemKind: 'object' }, { path: ['*', 'lines'], itemKind: 'object' }] });
-    expect([...document.querySelectorAll('.context-menu-item')].map(i => i.textContent)).toEqual(['orders.json  (3 items)', '✓ $[*].lines  (in every item)']);
+    expect([...document.querySelectorAll('.context-menu-item')].map(i => i.textContent)).toEqual(['[*] = every item, all in one table', 'orders.json  ·  3 rows', '✓ orders.json[*].lines']);
   });
 
   it("the table's nested columns opened up, and closed again", () => {
     post({ type: 'jsonView', root: ROOT, fileName: 'shop.json', table: ['orders'], view: 'table', reset: false });
-    click([...document.querySelectorAll('#jsonActions button')].find(b => b.textContent === 'Expand nested columns'));
+    click([...document.querySelectorAll('#jsonActions button')].find(b => b.textContent === 'Expand columns'));
     expect(sent.at(-1)).toEqual({ type: 'jsonShowTable', path: ['orders'], flat: true });
     post({ type: 'jsonView', root: ROOT, fileName: 'shop.json', table: ['orders'], flat: true, view: 'table', reset: false });
-    click([...document.querySelectorAll('#jsonActions button')].find(b => b.textContent === 'Collapse nested columns'));
+    click([...document.querySelectorAll('#jsonActions button')].find(b => b.textContent === 'Collapse columns'));
     expect(sent.at(-1)).toEqual({ type: 'jsonShowTable', path: ['orders'], flat: false });
   });
 
@@ -206,14 +205,14 @@ describe('the tree', () => {
     expect(document.getElementById('jsonResults').textContent).toContain('Searching');
     const match = { path: ['orders', 301, 'city'], text: 'Bari', inKey: false };
     answer('jsonSearch', { type: 'jsonSearchResult', matches: [match], more: false });
-    expect(document.getElementById('jsonResults').textContent).toBe('1 match$.orders[301].cityBari');
+    expect(document.getElementById('jsonResults').textContent).toBe('1 matchshop.json.orders[301].cityBari');
     click(document.querySelector('.json-result'));
     answer('jsonReveal', { type: 'jsonRevealed', path: match.path, levels: [
       { from: 0, count: 3, nodes: TOP },
       { from: 251, count: 450, nodes: Array.from({ length: 199 }, (_, i) => order(251 + i)) },
       { from: 0, count: 1, nodes: [{ key: 'city', kind: 'string', value: 'Bari' }] },
     ] });
-    expect(document.getElementById('jsonPath').textContent).toBe('$.orders[301].city');
+    expect(document.getElementById('jsonPath').textContent).toBe('shop.json.orders[301].city');
     expect(rowTexts()).toContain('… 251 before: show 200 more');
 
     input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
@@ -317,7 +316,7 @@ describe('changing the file from the tree', () => {
     expect(again.map(m => m.path)).toEqual([['server'], []]);
     answer('jsonChildren', { type: 'jsonChildren', from: 0, count: 2, nodes: [{ key: 'port', kind: 'number', value: '9090' }, { key: 'tls', kind: 'boolean', value: 'true' }] });
     expect(rowTexts()).toContain('port: 9090');
-    expect(document.getElementById('jsonPath').textContent).toBe('$.server.port');
+    expect(document.getElementById('jsonPath').textContent).toBe('shop.json.server.port');
   });
 
   it('the menu: the changes that fit the value', () => {
@@ -359,7 +358,7 @@ describe('changing the file from the tree', () => {
     click([...document.querySelectorAll('.context-menu-item')].find(b => b.textContent === 'Edit as JSON…'));
     answer('jsonValueText', { type: 'jsonValueText', text: '{"port": 80, "tls": true}' });
     expect(document.querySelector('.json-dialog-value').value).toBe('{"port": 80, "tls": true}');
-    expect(document.querySelector('.json-dialog-title').textContent).toBe('Edit $.server as JSON');
+    expect(document.querySelector('.json-dialog-title').textContent).toBe('Edit shop.json.server as JSON');
   });
 
   it("in the table: a change made from it keeps it; one undone from the tree reads it again", () => {
@@ -411,7 +410,7 @@ describe('finding your way', () => {
     key('Delete');
     answer('jsonEdit', { type: 'jsonEdited', refresh: [], reset: true, select: [], replaced: false, tableKept: false });
     const notice = document.getElementById('jsonNotice');
-    expect(notice.textContent).toBe('Deleted $.name.Undo');
+    expect(notice.textContent).toBe('Deleted shop.json.name.Undo');
     click(notice.querySelector('[data-act="undo"]'));
     expect(sent.at(-1)).toEqual({ type: 'undo' });
     expect(notice.classList.contains('hidden')).toBe(true);
@@ -504,5 +503,8 @@ describe('paths', () => {
     expect(tree.everyItemPath(['orders', 3])).toBeNull();
     expect(tree.everyItemPath(['config', 'users'])).toBeNull();
     expect(tree.everyItemPath([0, 'a', 2, 'b'])).toEqual([0, 'a', '*', 'b']);
+    expect(tree.filePath([], 'f.json')).toBe('f.json');
+    expect(tree.filePath(['*', 'righe', '*', 'prodotto'], 'f.json')).toBe('f.json[*].righe[*].prodotto');
+    expect(tree.filePath(['results', 3, 'first name'], 'f.json')).toBe('f.json.results[3]["first name"]');
   });
 });
