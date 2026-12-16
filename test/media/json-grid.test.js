@@ -1,0 +1,301 @@
+/**
+ * Webview: a JSON file as nested tables (media/src/json/json-grid.js) — a
+ * list of objects as a table, an object as its keys and values, what is in
+ * a cell opened in it; and every change made in place: values, items, keys,
+ * a key in every item (the columns).
+ */
+
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { JSDOM } from 'jsdom';
+
+let sent;
+
+function post(data) {
+  window.dispatchEvent(new window.MessageEvent('message', { data }));
+}
+
+/** Answer the last request of `type` (for `path`, if given) with `reply`. */
+function answer(type, reply, path) {
+  const request = [...sent].reverse().find(m => m.type === type && (!path || JSON.stringify(m.path) === JSON.stringify(path)));
+  post({ ...reply, requestId: request.requestId });
+  return request;
+}
+
+const click = (el) => el.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+const dblclick = (el) => el.dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true }));
+const menu = (el) => el.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true }));
+const menuLabels = () => [...document.querySelectorAll('.context-menu-item')].map(b => b.textContent);
+const choose = (label) => click([...document.querySelectorAll('.context-menu-item')].find(b => b.textContent === label));
+const grid = () => document.getElementById('jsonGrid');
+const key = (k, extra = {}) => grid().dispatchEvent(new window.KeyboardEvent('keydown', { key: k, bubbles: true, ...extra }));
+/** The cell of a path (its value's, or its row's). */
+const cell = (path) => [...grid().querySelectorAll('td[data-p]')].find(td => td.dataset.p === JSON.stringify(path));
+const missing = (path) => [...grid().querySelectorAll('td[data-missing]')].find(td => td.dataset.missing === JSON.stringify(path));
+const header = (name) => [...grid().querySelectorAll('th.jg-col')].find(th => th.dataset.col === name);
+const inputs = () => [...grid().querySelectorAll('.jg-input')];
+function type(text, k = 'Enter', input = inputs()[0]) {
+  input.value = text;
+  input.dispatchEvent(new window.Event('input', { bubbles: true }));
+  if (k) { input.dispatchEvent(new window.KeyboardEvent('keydown', { key: k, bubbles: true })); }
+}
+/** The rows of the outer table, as text (the buttons left out). */
+function rows(table = grid().querySelector('table')) {
+  return [...table.rows].filter(r => r.closest('table') === table).map(r => [...r.cells].filter(c => !c.classList.contains('jg-fill') && !c.classList.contains('jg-addcol')).map(c => {
+    const copy = c.cloneNode(true);
+    copy.querySelectorAll('button, table, .jg-more, .jg-add').forEach(b => b.remove());
+    return copy.textContent.trim();
+  }));
+}
+const lastEdit = () => [...sent].reverse().find(m => m.type === 'jsonEdit');
+
+const ROOT = { key: '$', kind: 'array', count: 450, itemKind: 'object' };
+const order = (i, extra = {}) => ({
+  key: i, kind: 'object', count: 3, keys: ['id', 'customer', 'lines'],
+  cells: [
+    { key: 'id', kind: 'number', value: String(i + 1) },
+    { key: 'customer', kind: 'object', count: 2, keys: ['name', 'city'], preview: `{name: "C${i}", city: "Rome"}` },
+    { key: 'lines', kind: 'array', count: 2, itemKind: 'object', preview: '[{…}, {…}]' },
+    ...(extra.note ? [{ key: 'note', kind: 'string', value: extra.note }] : []),
+  ],
+});
+const ORDERS = Array.from({ length: 20 }, (_, i) => order(i, i === 1 ? { note: 'gift' } : {}));
+
+async function setup(readonly = false) {
+  vi.resetModules();
+  const dom = new JSDOM(`<body${readonly ? ' data-readonly="1"' : ''}><div id="app">
+    <div class="toolbar"><button id="jsonTreeBtn">Tree</button><button id="jsonGridBtn">Grid</button><button id="jsonTableBtn">Table</button><button id="jsonListsBtn">▾</button></div>
+    <div id="jsonBar"><div id="jsonPath"></div><div id="jsonActions"></div><span id="jsonInfo"></span></div>
+    <div id="jsonNotice" class="hidden"></div>
+    <div id="jsonResults" class="hidden"></div>
+    <div id="jsonTree" tabindex="0"><div class="json-tree-sizer"><div class="json-tree-rows"></div></div></div>
+    <div id="jsonGrid" tabindex="0"></div>
+    <div id="tableContainer"><table><thead id="tableHeader"></thead><tbody id="tableBody"></tbody></table></div>
+    <div id="loadingContainer"></div><span id="stats"></span><input id="searchInput" />
+  </div></body>`, { pretendToBeVisual: true });
+  global.window = dom.window;
+  global.document = dom.window.document;
+  global.HTMLElement = dom.window.HTMLElement;
+  global.Event = dom.window.Event;
+  global.requestAnimationFrame = (cb) => setTimeout(cb, 0);
+  sent = [];
+  global.acquireVsCodeApi = () => ({ postMessage: (m) => sent.push(m), getState: () => undefined, setState: () => {} });
+  await import('../../media/src/main.js');
+  post({ type: 'jsonView', root: ROOT, fileName: 'orders.json', fileSize: 4096, table: null, view: 'tree', reset: true });
+  answer('jsonChildren', { type: 'jsonChildren', from: 0, count: 450, nodes: ORDERS.map(({ cells, ...n }) => n) });
+  click(document.getElementById('jsonGridBtn'));
+  const first = answer('jsonChildren', { type: 'jsonChildren', from: 0, count: 450, nodes: ORDERS });
+  expect(first).toMatchObject({ path: [], from: 0, limit: 20, cells: true });
+}
+
+beforeEach(() => setup());
+
+describe('the grid', () => {
+  it('a list of objects is a table: a row per item, a column per key, a cell an item lacks marked', () => {
+    expect(document.body.dataset.jsonView).toBe('grid');
+    const table = rows();
+    expect(table[0]).toEqual(['#', 'id', '▸customer', '▸lines', 'note']);
+    expect(table[1]).toEqual(['0', '1', '▸{name: "C0", city: "Rome"}2 keys', '▸[{…}, {…}]2 items', '—']);
+    expect(table[2][4]).toBe('"gift"');
+    expect(table).toHaveLength(21);
+    expect(grid().querySelector('.jg-more').textContent).toBe('… 430 more: show 20 · show 100');
+  });
+
+  it('a value on one line: its line breaks shown as ↵', async () => {
+    const OBJ = { key: '$', kind: 'object', count: 1, keys: ['text'] };
+    post({ type: 'jsonView', root: OBJ, fileName: 'notes.json', table: null, reset: true });
+    answer('jsonChildren', { type: 'jsonChildren', from: 0, count: 1, nodes: [{ key: 'text', kind: 'string', value: 'one\ntwo' }] }, []);
+    expect(rows()).toEqual([['text', '"one↵two"']]);
+  });
+
+  it('more items on request', () => {
+    click([...grid().querySelectorAll('.jg-more button')].find(b => b.textContent === 'show 100'));
+    expect(sent.at(-1)).toMatchObject({ type: 'jsonChildren', path: [], from: 0, limit: 120, cells: true });
+    answer('jsonChildren', { type: 'jsonChildren', from: 0, count: 450, nodes: Array.from({ length: 120 }, (_, i) => order(i)) });
+    expect(rows()).toHaveLength(121);
+    expect(grid().querySelector('.jg-more').textContent).toBe('… 330 more: show 20 · show 100');
+  });
+
+  it('a list or object in a cell opens in it; a column opens in every row', () => {
+    click(cell([0, 'customer']).querySelector('.jg-twisty'));
+    answer('jsonChildren', { type: 'jsonChildren', from: 0, count: 2, nodes: [{ key: 'name', kind: 'string', value: 'C0' }, { key: 'city', kind: 'string', value: 'Rome' }] }, [0, 'customer']);
+    const inner = cell([0, 'customer']).querySelector('table');
+    expect(rows(inner)).toEqual([['name', '"C0"'], ['city', '"Rome"']]);
+    // The column's ▸: every row's
+    click(header('lines').querySelector('.jg-twisty'));
+    const asked = sent.filter(m => m.type === 'jsonChildren' && m.path[1] === 'lines').map(m => m.path[0]);
+    expect(asked).toEqual(Array.from({ length: 20 }, (_, i) => i));
+    expect(header('lines').querySelector('.jg-twisty').textContent).toBe('▾');
+  });
+
+  it('an object is a table of its keys and values', async () => {
+    const OBJ = { key: '$', kind: 'object', count: 2, keys: ['name', 'server'] };
+    post({ type: 'jsonView', root: OBJ, fileName: 'settings.json', table: null, reset: true });
+    answer('jsonChildren', { type: 'jsonChildren', from: 0, count: 2, nodes: [{ key: 'name', kind: 'string', value: 'shop' }, { key: 'server', kind: 'object', count: 1, keys: ['port'], preview: '{port: 80}' }] }, []);
+    expect(rows()).toEqual([['name', '"shop"'], ['server', '▸{port: 80}1 key']]);
+    expect(grid().querySelector('.jg-add').textContent).toBe('+ Add key');
+  });
+
+  it('the bar: the path of the cell selected, and what to do with it', () => {
+    click(cell([1, 'note']));
+    expect(document.getElementById('jsonPath').textContent).toBe('orders.json[1].note');
+    expect(cell([1, 'note']).classList.contains('selected')).toBe(true);
+    const buttons = () => [...document.querySelectorAll('#jsonActions button')].map(b => b.textContent);
+    expect(buttons()).toEqual(['Copy path', 'Copy value', 'Show in tree', 'Collapse all']);
+    click(cell([1, 'lines']));
+    expect(buttons()).toEqual(['Copy path', 'Copy value', 'Show as table', 'Show in tree', 'Expand all', 'Collapse all']);
+    click([...document.querySelectorAll('#jsonActions button')].find(b => b.textContent === 'Copy path'));
+    expect(sent.at(-1)).toEqual({ type: 'copyToClipboard', text: '$[1].lines' });
+    click([...document.querySelectorAll('#jsonActions button')].find(b => b.textContent === 'Show as table'));
+    expect(sent.at(-1)).toEqual({ type: 'jsonShowTable', path: [1, 'lines'] });
+  });
+
+  it('Show in tree: the tree, opened there', () => {
+    click(cell([1, 'note']));
+    click([...document.querySelectorAll('#jsonActions button')].find(b => b.textContent === 'Show in tree'));
+    expect(document.body.dataset.jsonView).toBe('tree');
+    expect(sent.at(-1)).toMatchObject({ type: 'jsonReveal', path: [1, 'note'] });
+  });
+
+  it('arrows move between cells; Enter opens a list, or edits a value', () => {
+    click(cell([0, 'id']));
+    key('ArrowRight');
+    expect(document.getElementById('jsonPath').textContent).toBe('orders.json[0].customer');
+    key('ArrowDown');
+    expect(document.getElementById('jsonPath').textContent).toBe('orders.json[1].customer');
+    key('Enter');
+    expect(sent.at(-1)).toMatchObject({ type: 'jsonChildren', path: [1, 'customer'] });
+    key('ArrowLeft');
+    key('Enter');
+    expect(inputs()[0].value).toBe('2');
+  });
+
+  it('search finds a value and shows it in the grid', () => {
+    const search = document.getElementById('searchInput');
+    search.value = 'gift';
+    search.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    answer('jsonSearch', { type: 'jsonSearchResult', matches: [{ path: [1, 'note'], text: 'gift', inKey: false }], more: false });
+    click(document.querySelector('.json-result'));
+    answer('jsonReveal', { type: 'jsonRevealed', path: [1, 'note'], levels: [
+      { from: 0, count: 450, nodes: ORDERS.map(({ cells, ...n }) => n) },
+      { from: 0, count: 4, nodes: ORDERS[1].cells },
+    ] });
+    expect(document.body.dataset.jsonView).toBe('grid');
+    expect(document.getElementById('jsonPath').textContent).toBe('orders.json[1].note');
+  });
+});
+
+describe('changing the file from the grid', () => {
+  it('a value edited in its cell: a string stays a string, another value its JSON or the text', () => {
+    dblclick(cell([1, 'note']));
+    expect(inputs()[0].value).toBe('gift');
+    type('42');
+    expect(lastEdit()).toMatchObject({ op: 'set', path: [1, 'note'], value: '"42"' });
+    dblclick(cell([0, 'id']));
+    type('true');
+    expect(lastEdit()).toMatchObject({ op: 'set', path: [0, 'id'], value: 'true' });
+    const before = sent.length;
+    dblclick(cell([0, 'id']));
+    type('1', 'Escape');
+    expect(inputs()).toHaveLength(0);
+    expect(sent.length).toBe(before);
+  });
+
+  it('Tab: the value applied, the next cell of the row edited', () => {
+    dblclick(cell([1, 'id']));
+    type('20', 'Tab');
+    expect(lastEdit()).toMatchObject({ op: 'set', path: [1, 'id'], value: '20' });
+    // A list: not edited in its cell; the one after it is
+    expect(inputs()).toHaveLength(0);
+  });
+
+  it('− deletes an item, × a key of an item; Undo is offered', () => {
+    click(cell([2]).querySelector('[data-act="remove"]'));
+    expect(lastEdit()).toMatchObject({ op: 'remove', path: [2] });
+    click(cell([1, 'note']).querySelector('[data-act="remove"]'));
+    expect(lastEdit()).toMatchObject({ op: 'remove', path: [1, 'note'] });
+    post({ type: 'jsonEdited', requestId: lastEdit().requestId, refresh: [1], reset: true, select: [1], replaced: false });
+    expect(document.getElementById('jsonNotice').textContent).toBe('Deleted orders.json[1].note.Undo');
+  });
+
+  it('+ in a cell an item lacks: the key added, as the column holds (text here)', () => {
+    click(missing([0, 'note']).querySelector('[data-act="addCell"]'));
+    type('call first');
+    expect(lastEdit()).toMatchObject({ op: 'insert', path: [0], key: 'note', value: '"call first"' });
+  });
+
+  it('+ Add item: a row to type it in, the keys of the others; the columns typed only', () => {
+    click(grid().querySelector('[data-act="addItem"]'));
+    expect(inputs().map(i => i.placeholder)).toEqual(['id', 'customer', 'lines', 'note']);
+    type('21', null, inputs()[0]);
+    type('new', 'Enter', inputs()[3]);
+    expect(lastEdit()).toMatchObject({ op: 'insert', path: [], index: 450, value: '{"id": 21, "note": "new"}' });
+  });
+
+  it('Insert above, below, duplicate from the menu of a row', () => {
+    menu(cell([3]));
+    expect(menuLabels()).toEqual(['Insert Item Above', 'Insert Item Below', 'Duplicate Item', 'Delete Item', 'Edit Item as JSON…', 'Copy Path', 'Copy Value', 'Show in Tree']);
+    choose('Insert Item Below');
+    const row = grid().querySelector('tr.jg-new');
+    expect([...row.parentElement.children].indexOf(row)).toBe(5);
+    type('', 'Enter', inputs()[0]);
+    expect(lastEdit()).toMatchObject({ op: 'insert', path: [], index: 4, value: '{}' });
+  });
+
+  it("after an item is removed, what is open below the items after it moves with them", () => {
+    click(cell([5, 'customer']).querySelector('.jg-twisty'));
+    answer('jsonChildren', { type: 'jsonChildren', from: 0, count: 0, nodes: [] }, [5, 'customer']);
+    click(cell([2]).querySelector('[data-act="remove"]'));
+    const removed = lastEdit();
+    const before = sent.length;
+    post({ type: 'jsonEdited', requestId: removed.requestId, refresh: [], reset: true, select: [2], replaced: false, root: { ...ROOT, count: 449 } });
+    const again = sent.slice(before).filter(m => m.type === 'jsonChildren' && m.cells).map(m => m.path);
+    expect(again).toEqual([[], [4, 'customer']]);
+  });
+
+  it('a column: renamed by a double-click on it, deleted from every item, added to every item', async () => {
+    dblclick(header('note'));
+    type('remark');
+    expect(lastEdit()).toMatchObject({ op: 'renameKeyInItems', path: [], key: 'note', newKey: 'remark' });
+    click(header('note').querySelector('[data-act="removeColumn"]'));
+    expect(lastEdit()).toMatchObject({ op: 'removeKeyFromItems', path: [], key: 'note' });
+    click(grid().querySelector('[data-act="addColumn"]'));
+    document.querySelector('.json-dialog-key').value = 'paid';
+    document.querySelector('.json-dialog-value').value = 'false';
+    click(document.querySelector('.json-dialog-apply'));
+    await vi.waitFor(() => expect(lastEdit()).toMatchObject({ op: 'addKeyToItems', path: [], key: 'paid', value: 'false' }));
+  });
+
+  it('the menu of a column header', () => {
+    menu(header('lines'));
+    expect(menuLabels()).toEqual(['Open or Close in Every Row', 'Rename Key in Every Item', 'Add a Key to Every Item…', 'Delete lines from Every Item', 'Copy Key']);
+  });
+
+  it('Delete removes what is selected', () => {
+    click(cell([0, 'id']));
+    key('Delete');
+    expect(lastEdit()).toMatchObject({ op: 'remove', path: [0, 'id'] });
+  });
+
+  it('a key of an object renamed, a key added', async () => {
+    const OBJ = { key: '$', kind: 'object', count: 1, keys: ['name'] };
+    post({ type: 'jsonView', root: OBJ, fileName: 'settings.json', table: null, reset: true });
+    answer('jsonChildren', { type: 'jsonChildren', from: 0, count: 1, nodes: [{ key: 'name', kind: 'string', value: 'shop' }] }, []);
+    dblclick(grid().querySelector('td[data-key]'));
+    type('title');
+    expect(lastEdit()).toMatchObject({ op: 'rename', path: ['name'], key: 'title' });
+    click(grid().querySelector('[data-act="addKey"]'));
+    type('port', null, inputs()[0]);
+    type('8080', 'Enter', inputs()[1]);
+    expect(lastEdit()).toMatchObject({ op: 'insert', path: [], key: 'port', value: '8080' });
+  });
+});
+
+describe('a copy to look at only', () => {
+  beforeEach(() => setup(true));
+
+  it('no − × +, and nothing edited', () => {
+    expect(grid().querySelectorAll('.jg-del, .jg-plus, .jg-add')).toHaveLength(0);
+    dblclick(cell([0, 'id']));
+    expect(inputs()).toHaveLength(0);
+  });
+});

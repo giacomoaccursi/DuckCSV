@@ -416,14 +416,14 @@ describe('finding your way', () => {
     expect(notice.classList.contains('hidden')).toBe(true);
   });
 
-  it("the shortcuts list the tree's keys, then the table's", async () => {
+  it("the shortcuts list the tree's keys, the grid's, then the table's", async () => {
     const btn = document.createElement('button');
     btn.id = 'shortcutsBtn';
     document.body.appendChild(btn);
     const { bindShortcutsButton } = await import('../../media/src/ui/shortcuts-overlay.js');
     bindShortcutsButton();
     btn.click();
-    expect([...document.querySelectorAll('.shortcuts-section')].map(s => s.textContent)).toEqual(['Tree', 'Table']);
+    expect([...document.querySelectorAll('.shortcuts-section')].map(s => s.textContent)).toEqual(['Tree', 'Grid', 'Table']);
     expect(document.querySelector('.shortcuts-desc').textContent).toBe('Move');
   });
 

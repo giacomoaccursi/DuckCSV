@@ -1,5 +1,6 @@
 /**
- * A JSON file's tree (JSON preview), next to the table of one of its lists.
+ * A JSON file's tree (JSON preview), next to the table of one of its lists
+ * and the file as nested tables (the grid, json-grid.js).
  *
  * The extension reads the file (src/json/JsonDocument.ts) and sends the
  * items of a list or object a page at a time; only the rows on screen are
@@ -16,6 +17,7 @@ import { sendMessage } from '../core/messaging.js';
 import { escapeHtml, formatFileSize } from '../core/utils.js';
 import { showContextMenu } from '../ui/ui.js';
 import { openJsonDialog, closeJsonDialog } from './json-dialog.js';
+import * as grid from './json-grid.js';
 
 /** A row's height in px (.json-row). */
 export const ROW_HEIGHT = 22;
@@ -106,10 +108,12 @@ function kid(entry, node) {
   return k;
 }
 
+/** Send a request; `onReply` with its answer. Its id. */
 function request(message, onReply) {
   const requestId = ++lastRequest;
   waiting.set(requestId, onReply);
   sendMessage({ ...message, requestId });
+  return requestId;
 }
 
 /**
@@ -296,6 +300,11 @@ function button(act, label, title) {
 
 function renderBar() {
   if (!el.path) { return; }
+  if (view === 'grid') {
+    grid.renderBar(el.path, el.actions);
+    renderInfo();
+    return;
+  }
   if (view === 'table' && tablePath) {
     // A list put together from every row of another: said whole, with what tells the rows apart
     const every = tablePath.includes('*') ? ` title="${escapeHtml(`${EVERY_ITEM}: parent_index (and parent_id) is the item each row comes from`)}"` : '';
@@ -351,23 +360,32 @@ function entryAtDepth(depth) {
 
 // ─── Views ──────────────────────────────────────────────────────────────────
 
-/** What each view's search holds (the box shows the one of the view shown). */
-const searches = { tree: '', table: '' };
+/** What each search holds (the box shows the one of the view shown): the tree and the grid share one. */
+const searches = { file: '', table: '' };
+const searchOf = (v) => (v === 'table' ? 'table' : 'file');
 
 function setView(next) {
   if (el.search) {
-    if (view && view !== next) {
-      searches[view] = el.search.value;
-      el.search.value = searches[next];
+    if (view && searchOf(view) !== searchOf(next)) {
+      searches[searchOf(view)] = el.search.value;
+      el.search.value = searches[searchOf(next)];
     }
-    el.search.placeholder = next === 'tree' ? 'Search keys and values...' : 'Search...';
+    el.search.placeholder = next === 'table' ? 'Search...' : 'Search keys and values...';
   }
   view = next;
   document.body.dataset.jsonView = next;
   el.treeBtn?.classList.toggle('btn-active', next === 'tree');
+  el.gridBtn?.classList.toggle('btn-active', next === 'grid');
   el.tableBtn?.classList.toggle('btn-active', next === 'table');
   renderBar();
   if (next === 'tree') { requestAnimationFrame(render); }
+  if (next === 'grid') { grid.render(); }
+}
+
+/** Show the value at `path` in the tree (from the grid). */
+function showInTree(path) {
+  setView('tree');
+  if (path.length > 0) { reveal(path); } else { select(root); scrollToEntry(root); el.tree.focus({ preventScroll: true }); }
 }
 
 function showAsTable(path) {
@@ -451,6 +469,7 @@ export function handleJsonMessage(message) {
       waiting.delete(message.requestId);
       reply?.(message);
       onEdited(message);
+      grid.edited(message);
       return true;
     }
     case 'jsonChildren':
@@ -486,6 +505,9 @@ function onView(message) {
     root = makeEntry(message.root, [], null);
     selected = root;
     if (isContainer(message.root)) { root.open = true; load(root, 0, PAGE, 'replace'); }
+    grid.reset(message.root, fileName);
+  } else {
+    grid.setFileName(fileName);
   }
   if (el.tableBtn) {
     el.tableBtn.dataset.tooltip = tablePath === null ? 'Choose a list of the file to show as a table' : `Show the table of ${filePath(tablePath)}`;
@@ -581,6 +603,7 @@ function onBarClick(e) {
     if (entry) { select(entry); scrollToEntry(entry); }
     return;
   }
+  if (view === 'grid') { grid.onBarClick(e); return; }
   const act = e.target.closest('[data-act]')?.dataset.act;
   const entry = selected ?? root;
   switch (act) {
@@ -619,7 +642,12 @@ export function initJsonTree() {
   el.results = document.getElementById('jsonResults');
   el.notice = document.getElementById('jsonNotice');
   el.treeBtn = document.getElementById('jsonTreeBtn');
+  el.gridBtn = document.getElementById('jsonGridBtn');
   el.tableBtn = document.getElementById('jsonTableBtn');
+  grid.initJsonGrid({
+    request, showNotice, showAsTable, showInTree, filePath, pathText, renderBar,
+    editAsJson, editLongText, openDialog: openJsonDialog, change,
+  });
 
   el.tree.addEventListener('scroll', () => {
     if (frame) { return; }
@@ -640,6 +668,7 @@ export function initJsonTree() {
     if (view === 'table') { setView('tree'); } else { el.tableBtn.click(); }
   });
   el.treeBtn.addEventListener('click', () => setView('tree'));
+  el.gridBtn?.addEventListener('click', () => setView('grid'));
   el.tableBtn.addEventListener('click', () => {
     // No table yet: the lists to choose from
     if (!tablePath) { chooseList(el.tableBtn); return; }
@@ -651,15 +680,15 @@ export function initJsonTree() {
   el.tree.addEventListener('contextmenu', onTreeContextMenu);
   el.tree.addEventListener('input', (e) => { if (editing && e.target.classList.contains('json-edit')) { editing.text = e.target.value; } });
   el.tree.addEventListener('keydown', onEditorKey, true);
-  // Before the table's own listener (on the box itself): in the tree, not for the table
+  // Before the table's own listener (on the box itself): in the tree and the grid, not for the table
   document.addEventListener('input', (e) => {
-    if (e.target !== el.search || view !== 'tree') { return; }
+    if (e.target !== el.search || view === 'table') { return; }
     e.stopPropagation();
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => runSearch(el.search.value), 400);
   }, true);
   document.addEventListener('keydown', (e) => {
-    if (e.target !== el.search || view !== 'tree') { return; }
+    if (e.target !== el.search || view === 'table') { return; }
     if (e.key === 'Enter') { clearTimeout(searchTimer); runSearch(el.search.value); e.preventDefault(); }
     if (e.key === 'Escape') { el.search.value = ''; clearTimeout(searchTimer); runSearch(''); e.preventDefault(); }
   }, true);
@@ -668,7 +697,8 @@ export function initJsonTree() {
     if (!item) { return; }
     el.results.querySelectorAll('.json-result.active').forEach(r => r.classList.remove('active'));
     item.classList.add('active');
-    reveal(el.results.matches[Number(item.dataset.match)].path);
+    const path = el.results.matches[Number(item.dataset.match)].path;
+    if (view === 'grid') { grid.reveal(path); } else { reveal(path); }
   });
   window.addEventListener('resize', () => render());
   return true;
@@ -771,10 +801,10 @@ function startEdit(entry, part) {
     if (entry === root || typeof node.key !== 'string') { return; }
     editing = { entry, part, text: node.key, focus: true };
   } else if (node.kind === 'string' && (node.bytes || node.value.includes('\n') || node.value.length > 80)) {
-    editLongText(entry);
+    editLongText(entry.path, node);
     return;
   } else if (isContainer(node) || node.bytes) {
-    editAsJson(entry);
+    editAsJson(entry.path);
     return;
   } else {
     editing = { entry, part: 'value', text: editText(node), focus: true };
@@ -821,28 +851,28 @@ function onEditorKey(e) {
   if (e.key === 'Escape') { e.preventDefault(); cancelEdit(); }
 }
 
-/** Replace a value with any JSON (its text as it is in the file, to change). */
-function editAsJson(entry) {
-  request({ type: 'jsonValueText', path: entry.path }, reply => {
+/** Replace the value at `path` with any JSON (its text as it is in the file, to change). */
+function editAsJson(path) {
+  request({ type: 'jsonValueText', path }, reply => {
     if (reply.error) { showNotice(reply.error); return; }
     openJsonDialog({
-      title: `Edit ${filePath(entry.path)} as JSON`,
+      title: `Edit ${filePath(path)} as JSON`,
       value: reply.text,
-      apply: ({ value }) => change({ op: 'set', path: entry.path, value }),
+      apply: ({ value }) => change({ op: 'set', path, value }),
     });
   });
 }
 
-/** A long string, or one on several lines: edited as text (read whole, when cut). */
-function editLongText(entry) {
+/** A long string (`node`), or one on several lines: edited as text (read whole, when cut). */
+function editLongText(path, node) {
   const open = (text) => openJsonDialog({
-    title: `Edit ${filePath(entry.path)}`,
+    title: `Edit ${filePath(path)}`,
     value: text,
     text: true,
-    apply: ({ value }) => change({ op: 'set', path: entry.path, value: JSON.stringify(value) }),
+    apply: ({ value }) => change({ op: 'set', path, value: JSON.stringify(value) }),
   });
-  if (!entry.node.bytes) { open(entry.node.value); return; }
-  request({ type: 'jsonValueText', path: entry.path }, reply => {
+  if (!node.bytes) { open(node.value); return; }
+  request({ type: 'jsonValueText', path }, reply => {
     if (reply.error) { showNotice(reply.error); return; }
     open(JSON.parse(reply.text));
   });
@@ -927,7 +957,7 @@ function onTreeContextMenu(e) {
 function changeItems(entry, items) {
   const node = entry.node;
   if (!isContainer(node)) { items.push({ label: 'Edit Value', title: 'F2, Enter or double-click', action: () => startEdit(entry, 'value') }); }
-  items.push({ label: 'Edit as JSON…', title: 'Replace this value with any JSON', action: () => editAsJson(entry) });
+  items.push({ label: 'Edit as JSON…', title: 'Replace this value with any JSON', action: () => editAsJson(entry.path) });
   if (entry !== root && typeof node.key === 'string') { items.push({ label: 'Rename Key', title: 'Shift+F2, or double-click the key', action: () => startEdit(entry, 'key') }); }
   if (node.kind === 'object') { items.push({ label: 'Add Key…', action: () => addInto(entry) }); }
   if (node.kind === 'array') { items.push({ label: 'Add Item…', action: () => addInto(entry) }); }
@@ -943,5 +973,6 @@ function changeItems(entry, items) {
 /** For tests: close what is open. */
 export function resetJsonEditing() {
   editing = null;
+  grid.resetGridEditing();
   closeJsonDialog();
 }

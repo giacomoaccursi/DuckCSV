@@ -22,17 +22,19 @@ export function jsonError(text) {
 /**
  * Open the dialog. `key`: a key to write as well (its first text), or
  * undefined for none. `text`: the value is plain text (a string), not JSON.
+ * `note`: a line to say above the value.
  * `apply({ key, value })` is called with the texts typed: it returns a
  * promise of an error message (the dialog stays open with it) or of null
  * (the dialog closes).
  */
-export function openJsonDialog({ title, key, value = '', text = false, apply }) {
+export function openJsonDialog({ title, key, value = '', text = false, note = '', apply }) {
   closeJsonDialog();
   const backdrop = document.createElement('div');
   backdrop.className = 'json-dialog-backdrop';
   backdrop.innerHTML = `<div class="json-dialog" role="dialog" aria-label="${escapeHtml(title)}">
     <div class="json-dialog-title">${escapeHtml(title)}</div>
     ${key === undefined ? '' : '<label class="json-dialog-label">Key<input class="json-dialog-key" spellcheck="false" /></label>'}
+    ${note ? `<div class="json-dialog-hint">${escapeHtml(note)}</div>` : ''}
     <label class="json-dialog-label">${text ? 'Text' : 'Value, as JSON'}<textarea class="json-dialog-value" spellcheck="false" rows="8"></textarea></label>
     <div class="json-dialog-hint">${text ? 'Plain text, line breaks included: saved as a JSON string' : '"text", 12, true, null, {"key": 1}, [1, 2]'} — Ctrl+Enter (⌘+Enter) to apply, Esc to cancel</div>
     <div class="json-dialog-error" role="alert"></div>
@@ -71,7 +73,7 @@ export function closeJsonDialog() {
   if (!current) { return; }
   current.backdrop.remove();
   current = null;
-  document.getElementById('jsonTree')?.focus({ preventScroll: true });
+  document.getElementById(document.body.dataset.jsonView === 'grid' ? 'jsonGrid' : 'jsonTree')?.focus({ preventScroll: true });
 }
 
 export function isJsonDialogOpen() {

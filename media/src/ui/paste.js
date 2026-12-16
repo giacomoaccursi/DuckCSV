@@ -48,7 +48,7 @@ export function bindPaste() {
   document.addEventListener('paste', (e) => {
     const tag = e.target?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || e.target?.isContentEditable) { return; }
-    if (document.body.dataset.readonly || document.body.dataset.jsonView === 'tree' || isEditing()) { return; }
+    if (document.body.dataset.readonly || ['tree', 'grid'].includes(document.body.dataset.jsonView) || isEditing()) { return; }
     const selection = getSelection();
     const text = e.clipboardData?.getData('text/plain');
     if (!selection || !text) { return; }

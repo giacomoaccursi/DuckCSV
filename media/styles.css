@@ -1523,9 +1523,11 @@ body.selecting {
 .query-timer-stopped { color: var(--vscode-editorWarning-foreground, #cca700); }
 @media (prefers-reduced-motion: reduce) { .query-timer-running::before { animation: none; } }
 
-/* JSON preview: the tree, and a list of it as the table (media/src/json/json-tree.js) */
+/* JSON preview: the tree, the grid, and a list of it as the table (media/src/json/json-tree.js) */
 body:not([data-json-view="tree"]) #jsonTree,
-body:not([data-json-view="tree"]) #jsonResults,
+body:not([data-json-view="grid"]) #jsonGrid,
+body[data-json-view="table"] #jsonResults,
+body:not([data-json-view]) #jsonResults,
 body:not([data-json-view]) #jsonBar,
 body[data-json-view="tree"] .query-bar,
 body[data-json-view="tree"] #queryHint,
@@ -1534,7 +1536,15 @@ body[data-json-view="tree"] #tableContainer,
 body[data-json-view="tree"] #colorBtn,
 body[data-json-view="tree"] #loadingContainer,
 body[data-json-view="tree"] #fileInfoBtn,
-body[data-json-view="tree"] #stats {
+body[data-json-view="tree"] #stats,
+body[data-json-view="grid"] .query-bar,
+body[data-json-view="grid"] #queryHint,
+body[data-json-view="grid"] #queryError,
+body[data-json-view="grid"] #tableContainer,
+body[data-json-view="grid"] #colorBtn,
+body[data-json-view="grid"] #loadingContainer,
+body[data-json-view="grid"] #fileInfoBtn,
+body[data-json-view="grid"] #stats {
     display: none !important;
 }
 
@@ -1935,4 +1945,249 @@ body[data-json-view="tree"] #stats {
 
 .json-switch .btn.json-lists-btn {
     padding: 4px 6px;
+}
+
+/* JSON preview: the Grid view, nested tables (media/src/json/json-grid.js) */
+.json-grid {
+    flex: 1;
+    overflow: auto;
+    padding: 8px 12px 24px;
+    outline: none;
+    font-family: var(--vscode-editor-font-family);
+    font-size: var(--vscode-editor-font-size, 13px);
+}
+
+.jg {
+    border-collapse: collapse;
+    margin: 2px 0;
+}
+
+.jg th,
+.jg td {
+    position: relative;
+    padding: 2px 8px;
+    border: 1px solid var(--border-color);
+    text-align: left;
+    vertical-align: top;
+    white-space: nowrap;
+    line-height: 18px;
+}
+
+.jg th {
+    background-color: var(--bg-secondary);
+    font-family: var(--vscode-font-family);
+    font-weight: 600;
+    font-size: 12px;
+}
+
+.jg td.jg-idx,
+.jg th.jg-idx {
+    min-width: 34px;
+    padding-left: 22px;
+    text-align: right;
+    color: var(--fg-secondary);
+    background-color: var(--bg-secondary);
+    font-weight: 400;
+}
+
+.jg td.jg-key {
+    padding-left: 22px;
+    color: var(--vscode-debugTokenExpression-name, #9cdcfe);
+    background-color: var(--bg-secondary);
+}
+
+.jg td.jg-cell {
+    padding-right: 20px;
+    cursor: default;
+}
+
+.jg td.jg-cell:hover,
+.jg td.jg-idx:hover {
+    background-color: var(--hover-bg);
+}
+
+.jg td.selected {
+    background-color: var(--vscode-list-inactiveSelectionBackground, var(--hover-bg));
+}
+
+.json-grid:focus td.selected,
+.json-grid:focus-within td.selected {
+    background-color: var(--active-bg);
+    outline: 1px solid var(--accent-color);
+    outline-offset: -1px;
+}
+
+/* A list or object selected: outlined only (what is open in it keeps its colors) */
+.jg td.jg-nested.selected,
+.json-grid:focus td.jg-nested.selected,
+.json-grid:focus-within td.jg-nested.selected {
+    background-color: transparent;
+}
+
+/* Long values and previews cut, not the column made as wide */
+.jg td.jg-cell > .json-str,
+.jg td.jg-cell > .json-num,
+.jg td.jg-cell > .json-summary {
+    display: inline-block;
+    max-width: 420px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    vertical-align: bottom;
+    white-space: nowrap;
+}
+
+.jg td.jg-missing .jg-none {
+    color: var(--fg-secondary);
+    opacity: 0.5;
+}
+
+.jg .jg-twisty {
+    display: inline-block;
+    width: 14px;
+    font-size: 10px;
+    color: var(--fg-secondary);
+    cursor: pointer;
+    user-select: none;
+}
+
+.jg .jg-twisty:hover {
+    color: var(--fg-primary, inherit);
+}
+
+.jg .json-badge {
+    display: inline-block;
+    margin-left: 6px;
+}
+
+.jg-root > .jg,
+.jg td > .jg {
+    margin-top: 4px;
+}
+
+/* − (an item, a key), × (a key of an item), + (a key an item lacks): shown on hover */
+.jg-del,
+.jg-plus {
+    visibility: hidden;
+    width: 15px;
+    height: 15px;
+    padding: 0;
+    border-radius: 3px;
+    font: bold 11px/13px var(--vscode-font-family);
+    text-align: center;
+    cursor: pointer;
+}
+
+.jg-del {
+    border: 1px solid var(--vscode-inputValidation-errorBorder, #be1100);
+    background-color: var(--vscode-inputValidation-errorBackground, rgba(255, 0, 0, 0.1));
+    color: var(--vscode-errorForeground, #f48771);
+}
+
+.jg-plus {
+    border: 1px solid var(--vscode-testing-iconPassed, #73c991);
+    background: none;
+    color: var(--vscode-testing-iconPassed, #73c991);
+}
+
+.jg td.jg-idx > .jg-del,
+.jg td.jg-key > .jg-del {
+    position: absolute;
+    left: 3px;
+    top: 3px;
+}
+
+.jg .jg-cell-btn {
+    position: absolute;
+    right: 2px;
+    top: 3px;
+}
+
+.jg tr:hover > td.jg-idx > .jg-del,
+.jg tr:hover > td.jg-key > .jg-del,
+.jg td.jg-cell:hover > .jg-cell-btn,
+.jg td.selected > .jg-cell-btn,
+.jg th.jg-col:hover > .jg-del,
+.jg th.jg-addcol .jg-plus,
+.jg tr:hover > th.jg-addcol .jg-plus {
+    visibility: visible;
+}
+
+.jg th.jg-col {
+    padding-right: 22px;
+}
+
+.jg th.jg-col .jg-col-del {
+    position: absolute;
+    right: 3px;
+    top: 3px;
+}
+
+.jg th.jg-addcol {
+    padding: 2px 4px;
+    border-style: dashed;
+}
+
+.jg th.jg-addcol .jg-plus {
+    opacity: 0.6;
+}
+
+.jg th.jg-addcol .jg-plus:hover {
+    opacity: 1;
+}
+
+.jg td.jg-fill {
+    border: none;
+    padding: 0;
+}
+
+.jg-add {
+    display: inline-block;
+    margin: 2px 0 6px;
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--vscode-testing-iconPassed, #73c991);
+    font: 12px var(--vscode-font-family);
+    cursor: pointer;
+}
+
+.jg-add:hover {
+    text-decoration: underline;
+}
+
+.jg-more,
+.jg-note {
+    padding: 3px 0;
+    color: var(--fg-secondary);
+    font: italic 12px var(--vscode-font-family);
+}
+
+.jg-more .json-link {
+    font-style: normal;
+}
+
+.jg td.jg-editing,
+.jg th.jg-editing {
+    padding: 0;
+}
+
+.jg .jg-input {
+    width: 100%;
+    min-width: 140px;
+    height: 22px;
+    padding: 0 6px;
+    border: 1px solid var(--accent-color);
+    background-color: var(--vscode-input-background);
+    color: var(--vscode-input-foreground);
+    font-family: var(--vscode-editor-font-family);
+    font-size: inherit;
+    outline: none;
+}
+
+.jg .jg-input-string {
+    color: var(--vscode-debugTokenExpression-string, #ce9178);
+}
+
+.jg tr.jg-new > td {
+    background-color: var(--vscode-diffEditor-insertedTextBackground, rgba(155, 185, 85, 0.15));
 }

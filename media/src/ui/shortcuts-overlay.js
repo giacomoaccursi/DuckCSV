@@ -44,6 +44,18 @@ const TREE_SHORTCUTS = [
   { keys: `${MOD} S  ${MOD} Z  ${MOD} ${SHIFT} Z`, desc: 'Save, undo, redo (the tree and the table alike)' },
 ];
 
+/** A JSON file's grid (media/src/json/json-grid.js). */
+const GRID_SHORTCUTS = [
+  { keys: '↑ ↓ ← →', desc: 'Move between cells (→ ← into and out of one opened)' },
+  { keys: 'Enter  Space', desc: 'Open or close a list or object; Enter edits a value' },
+  { keys: 'F2  Double-click', desc: 'Edit the value (a list or object: as JSON)' },
+  { keys: 'Enter  Tab  Esc', desc: 'Apply, apply and edit the next cell, cancel' },
+  { keys: 'Delete', desc: 'Delete the item, or the key of the cell (Undo puts it back)' },
+  { keys: 'Double-click header', desc: 'Rename the key in every item' },
+  { keys: 'Right-click', desc: 'Insert above or below, duplicate, a key in every item, edit as JSON' },
+  { keys: '*', desc: 'Open what is in the cell selected, a few levels down' },
+];
+
 let overlay = null;
 
 export function bindShortcutsButton() {
@@ -67,7 +79,7 @@ function showOverlay() {
 
   // A JSON file: the tree's keys, then the table's
   const json = !!document.getElementById('jsonTree');
-  if (json) { appendList(overlay, 'Tree', TREE_SHORTCUTS); }
+  if (json) { appendList(overlay, 'Tree', TREE_SHORTCUTS); appendList(overlay, 'Grid', GRID_SHORTCUTS); }
   appendList(overlay, json ? 'Table' : '', SHORTCUTS);
   document.body.appendChild(overlay);
 

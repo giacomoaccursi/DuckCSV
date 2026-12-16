@@ -7,10 +7,11 @@ import * as vscode from 'vscode';
 import { HtmlShellBuilder } from './HtmlShellBuilder';
 
 export function buildPreviewHtml(webview: vscode.Webview, extensionUri: vscode.Uri, readOnly = false, json = false): string {
-  // A JSON file: a tree, and a list of it as the table
+  // A JSON file: a tree, nested tables (the grid), and a list of it as the table
   const viewSwitch = !json ? '' : /* html */ `
         <div class="json-switch" role="group" aria-label="View">
           <button id="jsonTreeBtn" class="btn" data-tooltip="Show the file as a tree">Tree</button>
+          <button id="jsonGridBtn" class="btn" data-tooltip="Show the file as nested tables, to change everything in place">Grid</button>
           <button id="jsonTableBtn" class="btn" data-tooltip="Show a list of the file as a table">Table</button>
           <button id="jsonListsBtn" class="btn json-lists-btn" data-tooltip="Choose the list to show as the table" aria-label="Choose the list to show as the table">▾</button>
         </div>`;
@@ -24,7 +25,8 @@ export function buildPreviewHtml(webview: vscode.Webview, extensionUri: vscode.U
     <div id="jsonResults" class="json-results hidden"></div>
     <div id="jsonTree" class="json-tree" tabindex="0" role="tree" aria-label="JSON tree">
       <div class="json-tree-sizer"><div class="json-tree-rows"></div></div>
-    </div>`;
+    </div>
+    <div id="jsonGrid" class="json-grid" tabindex="0" aria-label="JSON as nested tables"></div>`;
   const saveButton = readOnly ? '' : /* html */ `
         <button id="saveBtn" class="btn" data-tooltip="Save to original file (Cmd+S)">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
