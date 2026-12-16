@@ -28,26 +28,17 @@ export function getDataWindow() { return dataWindow; }
  * "people", or "people_2" when another preview already uses "people"). A
  * JSON file's list inside it is named by its path (`orders.json[*].lines`).
  */
-function showQueryHint(fileName, tableName, jsonTables = []) {
+function showQueryHint(fileName, tableName) {
   const hint = document.getElementById('queryHint');
   if (!hint) { return; }
   hint.textContent = '';
-  hint.title = '';
-  const named = fileName && tableName && fileName !== tableName;
-  if (!named && jsonTables.length === 0) { hint.hidden = true; return; }
+  if (!fileName || !tableName || fileName === tableName) { hint.hidden = true; return; }
   const code = (text) => {
     const el = document.createElement('code');
     el.textContent = text;
     return el;
   };
-  if (named) { hint.append('In SQL queries, ', code(fileName), ' is the table ', code(tableName)); }
-  // A CSV's columns of JSON: tables of their own too — by their pattern (the names: on hover, and completed)
-  hint.title = jsonTables.map(({ column, table }) => `${column} → ${table}`).join('\n');
-  if (jsonTables.length === 1) {
-    hint.append(named ? ' · its JSON column ' : 'In SQL queries, the JSON column ', code(jsonTables[0].column), ' is also the table ', code(jsonTables[0].table));
-  } else if (jsonTables.length > 1) {
-    hint.append(named ? ' · ' : 'In SQL queries, ', 'each JSON column is also a table: ', code(`${tableName}_‹column›`));
-  }
+  hint.append('In SQL queries, ', code(fileName), ' is the table ', code(tableName));
   hint.hidden = false;
 }
 
@@ -116,7 +107,7 @@ export function applyDataPage(data, { setOriginalHeaders = false, trackDirty = t
   if (queryInput && data.tableName) {
     queryInput.setAttribute('placeholder', `SELECT * FROM ${data.tableName} WHERE ... ORDER BY ... LIMIT 100`);
   }
-  showQueryHint(data.sourceName || data.fileName, data.tableName, data.jsonTables);
+  showQueryHint(data.sourceName || data.fileName, data.tableName);
   state.sort = data.sort;
   state.filters = data.filters;
   state.searchTerm = data.searchTerm;

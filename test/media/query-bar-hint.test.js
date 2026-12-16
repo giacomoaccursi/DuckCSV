@@ -50,19 +50,13 @@ describe('Query bar hint', () => {
     expect(document.getElementById('queryInput').getAttribute('placeholder')).toContain('FROM sales_2024');
   });
 
-  it("names a CSV's columns of JSON as tables of their own, and offers them to complete", async () => {
+  it("offers a CSV's columns of JSON, tables of their own, to complete (not named in the hint)", async () => {
     const { applyDataPage } = await import('../../media/src/data/data-page.js');
-    applyDataPage({ ...payload('orders', 'orders'), jsonTables: [{ column: 'payload', table: 'orders_payload' }, { column: 'meta', table: 'orders_meta' }] });
-    const hint = document.getElementById('queryHint');
-    expect(hint.hidden).toBe(false);
-    // Several: by their pattern, one line; their names on hover
-    expect(hint.textContent).toBe('In SQL queries, each JSON column is also a table: orders_‹column›');
-    expect(hint.title).toBe('payload → orders_payload\nmeta → orders_meta');
-    applyDataPage({ ...payload('orders.csv', 'orders_2'), jsonTables: [{ column: 'payload', table: 'orders_2_payload' }] }, { setOriginalHeaders: true });
-    expect(hint.textContent).toBe('In SQL queries, orders.csv is the table orders_2 · its JSON column payload is also the table orders_2_payload');
+    applyDataPage({ ...payload('orders.csv', 'orders'), jsonTables: [{ column: 'payload', table: 'orders_payload' }] }, { setOriginalHeaders: true });
+    expect(document.getElementById('queryHint').textContent).toBe('In SQL queries, orders.csv is the table orders');
     const { state } = await import('../../media/src/core/state.js');
     const { buildSchema } = await import('../../media/src/query/sql-autocomplete.js');
-    expect(buildSchema(state).tables).toEqual(expect.arrayContaining(['orders_2', 'orders_2_payload']));
+    expect(buildSchema(state).tables).toEqual(expect.arrayContaining(['orders', 'orders_payload']));
   });
 
   it('shows names as text, never as markup', async () => {
