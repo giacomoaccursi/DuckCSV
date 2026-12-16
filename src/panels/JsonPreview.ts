@@ -8,7 +8,7 @@ import * as vscode from 'vscode';
 import { mkdtemp, open, rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import { basename, extname, join } from 'path';
-import { JsonDocument, JsonEdit, JsonNode, JsonPath } from '../json/JsonDocument';
+import { JsonDocument, JsonEdit, JsonMatch, JsonNode, JsonPath } from '../json/JsonDocument';
 import { ExtensionMessage, WebviewMessage } from '../types';
 import { Command } from '../services/CommandHistory';
 import { Flattener } from '../json/flatten';
@@ -49,6 +49,14 @@ export class JsonPreview {
   private changes: Change[] = [];
   private done = 0;
   private savedAt: number | undefined = 0;
+  /**
+   * Reads and changes of the file, one at a time: a read in the middle of a
+   * change (its bytes changed, what was read of them not yet moved, see
+   * JsonDocument.afterChange) answers wrong — "can't be read as JSON".
+   */
+  private turn: Promise<unknown> = Promise.resolve();
+  /** Changes made (and files saved), counted: a search the file changed under says so. */
+  private changeCount = 0;
 
   /** `onChange`: after a change, undo or redo, whether the file has changes not saved. */
   constructor(
@@ -62,8 +70,27 @@ export class JsonPreview {
     return this.done !== this.savedAt;
   }
 
+  /** Run `task` once the reads and changes asked for before it are done. */
+  private inTurn<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.turn.then(task, task);
+    this.turn = run.catch(() => undefined);
+    return run;
+  }
+
+  /** As inTurn, for a change (a search made meanwhile is said to be out of date). */
+  private changing<T>(task: () => Promise<T>): Promise<T> {
+    return this.inTurn(() => {
+      this.changeCount++;
+      return task();
+    });
+  }
+
   /** (Re)open the file: its root, and the list to show as a table at first (null: the tree). */
-  async open(): Promise<{ root: JsonNode; table: JsonPath | null }> {
+  open(): Promise<{ root: JsonNode; table: JsonPath | null }> {
+    return this.changing(() => this.reopen());
+  }
+
+  private async reopen(): Promise<{ root: JsonNode; table: JsonPath | null }> {
     const old = this.doc;
     this.doc = undefined;
     this.searches++;
@@ -78,14 +105,20 @@ export class JsonPreview {
   }
 
   /** Whether `path` still leads to a list (after the file changed). */
-  async isList(path: JsonPath): Promise<boolean> {
-    const star = path.indexOf('*');
-    const kind = await this.document().kindAt(star < 0 ? path : path.slice(0, star));
-    return kind === 'array' || kind === 'lines';
+  isList(path: JsonPath): Promise<boolean> {
+    return this.inTurn(async () => {
+      const star = path.indexOf('*');
+      const kind = await this.document().kindAt(star < 0 ? path : path.slice(0, star));
+      return kind === 'array' || kind === 'lines';
+    });
   }
 
   /** The lists `path` is in (its steps that lead to a list), from the root. */
-  async listsAround(path: JsonPath): Promise<JsonPath[]> {
+  listsAround(path: JsonPath): Promise<JsonPath[]> {
+    return this.inTurn(() => this.listsOn(path));
+  }
+
+  private async listsOn(path: JsonPath): Promise<JsonPath[]> {
     const lists: JsonPath[] = [];
     for (let i = 0; i < path.length; i++) {
       const step = path.slice(0, i);
@@ -129,50 +162,61 @@ export class JsonPreview {
     switch (message.type) {
       case 'jsonChildren': {
         const { requestId, path, from, limit, cells } = message;
-        await this.answer(requestId, async () => {
+        await this.answer(requestId, () => this.inTurn(async () => {
           const { count, nodes } = await this.document().children(path, from, Math.min(limit, 1000), true, cells ? GRID_KEYS : 0);
           this.post({ type: 'jsonChildren', requestId, from, count, nodes });
-        });
+        }));
         return true;
       }
       case 'jsonReveal': {
         const { requestId, path } = message;
-        await this.answer(requestId, async () => {
+        await this.answer(requestId, () => this.inTurn(async () => {
           this.post({ type: 'jsonRevealed', requestId, path, levels: await this.reveal(path) });
-        });
+        }));
         return true;
       }
       case 'jsonSearch': {
         const id = ++this.searches;
         if (!message.query) { return true; }
         const { requestId, query } = message;
+        // Not in turn (it can take long, and stops for a newer one): a
+        // change made while it reads says it is out of date
+        const changes = this.changeCount;
+        const changed = () => this.changeCount !== changes;
         await this.answer(requestId, async () => {
-          const { matches, more } = await this.document().search(query, SEARCH_MAX, () => id !== this.searches);
-          if (id === this.searches) { this.post({ type: 'jsonSearchResult', requestId, matches, more }); }
+          let found: { matches: JsonMatch[]; more: boolean } | undefined;
+          try {
+            found = await this.document().search(query, SEARCH_MAX, () => id !== this.searches || changed());
+          } catch (error) {
+            if (!changed()) { throw error; }
+          }
+          if (id !== this.searches) { return; }
+          if (changed()) { throw new Error('The file changed while it was searched: search again (Enter).'); }
+          this.post({ type: 'jsonSearchResult', requestId, matches: found!.matches, more: found!.more });
         });
         return true;
       }
       case 'jsonEdit': {
-        await this.answer(message.requestId, () => this.edit(message));
+        await this.answer(message.requestId, () => this.changing(() => this.edit(message)));
         return true;
       }
       case 'jsonValueText': {
         const { requestId, path } = message;
-        await this.answer(requestId, async () => {
+        await this.answer(requestId, () => this.inTurn(async () => {
           const text = await this.document().valueText(path, EDIT_MAX);
           if (text === undefined) { throw new Error(`The value is larger than ${EDIT_MAX >> 20} MB: too large to edit here. Open the file as text to edit it.`); }
           this.post({ type: 'jsonValueText', requestId, text });
-        });
+        }));
         return true;
       }
       case 'jsonLists': {
         const { requestId } = message;
-        await this.answer(requestId, async () => this.post({ type: 'jsonLists', requestId, lists: await this.document().lists() }));
+        await this.answer(requestId, () => this.inTurn(async () => this.post({ type: 'jsonLists', requestId, lists: await this.document().lists() })));
         return true;
       }
       case 'jsonCopyValue': {
         await this.answer(undefined, async () => {
-          const text = await this.document().valueText(message.path, COPY_MAX);
+          const text = await this.inTurn(() => this.document().valueText(message.path, COPY_MAX));
           if (text === undefined) { throw new Error(`The value is larger than ${COPY_MAX >> 20} MB: too large to copy.`); }
           await vscode.env.clipboard.writeText(text);
           vscode.window.setStatusBarMessage('$(check) Value copied', 3000);
@@ -237,7 +281,14 @@ export class JsonPreview {
    * to `done` as it is made: all are undone if one fails), the table's
    * `command` having changed the table already.
    */
-  async fromTable(
+  fromTable(
+    make: (doc: JsonDocument, done: JsonEdit[]) => Promise<void>,
+    command: Command, refresh: JsonPath, select: JsonPath
+  ): Promise<void> {
+    return this.changing(() => this.changeFromTable(make, command, refresh, select));
+  }
+
+  private async changeFromTable(
     make: (doc: JsonDocument, done: JsonEdit[]) => Promise<void>,
     command: Command, refresh: JsonPath, select: JsonPath
   ): Promise<void> {
@@ -271,7 +322,11 @@ export class JsonPreview {
   }
 
   /** Undo the last change (or redo the last undone): the change, if there was one. */
-  async step(direction: 'undo' | 'redo'): Promise<Change | undefined> {
+  step(direction: 'undo' | 'redo'): Promise<Change | undefined> {
+    return this.changing(() => this.stepNow(direction));
+  }
+
+  private async stepNow(direction: 'undo' | 'redo'): Promise<Change | undefined> {
     const doc = this.document();
     if (direction === 'undo') {
       if (this.done === 0) { return undefined; }
@@ -301,15 +356,17 @@ export class JsonPreview {
   }
 
   /** Write the file with its changes to `target` (a copy: the changes stay to save in the file). */
-  async saveCopy(target: string): Promise<void> {
-    await this.document().save(target);
+  saveCopy(target: string): Promise<void> {
+    return this.inTurn(() => this.document().save(target));
   }
 
-  /** Write the changes to the file. */
-  async save(): Promise<void> {
-    await this.document().save();
-    this.savedAt = this.done;
-    this.onChange(false);
+  /** Write the changes to the file (read from it again after: in turn as a change). */
+  save(): Promise<void> {
+    return this.changing(async () => {
+      await this.document().save();
+      this.savedAt = this.done;
+      this.onChange(false);
+    });
   }
 
   /** For each step of `path`, the items of its list or object around the one it leads to. */

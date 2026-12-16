@@ -553,6 +553,22 @@ describe('JSON files', () => {
       expect(readFileSync(join(tmp, 'log.ndjson'), 'utf8')).toBe('{"a":1}\n{"a":1.5}\n{"a":2}\n');
     });
 
+    it('read while it is changed (the grid reads many lists at once): every answer right, never "can\'t be read"', async () => {
+      const items = Array.from({ length: 3000 }, (_, i) => ({ id: i, name: `n${i}`, customer: { city: 'Rome', tags: ['a', 'b'] }, text: 'x'.repeat(300) }));
+      const panel = await preview('orders.json', JSON.stringify(items, null, 1));
+      for (let round = 0; round < 30; round++) {
+        // A change, and what the grid reads at the same time
+        const work = [round % 2 === 0
+          ? edit(panel, { op: 'remove', path: [round] })
+          : edit(panel, { op: 'insert', path: [], index: round, value: '{"id": -1, "name": "new", "customer": {"city": "Bari"}}' })];
+        for (let i = 0; i < 8; i++) { work.push(panel.send({ type: 'jsonChildren', requestId: ++next, path: [], from: (round * 37 + i * 101) % 2900, limit: 20, cells: true })); }
+        for (let i = 0; i < 4; i++) { work.push(panel.send({ type: 'jsonChildren', requestId: ++next, path: [(round * 13 + i) % 100, 'customer'], from: 0, limit: 20, cells: true })); }
+        await Promise.all(work);
+      }
+      expect(panel.ofType('jsonFailed').map((m: { message: string }) => m.message)).toEqual([]);
+      expect(panel.ofType('jsonChildren')).toHaveLength(30 * 12);
+    });
+
     it("the grid's columns: a key added, renamed and removed in every item, each undone in one step", async () => {
       const panel = await preview('shop.json', pretty);
       await edit(panel, { op: 'addKeyToItems', path: ['items'], key: 'paid', value: 'false' });
