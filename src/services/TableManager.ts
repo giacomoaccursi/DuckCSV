@@ -28,6 +28,7 @@ import { listTables, readTable } from './tableFileSource';
 import type { TableFileKind } from '../workers/table-reader';
 import { readJsonFile } from './jsonSource';
 import { detectEncoding, encodingLabel, TextEncoding, utf8Copy } from '../shared/textEncoding';
+import { mergeStructures, safeStructure } from '../shared/jsonStructure';
 import { FileFormat, fileFormat } from '../shared/fileFormat';
 import { OWN_CATALOGS } from '../shared/internalColumns';
 import { SortState, ColumnFilters, ColumnProfile, SelectionStatsPayload, NestedValues, FileInfo } from '../types';
@@ -105,6 +106,13 @@ export interface TableMeta {
    */
   columnIds?: number[];
   nextColumnId?: number;
+  /**
+   * CSV only: columns holding JSON (objects or lists in every cell), read
+   * as nested values to query (payload.customer.name), by column id: the
+   * structure each is read with (see openJsonColumns). Their cells' text is
+   * kept (textColumns): shown and saved as written.
+   */
+  jsonColumns?: Record<number, string>;
   /** The file's format (files only). */
   format?: FileFormat;
   /** Parquet only: how it was written, kept when saving. */
@@ -592,6 +600,8 @@ export class TableManager {
     // The file's own text of the cells DuckDB would rewrite (rows read one to one only)
     if (isCsv && rejected.count === 0 && quoteSuspectCells === 0) {
       await this.keepOriginalText(meta, safeFilePath, dialect, lineLimit);
+      // Columns of JSON: nested values, to query as such
+      if (await this.jsonUsable()) { await this.openJsonColumns(meta); }
       if (meta.textColumns) { LOADED_TABLE_BYTES.set(tableName, Math.max(0, (await this.memoryBytes()) - memoryBefore)); }
     }
     this.ownTable(meta);
@@ -652,6 +662,98 @@ export class TableManager {
     if (meta.database || !meta.rowIdColumn) { throw new Error("This table's columns can't be changed."); }
     this.columnIdsOf(meta);
     return meta;
+  }
+
+  // ─── CSV columns of JSON ─────────────────────────────────────────────────
+
+  /** Whether the column at `index` is a CSV's column of JSON (see openJsonColumns). */
+  isJsonColumn(meta: TableMeta, index: number): boolean {
+    return !!meta.jsonColumns && meta.jsonColumns[this.columnIdsOf(meta)[index]] !== undefined;
+  }
+
+  /**
+   * Text columns whose every cell holds a JSON object or list (empty cells
+   * aside) become nested values (STRUCT, LIST), read with the structure of
+   * all their cells together: queried like a JSON file's (payload.customer.name),
+   * shown and opened like nested values. Their text is kept as written, to
+   * show and save. A column with anything else in it stays text.
+   */
+  private async openJsonColumns(meta: TableMeta): Promise<void> {
+    const table = this.q(meta.name);
+    const text = meta.headers.map((_, i) => i).filter(i => meta.columnTypes[i] === 'VARCHAR');
+    if (text.length === 0) { return; }
+    // A first look at a few rows: only columns starting so are checked through
+    const starts = (i: number) => `count(*) FILTER (WHERE trim(${this.q(meta.headers[i])}) <> '' AND left(ltrim(${this.q(meta.headers[i])}), 1) NOT IN ('{', '['))`;
+    const sample = (await this.engine.query(`SELECT ${text.map(starts).join(', ')} FROM (SELECT * FROM ${table} LIMIT 1000)`)).rows[0];
+    const candidates = text.filter((_, k) => sample[k] === '0');
+    if (candidates.length === 0) { return; }
+    const checks = candidates.map(i => {
+      const c = this.q(meta.headers[i]);
+      return `count(*) FILTER (WHERE trim(${c}) <> ''), count(*) FILTER (WHERE left(ltrim(${c}), 1) IN ('{', '[') AND json_valid(${c}))`;
+    });
+    const counts = (await this.engine.query(`SELECT ${checks.join(', ')} FROM ${table}`)).rows[0];
+    for (let k = 0; k < candidates.length; k++) {
+      if (Number(counts[2 * k]) === 0 || counts[2 * k] !== counts[2 * k + 1]) { continue; }
+      try {
+        await this.makeJsonColumn(meta, candidates[k]);
+      } catch (error) {
+        log(`${meta.name}.${meta.headers[candidates[k]]} kept as text: ${error instanceof Error ? error.message.split('\n')[0] : error}`);
+      }
+    }
+  }
+
+  private async makeJsonColumn(meta: TableMeta, index: number): Promise<void> {
+    const table = this.q(meta.name);
+    const column = this.q(meta.headers[index]);
+    const lit = (v: string) => `'${v.replace(/'/g, "''")}'`;
+    const found = await this.engine.query(`SELECT CAST(json_group_structure(CAST(NULLIF(trim(${column}), '') AS JSON)) AS VARCHAR) FROM ${table}`);
+    const structure = safeStructure(found.rows[0][0]);
+    const type = (await this.engine.query(`SELECT typeof(from_json('null', ${lit(structure)}))`)).rows[0][0];
+    const kept = this.keptTextColumn(index, meta);
+    await this.engine.query(`ALTER TABLE ${table} ADD COLUMN ${this.q(kept)} VARCHAR`);
+    await this.engine.query(`UPDATE ${table} SET ${this.q(kept)} = ${column}`);
+    await this.engine.query(`ALTER TABLE ${table} ALTER COLUMN ${column} TYPE ${type} USING from_json(NULLIF(trim(${column}), ''), ${lit(structure)})`);
+    meta.columnTypes[index] = type;
+    meta.originalTypes[index] = type;
+    meta.textColumns = { ...meta.textColumns, [index]: kept };
+    meta.jsonColumns = { ...meta.jsonColumns, [this.columnIdsOf(meta)[index]]: structure };
+  }
+
+  /**
+   * A cell of a column of JSON: its text must be a JSON object or list; keys
+   * (or types) the column hasn't got widen it first, so nothing typed is
+   * dropped. The text typed is kept: shown and saved as typed.
+   */
+  private async updateJsonCell(meta: TableMeta, index: number, rowid: number, value: string): Promise<void> {
+    const table = this.q(meta.name);
+    const column = this.q(meta.headers[index]);
+    const kept = this.q(meta.textColumns![index]);
+    const where = `WHERE ${this.idColumn(meta)} = ${rowid}`;
+    if (value.trim() === '') {
+      await this.engine.query(`UPDATE ${table} SET ${column} = NULL, ${kept} = NULL ${where}`);
+      return;
+    }
+    const lit = (v: string) => `'${v.replace(/'/g, "''")}'`;
+    const valid = await this.engine.query(`SELECT json_valid(${lit(value)}) AND left(ltrim(${lit(value)}), 1) IN ('{', '[')`);
+    if (valid.rows[0][0] !== 'true') {
+      throw new Error(
+        `"${value.length > 60 ? value.slice(0, 60) + '…' : value}" is not a JSON object or list: column "${meta.headers[index]}" holds JSON. ` +
+        'Write it like {"key": "value"} or [1, 2].'
+      );
+    }
+    const id = this.columnIdsOf(meta)[index];
+    const own = (await this.engine.query(`SELECT CAST(json_structure(CAST(${lit(value)} AS JSON)) AS VARCHAR)`)).rows[0][0];
+    const structure = mergeStructures(meta.jsonColumns![id], own);
+    if (structure !== meta.jsonColumns![id]) {
+      const type = (await this.engine.query(`SELECT typeof(from_json('null', ${lit(structure)}))`)).rows[0][0];
+      this.dropViewFor(meta.name);
+      await this.engine.query(`ALTER TABLE ${table} ALTER COLUMN ${column} TYPE ${type} USING from_json(to_json(${column}), ${lit(structure)})`);
+      meta.columnTypes[index] = type;
+      meta.originalTypes[index] = type;
+      meta.jsonColumns![id] = structure;
+      this.invalidateView();
+    }
+    await this.engine.query(`UPDATE ${table} SET ${column} = from_json(${lit(value)}, ${lit(structure)}), ${kept} = ${lit(value)} ${where}`);
   }
 
   /** A column name that can be used: not empty, not taken (in any case), not one of ours. */
@@ -959,6 +1061,8 @@ export class TableManager {
       if (layout?.headerNames) { rows.push(['Column names in the file', layout.headerNames.map(h => JSON.stringify(h)).join(', ')]); }
       if (meta.rejectedRows) { rows.push(['Rows that could not be read', meta.rejectedRows.toLocaleString('en-US')]); }
       if (meta.quoteSuspectCells) { rows.push(['Quoting', 'could not be read reliably (see the warning)']); }
+      const json = meta.headers.filter((_, i) => this.isJsonColumn(meta, i));
+      if (json.length > 0) { rows.push(['Columns of JSON', `${json.join(', ')} (query them as nested values: ${json[0]}.key)`]); }
       return {
         title: name,
         sections: [
@@ -2133,6 +2237,17 @@ export class TableManager {
     if (local !== undefined) { value = local; }
     const escapedValue = value.replace(/'/g, "''");
 
+    // A CSV's column of JSON: the value must be JSON; the column widens to its keys
+    if (meta && this.isJsonColumn(meta, columnIndex)) {
+      await this.updateJsonCell(meta, columnIndex, rowid, value);
+      if (movesRowsOnUpdate(meta.columnTypes[columnIndex])) {
+        // The row moved and changed rowid: read pages by position, rebuild the view
+        meta.inOrder = false;
+        this.invalidateView();
+      }
+      return;
+    }
+
     // Lists, structs and maps keep their type (a Parquet file would lose its
     // structure): the value is read as DuckDB writes it or as JSON, or refused
     if (isNestedType(types[columnIndex])) {
@@ -2893,8 +3008,13 @@ export class TableManager {
 
   /** Put a cell back as cellSnapshot found it. */
   async restoreCell(tableName: string, rowid: number, columnIndex: number, snapshot: CellSnapshot): Promise<void> {
-    await this.updateCell(tableName, rowid, columnIndex, snapshot.text ?? '');
     const meta = this.tables.get(tableName);
+    // A column of JSON: put back by its text (the value's own form is not JSON)
+    if (meta && this.isJsonColumn(meta, columnIndex)) {
+      await this.updateCell(tableName, rowid, columnIndex, snapshot.kept ?? '');
+      return;
+    }
+    await this.updateCell(tableName, rowid, columnIndex, snapshot.text ?? '');
     if (snapshot.kept === null || !meta) { return; }
     const quoted = this.q(tableName);
     const id = this.idColumn(meta);
