@@ -57,6 +57,8 @@ export type NestedValues = Record<number, string[]>;
 export interface DataPagePayload {
   /** What the table is of, when not the whole file (a JSON file's list: its path, `orders.json[*].lines`). */
   sourceName?: string;
+  /** Its columns of JSON as tables of their own (`orders_payload`), to name in SQL. */
+  jsonTables?: { column: string; table: string }[];
   headers: string[];
   columnTypes: string[];
   rows: string[][];

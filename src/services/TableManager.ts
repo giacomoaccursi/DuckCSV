@@ -113,6 +113,8 @@ export interface TableMeta {
    * kept (textColumns): shown and saved as written.
    */
   jsonColumns?: Record<number, string>;
+  /** Each column of JSON as a table of its own (a view, see makeJsonTables), by column id. */
+  jsonTables?: Record<number, string>;
   /** The file's format (files only). */
   format?: FileFormat;
   /** Parquet only: how it was written, kept when saving. */
@@ -493,6 +495,8 @@ export class TableManager {
 
     // Drop only this table (and its view) — never anything owned by other panels
     this.dropViewFor(tableName);
+    const before = this.tables.get(tableName);
+    if (before) { await this.dropJsonTables(before); }
     await this.engine.query(`DROP TABLE IF EXISTS ${this.q(tableName)}`);
 
     // DuckDB caches file contents: forget them so we read the file as it is now
@@ -600,8 +604,11 @@ export class TableManager {
     // The file's own text of the cells DuckDB would rewrite (rows read one to one only)
     if (isCsv && rejected.count === 0 && quoteSuspectCells === 0) {
       await this.keepOriginalText(meta, safeFilePath, dialect, lineLimit);
-      // Columns of JSON: nested values, to query as such
-      if (await this.jsonUsable()) { await this.openJsonColumns(meta); }
+      // Columns of JSON: nested values, to query as such, and tables of their own
+      if (await this.jsonUsable()) {
+        await this.openJsonColumns(meta);
+        await this.makeJsonTables(meta);
+      }
       if (meta.textColumns) { LOADED_TABLE_BYTES.set(tableName, Math.max(0, (await this.memoryBytes()) - memoryBefore)); }
     }
     this.ownTable(meta);
@@ -752,8 +759,60 @@ export class TableManager {
       meta.originalTypes[index] = type;
       meta.jsonColumns![id] = structure;
       this.invalidateView();
+      // Its table: of the column as it is now (a column of lists may have become one of JSON)
+      await this.makeJsonTables(meta);
     }
     await this.engine.query(`UPDATE ${table} SET ${column} = from_json(${lit(value)}, ${lit(structure)}), ${kept} = ${lit(value)} ${where}`);
+  }
+
+  /**
+   * Each column of JSON as a table of its own, `<table>_<column>`, as if it
+   * were a JSON file: a row per row of the table (per item, for a column of
+   * lists), the keys as columns, and row_number: its row in the table (the
+   * grid's #). Views: they follow the table's changes.
+   */
+  private async makeJsonTables(meta: TableMeta): Promise<void> {
+    await this.dropJsonTables(meta);
+    const ids = this.columnIdsOf(meta);
+    const order = meta.rowPosColumn ? `${this.q(meta.rowPosColumn)}, ${this.idColumn(meta)}` : this.idColumn(meta);
+    for (let i = 0; i < meta.headers.length; i++) {
+      if (!this.isJsonColumn(meta, i)) { continue; }
+      const base = `${meta.name}_${meta.headers[i].toLowerCase().replace(/[^\p{L}\p{N}_]/gu, '_')}`;
+      let name = base;
+      for (let n = 2; this.usedNames.has(name) || this.tables.has(name); n++) { name = `${base}_${n}`; }
+      const type = meta.columnTypes[i];
+      const rows = `SELECT row_number() OVER (ORDER BY ${order}) AS row_number, ${this.q(meta.headers[i])} AS v FROM ${this.q(meta.name)}`;
+      const select = type.startsWith('STRUCT(') && !type.endsWith(']')
+        ? `SELECT row_number, unnest(v) FROM (${rows}) WHERE v IS NOT NULL`
+        : /^STRUCT\(.*\)\[\]$/.test(type)
+          ? `SELECT row_number, unnest(item) FROM (SELECT row_number, unnest(v) AS item FROM (${rows}))`
+          : type.endsWith('[]')
+            ? `SELECT row_number, unnest(v) AS value FROM (${rows})`
+            : `SELECT row_number, v AS value FROM (${rows}) WHERE v IS NOT NULL`;
+      try {
+        await this.engine.query(`CREATE OR REPLACE VIEW ${this.q(name)} AS ${select}`);
+        this.usedNames.add(name);
+        meta.jsonTables = { ...meta.jsonTables, [ids[i]]: name };
+      } catch (error) {
+        log(`${meta.name}.${meta.headers[i]}: no table of its own: ${error instanceof Error ? error.message.split('\n')[0] : error}`);
+      }
+    }
+  }
+
+  private async dropJsonTables(meta: TableMeta): Promise<void> {
+    for (const name of Object.values(meta.jsonTables ?? {})) {
+      await this.engine.query(`DROP VIEW IF EXISTS ${this.q(name)}`).catch(() => { /* best effort */ });
+      this.usedNames.delete(name);
+    }
+    meta.jsonTables = undefined;
+  }
+
+  /** The tables of a table's columns of JSON (see makeJsonTables): column name, table name. */
+  jsonTablesOf(tableName: string): { column: string; table: string }[] {
+    const meta = this.tables.get(tableName);
+    if (!meta?.jsonTables) { return []; }
+    const ids = this.columnIdsOf(meta);
+    return meta.headers.flatMap((column, i) => (meta.jsonTables![ids[i]] ? [{ column, table: meta.jsonTables![ids[i]] }] : []));
   }
 
   /** A column name that can be used: not empty, not taken (in any case), not one of ours. */
@@ -778,6 +837,18 @@ export class TableManager {
     this.dropViewFor(meta.name);
     this.invalidateView();
     this.pageChunk.delete(meta.name);
+    // The tables of its columns of JSON: named and built after them
+    if (meta.jsonColumns) { this.jsonTablesChanged = this.makeJsonTables(meta); }
+  }
+
+  /** The tables of columns of JSON being made again after a column change (awaited by the change). */
+  private jsonTablesChanged: Promise<void> | undefined;
+
+  /** Wait for the tables of columns of JSON after a column change. */
+  private async settleJsonTables(): Promise<void> {
+    const pending = this.jsonTablesChanged;
+    this.jsonTablesChanged = undefined;
+    await pending;
   }
 
   /** Insert an empty text column `name` at `index` (`id`: the one it had, put back). */
@@ -793,6 +864,7 @@ export class TableManager {
     meta.columnIds!.splice(index, 0, columnId);
     meta.layout?.headerNames?.splice(index, 0, name);
     this.columnsChanged(meta, old => (old >= index ? old + 1 : old));
+    await this.settleJsonTables();
     return columnId;
   }
 
@@ -805,6 +877,7 @@ export class TableManager {
     meta.headers[index] = name;
     if (meta.layout?.headerNames) { meta.layout.headerNames[index] = name; }
     this.columnsChanged(meta, old => old);
+    await this.settleJsonTables();
   }
 
   /** Move the column at `from` to `to`. */
@@ -840,6 +913,7 @@ export class TableManager {
     for (const list of [meta.headers, meta.columnTypes, meta.originalTypes, meta.columnIds!]) { list.splice(index, 1); }
     meta.layout?.headerNames?.splice(index, 1);
     this.columnsChanged(meta, old => (old === index ? undefined : old > index ? old - 1 : old));
+    await this.settleJsonTables();
     return removed;
   }
 
@@ -860,6 +934,7 @@ export class TableManager {
     if (meta.layout?.headerNames) { meta.layout.headerNames.splice(index, 0, stash.headerName ?? stash.name); }
     this.columnsChanged(meta, old => (old >= index ? old + 1 : old));
     if (stash.kept) { meta.textColumns = { ...meta.textColumns, [index]: stash.kept }; }
+    await this.settleJsonTables();
   }
 
   async dropColumnStash(stash: ColumnStash): Promise<void> {
@@ -1378,6 +1453,7 @@ export class TableManager {
     // Only drop tables this manager owns: another panel may use the same name
     if (!this.tables.has(name)) { return; }
     this.dropViewFor(name);
+    await this.dropJsonTables(this.tables.get(name)!);
     const database = this.tables.get(name)?.database;
     const isDatabaseView = !!database && !(database.isView && database.opened); // see loadDatabase
     this.releaseTable(name);

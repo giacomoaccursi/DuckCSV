@@ -338,6 +338,11 @@ export function buildSchema(state) {
       tables.push(state.tableName);
       tableColumns[state.tableName] = [...allColumns];
     }
+    // A CSV's columns of JSON, as tables of their own
+    for (const table of state.extraTables || []) {
+      tables.push(table);
+      tableColumns[table] = [];
+    }
   }
 
   // Quote only the names that need it: unquoted names ignore case in DuckDB

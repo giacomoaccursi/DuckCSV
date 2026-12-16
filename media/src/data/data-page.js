@@ -28,17 +28,22 @@ export function getDataWindow() { return dataWindow; }
  * "people", or "people_2" when another preview already uses "people"). A
  * JSON file's list inside it is named by its path (`orders.json[*].lines`).
  */
-function showQueryHint(fileName, tableName) {
+function showQueryHint(fileName, tableName, jsonTables = []) {
   const hint = document.getElementById('queryHint');
   if (!hint) { return; }
   hint.textContent = '';
-  if (!fileName || !tableName || fileName === tableName) { hint.hidden = true; return; }
+  const named = fileName && tableName && fileName !== tableName;
+  if (!named && jsonTables.length === 0) { hint.hidden = true; return; }
   const code = (text) => {
     const el = document.createElement('code');
     el.textContent = text;
     return el;
   };
-  hint.append('In SQL queries, ', code(fileName), ' is the table ', code(tableName));
+  if (named) { hint.append('In SQL queries, ', code(fileName), ' is the table ', code(tableName)); }
+  // A CSV's columns of JSON: tables of their own too
+  jsonTables.forEach(({ column, table }, i) => {
+    hint.append(i === 0 ? (named ? '; its column ' : 'In SQL queries, the column ') : ', ', code(column), ' is the table ', code(table));
+  });
   hint.hidden = false;
 }
 
@@ -84,6 +89,8 @@ export function applyDataPage(data, { setOriginalHeaders = false, trackDirty = t
       ? [data.tableName, ...data.headers]
       : data.headers;
     state.tableName = data.tableName || '';
+    // A CSV's columns of JSON, as tables of their own
+    state.extraTables = (data.jsonTables || []).map(t => t.table);
     // The file's column types, for suggestions (struct fields after "customer.")
     state.originalColumnTypes = Object.fromEntries(data.headers.map((h, i) => [h, (data.columnTypes || [])[i]]));
   }
@@ -104,7 +111,7 @@ export function applyDataPage(data, { setOriginalHeaders = false, trackDirty = t
   if (queryInput && data.tableName) {
     queryInput.setAttribute('placeholder', `SELECT * FROM ${data.tableName} WHERE ... ORDER BY ... LIMIT 100`);
   }
-  showQueryHint(data.sourceName || data.fileName, data.tableName);
+  showQueryHint(data.sourceName || data.fileName, data.tableName, data.jsonTables);
   state.sort = data.sort;
   state.filters = data.filters;
   state.searchTerm = data.searchTerm;

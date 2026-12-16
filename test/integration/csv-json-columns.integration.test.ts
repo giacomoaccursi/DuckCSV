@@ -109,6 +109,36 @@ describe('CSV columns of JSON', () => {
     expect((await panel.fetchPage(0, 10))!.rows[0][1]).toBe(ROWS[0][1]);
   });
 
+  it('each column of JSON a table of its own, as a JSON file: a row per row, row_number its place', async () => {
+    const { panel } = await open('o.csv', CSV);
+    expect(panel.last('dataPage').data.jsonTables).toEqual([{ column: 'payload', table: 'o_payload' }]);
+    expect(await query(panel, 'SELECT row_number, cliente.nome, totale FROM o_payload ORDER BY row_number')).toEqual([['1', 'Anna', '30.5'], ['2', 'Luca', '12.0']]);
+    // A key typed: in its table at once
+    await panel.send({ type: 'clearQuery' });
+    await panel.send({ type: 'editCell', rowid: 2, columnIndex: 1, value: '{"vip": true}' });
+    expect(await query(panel, 'SELECT row_number, vip FROM o_payload WHERE vip')).toEqual([['3', 'true']]);
+  });
+
+  it('a column of lists: a row per item', async () => {
+    const { panel } = await open('l.csv', 'id,items\n1,"[{""p"": ""a""}, {""p"": ""b""}]"\n2,"[{""p"": ""c""}]"\n');
+    expect(await query(panel, 'SELECT row_number, p FROM l_items ORDER BY p')).toEqual([['1', 'a'], ['1', 'b'], ['2', 'c']]);
+  });
+
+  it('its table follows the column: renamed, deleted, put back; gone with the table', async () => {
+    const { panel } = await open('o.csv', CSV);
+    vi.spyOn(vscode.window as any, 'showInputBox').mockResolvedValueOnce('dati');
+    await panel.send({ type: 'columnAction', action: 'rename', columnIndex: 1 });
+    expect(panel.last('dataPage').data.jsonTables).toEqual([{ column: 'dati', table: 'o_dati' }]);
+    const views = async () => (await engine.query('SELECT view_name FROM duckdb_views() WHERE NOT internal ORDER BY 1')).rows.map(r => r[0]).filter(v => v.startsWith('o_'));
+    expect(await views()).toEqual(['o_dati']);
+    await panel.send({ type: 'columnAction', action: 'delete', columnIndex: 1 });
+    expect(await views()).toEqual([]);
+    await panel.send({ type: 'undo' });
+    expect(await views()).toEqual(['o_dati']);
+    panel.dispose();
+    await vi.waitFor(async () => expect(await views()).toEqual([]));
+  });
+
   it('a column with anything else in it stays text', async () => {
     const { panel } = await open('m.csv', 'id,a,b,c\n1,{"x":1},5,[1]\n2,plain,"{""y"":2}",[2\n');
     expect(panel.last('dataPage').data.columnTypes).toEqual(['BIGINT', 'VARCHAR', 'VARCHAR', 'VARCHAR']);

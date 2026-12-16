@@ -157,6 +157,7 @@ export class CsvPreviewPanel extends BasePanel {
       fileName: this.fileName,
       // A JSON file's list inside it: the SQL hint names its path, not the file
       sourceName: this.json && this.jsonTable && this.jsonTable.length > 0 ? this.fileName + pathText(this.jsonTable).slice(1) : undefined,
+      jsonTables: this.tableManager.jsonTablesOf(this.tableName),
       fileSize: this.fileSize,
       sort: this.viewState.sort,
       filters: this.viewState.filters,
