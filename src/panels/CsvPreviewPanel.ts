@@ -21,6 +21,7 @@ import { buildPreviewHtml } from './buildPreviewHtml';
 import { BasePanel } from './BasePanel';
 import { log } from '../shared/log';
 import { fileFormat } from '../shared/fileFormat';
+import { TextEncoding, UnencodableError } from '../shared/textEncoding';
 import { JsonPreview } from './JsonPreview';
 import { JsonNode, JsonPath, pathText } from '../json/JsonDocument';
 
@@ -31,6 +32,7 @@ const RELOAD_FROM_DISK = 'Reload from Disk';
 const KEEP_MY_CHANGES = 'Keep My Changes';
 const OVERWRITE = 'Overwrite';
 const SAVE_ANYWAY = 'Save Anyway';
+const SAVE_AS_UTF8 = 'Save as UTF-8';
 
 
 export class CsvPreviewPanel extends BasePanel {
@@ -349,7 +351,7 @@ export class CsvPreviewPanel extends BasePanel {
   /** A save is being written (an engine restart meanwhile means it was not). */
   private saving = false;
 
-  private async doExport(outputPath: string, compression?: string): Promise<void> {
+  private async doExport(outputPath: string, compression?: string, encoding?: TextEncoding): Promise<void> {
     const toSource = await samePath(outputPath, this.currentUri.fsPath);
     if (toSource && this.json) {
       this.postError(new Error(`Save As writes the table as a CSV or Parquet file, not over ${this.fileName}: use Save to save the JSON file.`));
@@ -365,7 +367,7 @@ export class CsvPreviewPanel extends BasePanel {
     this.saving = true;
     const started = Date.now();
     try {
-      await this.tableExporter.exportAuto(this.tableName, outputPath, { delimiter, compression });
+      await this.tableExporter.exportAuto(this.tableName, outputPath, { delimiter, compression, encoding });
 
       // Save As another file writes a copy (a CSV file saved as Parquet…): the
       // preview stays on its file, with its changes still to save there; the
@@ -385,7 +387,7 @@ export class CsvPreviewPanel extends BasePanel {
         this.fileSize = stat.size;
       }
       this.acknowledgedMtime = undefined;
-      this.tableManager.markSavedTo(this.tableName, this.currentUri.fsPath, stat?.mtime ?? this.lastMtime, delimiter);
+      this.tableManager.markSavedTo(this.tableName, this.currentUri.fsPath, stat?.mtime ?? this.lastMtime, delimiter, encoding);
 
       this.isDirty = false;
       this.panel.title = this.fileName;
@@ -394,6 +396,19 @@ export class CsvPreviewPanel extends BasePanel {
       log(`saved ${this.fileName} in ${Date.now() - started} ms`);
       await this.sendCurrentPage();
     } catch (error: unknown) {
+      // Characters its encoding (Windows-1252) can't hold: saved as UTF-8, if the user wants
+      if (error instanceof UnencodableError && encoding === undefined) {
+        this.saving = false;
+        this.postMessage({ type: 'saving', saving: false });
+        const choice = await vscode.window.showWarningMessage(
+          `${basename(outputPath)} is written in Windows-1252, which can't hold ${error.characters.map(c => JSON.stringify(c)).join(', ')}. ` +
+          'Save it as UTF-8 instead? (Excel reads it too.)',
+          { modal: true }, SAVE_AS_UTF8
+        );
+        if (choice === SAVE_AS_UTF8) { await this.doExport(outputPath, compression, 'utf-8'); return; }
+        this.postMessage({ type: 'saveFailed', message: `Not saved: Windows-1252 can't hold ${error.characters.join(' ')}` });
+        return;
+      }
       const msg = error instanceof Error ? error.message : 'Failed to save file';
       // The engine stopped while writing: its restart has already reloaded the
       // file (and said the edits were lost); the file itself was not written

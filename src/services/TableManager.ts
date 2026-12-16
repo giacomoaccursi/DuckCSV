@@ -27,12 +27,13 @@ import { attachDatabase, databaseKind, databaseTables } from './databaseSource';
 import { listTables, readTable } from './tableFileSource';
 import type { TableFileKind } from '../workers/table-reader';
 import { readJsonFile } from './jsonSource';
+import { detectEncoding, encodingLabel, TextEncoding, utf8Copy } from '../shared/textEncoding';
 import { FileFormat, fileFormat } from '../shared/fileFormat';
 import { OWN_CATALOGS } from '../shared/internalColumns';
 import { SortState, ColumnFilters, ColumnProfile, SelectionStatsPayload, NestedValues, FileInfo } from '../types';
 import * as vscode from 'vscode';
 import { basename, extname } from 'path';
-import { open } from 'fs/promises';
+import { open, rm } from 'fs/promises';
 import { needsSafeAlias, withSafeSourcePath } from '../shared/safeSourcePath';
 import { BLOCK_SIZE, CELL_TEXT_LIMIT, NESTED_JSON_LIMIT } from '../shared/constants';
 import { isInternalColumn, INTERNAL_PREFIX, ROW_ID_COLUMN, ROW_POS_COLUMN } from '../shared/internalColumns';
@@ -126,6 +127,8 @@ export interface CsvLayout {
   newline: '\n' | '\r\n' | '\r';
   /** The file starts with a UTF-8 byte order mark (Excel needs it to read accents). */
   bom: boolean;
+  /** Not UTF-8: the encoding it is read from and saved in (see shared/textEncoding). */
+  encoding?: Exclude<TextEncoding, 'utf-8'>;
   /** The first line holds the column names. */
   header: boolean;
   /**
@@ -372,15 +375,34 @@ export class TableManager {
 
     // Reserve the name before the first await so concurrent loads can't take it
     this.usedNames.add(tableName);
+    // A CSV file not in UTF-8 (Windows-1252, UTF-16): read through a UTF-8 copy
+    let text: { encoding: Exclude<TextEncoding, 'utf-8'>; path: string; dir: string } | undefined;
+    try {
+      const encoding = fileFormat(uri.fsPath) === 'csv' ? await detectEncoding(uri.fsPath).catch(() => 'utf-8' as const) : 'utf-8';
+      if (encoding !== 'utf-8') { text = { encoding, ...(await utf8Copy(uri.fsPath, encoding)) }; }
+      return await this.loadTableFrom(uri, tableName, text?.path ?? uri.fsPath, text?.encoding, knownMtime);
+    } catch (err) {
+      // Not even read (its copy failed): free the name
+      if (!this.tables.has(tableName)) { this.usedNames.delete(tableName); }
+      throw err;
+    } finally {
+      if (text) { await rm(text.dir, { recursive: true, force: true, maxRetries: 5 }).catch(() => { /* best effort */ }); }
+    }
+  }
+
+  /** loadTable, reading the file's text from `textPath` (in `encoding`, when not UTF-8). */
+  private async loadTableFrom(
+    uri: vscode.Uri, tableName: string, textPath: string, encoding: Exclude<TextEncoding, 'utf-8'> | undefined, knownMtime?: number
+  ): Promise<TableMeta> {
     // Paths DuckDB could read as glob patterns ({a,b}, *, [1], (1)…) are read
     // through a plain-named temporary alias (see shared/safeSourcePath.ts)
-    const load = (copy: boolean) => withSafeSourcePath(uri.fsPath, async (readPath) => {
+    const load = (copy: boolean) => withSafeSourcePath(textPath, async (readPath) => {
       const rawPath = readPath.replace(/\\/g, '/');
       const literal = rawPath.replace(/'/g, "''");
       // Only if even the alias isn't plain (unusual temp folder): escape as before
       const sqlPath = needsSafeAlias(rawPath) ? this.escapeGlobChars(literal) : literal;
       try {
-        return await this.createTableFromFile(uri, tableName, rawPath, sqlPath, knownMtime);
+        return await this.createTableFromFile(uri, tableName, rawPath, sqlPath, knownMtime, textPath, encoding);
       } finally {
         // Release DuckDB's handle on the file (opened for reading AND writing):
         // on Windows a file left open can't be removed with its folder, and
@@ -412,7 +434,8 @@ export class TableManager {
   }
 
   private async createTableFromFile(
-    uri: vscode.Uri, tableName: string, rawPath: string, safeFilePath: string, knownMtime?: number
+    uri: vscode.Uri, tableName: string, rawPath: string, safeFilePath: string, knownMtime?: number,
+    textPath = uri.fsPath, encoding?: Exclude<TextEncoding, 'utf-8'>
   ): Promise<TableMeta> {
     const format = fileFormat(uri.fsPath);
     const isCsv = format === 'csv';
@@ -490,7 +513,7 @@ export class TableManager {
     let delimiterName = 'Comma';
     let delimiterChar = ',';
     if (isCsv) {
-      const detectedDelimiter = dialect?.delimiter ?? await this.detectDelimiterFast(uri.fsPath);
+      const detectedDelimiter = dialect?.delimiter ?? await this.detectDelimiterFast(textPath);
       ({ name: delimiterName, char: delimiterChar } = this.delimiterInfo(detectedDelimiter));
     }
 
@@ -505,7 +528,8 @@ export class TableManager {
       }
     }
 
-    const layout = !isCsv ? undefined : await this.readLayout(uri.fsPath, safeFilePath, headers, dialect, lineLimit);
+    const layout = !isCsv ? undefined : await this.readLayout(textPath, safeFilePath, headers, dialect, lineLimit);
+    if (layout && encoding) { layout.encoding = encoding; }
     const parquet = format === 'parquet' ? await this.readParquetWriteOptions(safeFilePath) : undefined;
 
     const meta: TableMeta = {
@@ -709,7 +733,8 @@ export class TableManager {
         ['Columns', String(meta.headers.length)],
         ['Delimiter', `${meta.delimiter} (${JSON.stringify(meta.delimiterChar)})`],
         ['Line endings', newline],
-        ['Byte order mark (BOM)', yesNo(layout?.bom)],
+        ['Encoding', encodingLabel(layout?.encoding ?? 'utf-8')],
+        ['Byte order mark (BOM)', yesNo(layout?.bom || layout?.encoding?.startsWith('utf-16'))],
         ['Header row', yesNo(layout?.header ?? true)],
       ];
       if (layout?.headerNames) { rows.push(['Column names in the file', layout.headerNames.map(h => JSON.stringify(h)).join(', ')]); }
@@ -876,10 +901,15 @@ export class TableManager {
   }
 
   /** After saving the table to `filePath`: the file now holds exactly the table. */
-  markSavedTo(tableName: string, filePath: string, mtime: number, delimiterChar?: string): void {
+  markSavedTo(tableName: string, filePath: string, mtime: number, delimiterChar?: string, encoding?: TextEncoding): void {
     const meta = this.tables.get(tableName);
     if (!meta) { return; }
     meta.filePath = filePath;
+    // Saved in another encoding (UTF-8, with its byte order mark): saved so from now on
+    if (encoding && meta.layout) {
+      meta.layout.encoding = encoding === 'utf-8' ? undefined : encoding;
+      if (encoding === 'utf-8') { meta.layout.bom = true; }
+    }
     if (delimiterChar !== undefined) {
       ({ name: meta.delimiter, char: meta.delimiterChar } = this.delimiterInfo(delimiterChar));
     }

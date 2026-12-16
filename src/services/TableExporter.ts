@@ -6,13 +6,16 @@
  */
 
 import { createReadStream, createWriteStream } from 'fs';
-import { open, rm, writeFile } from 'fs/promises';
+import { mkdtemp, open, rm, writeFile } from 'fs/promises';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import { pipeline } from 'stream/promises';
 import { DuckDbEngine } from './DuckDbEngine';
 import { CsvLayout, TableManager, TableMeta, uniqueTempName } from './TableManager';
 import { replaceFileAtomic, writeFileAtomic, WriteChunk } from '../shared/atomicWrite';
 import { quoteCsvField } from '../shared/csvUtils';
 import { SqlBuilder } from './SqlBuilder';
+import { TextEncoding, writeEncoded } from '../shared/textEncoding';
 
 /** Rows per batch of the JavaScript writer (fallback, see copyWritesSameBytes). */
 const JS_WRITER_BATCH_SIZE = 50_000;
@@ -35,13 +38,35 @@ export class TableExporter {
     private readonly tableManager: TableManager
   ) {}
 
-  async exportTable(tableName: string, outputPath: string, options: { delimiter?: string } = {}): Promise<void> {
+  /**
+   * `encoding`: in place of the file's own (a file in Windows-1252 saved as
+   * UTF-8, with the byte order mark Excel needs to read it).
+   */
+  async exportTable(tableName: string, outputPath: string, options: { delimiter?: string; encoding?: TextEncoding } = {}): Promise<void> {
     const meta = this.tableManager.getTableMeta(tableName);
     if (!meta) { throw new Error(`Table "${tableName}" not found`); }
     const delimiter = options.delimiter ?? meta.delimiterChar;
     // Written back like the file was: line endings, BOM, header line
-    const layout = meta.layout ?? DEFAULT_LAYOUT;
+    let layout = meta.layout ?? DEFAULT_LAYOUT;
+    if (options.encoding === 'utf-8' && layout.encoding) { layout = { ...layout, encoding: undefined, bom: true }; }
 
+    // Not in UTF-8: written in UTF-8 first, then in its encoding over the file
+    const encoding = options.encoding && options.encoding !== 'utf-8' ? options.encoding : layout.encoding;
+    if (encoding) {
+      const dir = await mkdtemp(join(tmpdir(), 'duckcsv-save-'));
+      try {
+        const utf8 = join(dir, 'table.csv');
+        await this.writeCsv(meta, utf8, delimiter, { ...layout, bom: false });
+        await writeFileAtomic(outputPath, write => writeEncoded(utf8, encoding, write));
+      } finally {
+        await rm(dir, { recursive: true, force: true, maxRetries: 5 }).catch(() => { /* best effort */ });
+      }
+      return;
+    }
+    await this.writeCsv(meta, outputPath, delimiter, layout);
+  }
+
+  private async writeCsv(meta: TableMeta, outputPath: string, delimiter: string, layout: CsvLayout): Promise<void> {
     // Atomic: a temporary file next to the target replaces it in one rename;
     // on any error the original stays untouched (see shared/atomicWrite.ts).
     if (layout.empty && meta.rowCount === 0 && meta.headers.length === 1) {
@@ -219,7 +244,7 @@ export class TableExporter {
   }
 
   /** Export a table to the given path, choosing format based on file extension. */
-  async exportAuto(tableName: string, outputPath: string, options: { delimiter?: string; compression?: string } = {}): Promise<void> {
+  async exportAuto(tableName: string, outputPath: string, options: { delimiter?: string; compression?: string; encoding?: TextEncoding } = {}): Promise<void> {
     // A query of the user's may have read the file itself (SELECT * FROM
     // 'data.parquet'): DuckDB then has it open — on Windows the file could not
     // be replaced ("in use by another program": DuckCSV itself), and a later
