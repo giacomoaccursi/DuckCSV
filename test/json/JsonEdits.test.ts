@@ -5,7 +5,7 @@
  */
 
 import { describe, it, expect, afterEach } from 'vitest';
-import { readFileSync, writeFileSync } from 'fs';
+import { chmodSync, readFileSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { makeTempDir } from '../helpers/tempDirs';
 import { JsonDocument, JsonPath, CHECKPOINT, compactJson } from '../../src/json/JsonDocument';
@@ -184,6 +184,26 @@ describe('undo, redo, save', () => {
       { key: 'name', kind: 'string', value: 'other' },
       { key: 'port', kind: 'number', value: '1' },
     ]);
+  });
+});
+
+// Saving over the file goes through a copy, the file closed before it is
+// replaced: Windows refuses to replace an open file (CI runs there)
+describe('saving over the file', () => {
+  it('not replaced: the changes are kept, still to save', async () => {
+    const doc = await docOf(pretty);
+    await doc.setValue(['port'], '2');
+    chmodSync(dir, 0o555);
+    try {
+      await expect(doc.save()).rejects.toThrow();
+    } finally {
+      chmodSync(dir, 0o755);
+    }
+    expect(doc.changed).toBe(true);
+    expect((await doc.children([], 1, 1)).nodes[0]).toEqual({ key: 'port', kind: 'number', value: '2' });
+    await doc.save();
+    expect(readFileSync(doc.filePath, 'utf8')).toBe(pretty.replace('8080', '2'));
+    expect(doc.changed).toBe(false);
   });
 });
 

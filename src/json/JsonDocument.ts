@@ -8,8 +8,10 @@
  * root has kind 'lines'.
  */
 
-import { open } from 'fs/promises';
-import { basename } from 'path';
+import { createReadStream } from 'fs';
+import { mkdtemp, open, rm } from 'fs/promises';
+import { tmpdir } from 'os';
+import { basename, join } from 'path';
 import { PieceText } from './PieceText';
 import { writeFileAtomic } from '../shared/atomicWrite';
 
@@ -197,6 +199,7 @@ export class JsonDocument {
 
   async close(): Promise<void> {
     await this.text.close();
+    await this.dropCopy();
   }
 
   /** The root: its kind and, for a list or an object, its size. */
@@ -457,7 +460,7 @@ export class JsonDocument {
 
   /** Whether the text was changed since it was read or saved. */
   get changed(): boolean {
-    return this.text.changed;
+    return this.text.changed || this.copyDir !== undefined;
   }
 
   /** Put the value `json` (JSON text) in place of the value at `path`. */
@@ -588,11 +591,46 @@ export class JsonDocument {
    * only once the new one is complete).
    */
   async save(target = this.filePath): Promise<void> {
-    await writeFileAtomic(target, async write => {
-      for await (const chunk of this.text.chunks()) { await write(chunk); }
-    });
-    // The file is the text now: read from it (the same bytes, at the same places)
-    if (target === this.filePath) { await this.text.reset(await open(target, 'r')); }
+    if (target !== this.filePath) {
+      await writeFileAtomic(target, async write => {
+        for await (const chunk of this.text.chunks()) { await write(chunk); }
+      });
+      return;
+    }
+    // Windows can't replace a file that is open — this one is, to be read:
+    // the text is written to a copy, read from it (the file closed), then
+    // the copy replaces the file. Not replaced: the text stays the copy's.
+    const dir = await mkdtemp(join(tmpdir(), 'duckcsv-json-save-'));
+    const copy = join(dir, basename(this.filePath));
+    try {
+      const out = await open(copy, 'w');
+      try {
+        for await (const chunk of this.text.chunks()) { await out.write(chunk); }
+      } finally {
+        await out.close();
+      }
+      await this.text.reset(await open(copy, 'r'));
+      await this.dropCopy();
+      this.copyDir = dir;
+      await writeFileAtomic(this.filePath, async write => {
+        for await (const chunk of createReadStream(copy, { highWaterMark: 4 << 20 })) { await write(chunk as Buffer); }
+      });
+      // The file is the text now: read from it (the same bytes, at the same places)
+      await this.text.reset(await open(this.filePath, 'r'));
+      await this.dropCopy();
+    } catch (error) {
+      if (this.copyDir !== dir) { await rm(dir, { recursive: true, force: true }).catch(() => { /* best effort */ }); }
+      throw error;
+    }
+  }
+
+  /** The folder of the copy the text is read from, when saving over the file failed (see save). */
+  private copyDir: string | undefined;
+
+  private async dropCopy(): Promise<void> {
+    const dir = this.copyDir;
+    this.copyDir = undefined;
+    if (dir) { await rm(dir, { recursive: true, force: true, maxRetries: 5 }).catch(() => { /* best effort */ }); }
   }
 
   private async change(start: number, end: number, text: string, parent?: number, root = false): Promise<JsonEdit> {
