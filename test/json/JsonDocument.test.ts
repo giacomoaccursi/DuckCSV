@@ -201,6 +201,20 @@ describe('JsonDocument: lists written as tables', () => {
     ]);
   });
 
+  it('through several [*]: the index at each, parent_index then parent_index_2', async () => {
+    const doc = await docOf(JSON.stringify([
+      { id: 1, righe: [{ v: [{ c: 'a' }, { c: 'b' }] }, { v: [] }] },
+      { id: 2, righe: [{ v: [{ c: 'x' }, 'plain'] }] },
+      { id: 3 },
+    ]));
+    expect(await listOf(doc, ['*', 'righe', '*', 'v'])).toEqual([
+      { parent_index: 0, parent_index_2: 0, parent_id: 1, c: 'a' },
+      { parent_index: 0, parent_index_2: 0, parent_id: 1, c: 'b' },
+      { parent_index: 1, parent_index_2: 0, parent_id: 2, c: 'x' },
+      { parent_index: 1, parent_index_2: 0, parent_id: 2, value: 'plain' },
+    ]);
+  });
+
   it("no parent_id when the items have no id, or one that is not a plain value", async () => {
     const doc = await docOf(JSON.stringify([{ lines: [{ a: 1 }] }, { id: { x: 1 }, lines: [{ a: 2 }] }, { id: 'B7', lines: [{ a: 3 }] }]));
     expect(await listOf(doc, ['*', 'lines'])).toEqual([

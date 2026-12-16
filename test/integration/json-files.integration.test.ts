@@ -413,6 +413,17 @@ describe('JSON files', () => {
       expect(panel.last('jsonFailed').message).toMatch(/query's result is not in the file/);
     });
 
+    it('a list through several [*]: every one of them, found in the tree again', async () => {
+      const nested = [{ id: 1, lines: [{ tags: [{ t: 'a' }, { t: 'b' }] }, { tags: [] }] }, { id: 2, lines: [{ tags: [{ t: 'c' }] }] }];
+      const panel = await preview('nested.json', JSON.stringify(nested));
+      await panel.send({ type: 'jsonShowTable', path: ['*', 'lines', '*', 'tags'] });
+      expect(page(panel)).toMatchObject({ headers: ['parent_index', 'parent_index_2', 'parent_id', 't'], rows: [['0', '0', '1', 'a'], ['0', '0', '1', 'b'], ['1', '0', '2', 'c']] });
+      await panel.send({ type: 'jsonShowRow', rowid: 2, columnIndex: 3 });
+      expect(panel.last('jsonRevealPath').path).toEqual([1, 'lines', 0, 'tags', 0, 't']);
+      await panel.send({ type: 'jsonShowRow', rowid: 1, columnIndex: 1 });
+      expect(panel.last('jsonRevealPath').path).toEqual([0, 'lines', 0, 'tags', 1]);
+    });
+
     it("the file's lists, to choose the table from", async () => {
       const panel = await preview('api.json', api);
       await panel.send({ type: 'jsonLists', requestId: 4 });

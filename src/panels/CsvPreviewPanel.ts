@@ -647,11 +647,15 @@ export class CsvPreviewPanel extends BasePanel {
       if (place === undefined) { throw new Error('This row is no longer in the table.'); }
       itemPath = [...path, place];
     } else {
-      const found = await this.tableManager.rowPlaceInGroup(this.tableName, rowid, 'parent_index');
+      // The index at each "*": parent_index, parent_index_2…
+      const stars = path.filter(p => p === '*').length;
+      const groups = Array.from({ length: stars }, (_, i) => (i === 0 ? 'parent_index' : `parent_index_${i + 1}`));
+      const found = await this.tableManager.rowPlaceInGroup(this.tableName, rowid, groups);
       if (!found) { throw new Error('This row is no longer in the table.'); }
-      itemPath = [...path.slice(0, star), Number(found.group), ...path.slice(star + 1), found.place];
+      let level = 0;
+      itemPath = [...path.map(p => (p === '*' ? Number(found.groups[level++]) : p)), found.place];
       // Its own columns: not those the table added
-      if (key === 'parent_index' || key === 'parent_id' || key === 'value') { return itemPath; }
+      if (key === 'parent_id' || key === 'value' || (key !== undefined && groups.includes(key))) { return itemPath; }
     }
     return [...itemPath, ...keys];
   }

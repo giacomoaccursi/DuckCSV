@@ -2553,20 +2553,21 @@ export class TableManager {
   }
 
   /**
-   * A row's place among the rows with its value in `groupColumn` (the rows
-   * of the same item, in a JSON file's "lists of every item"), and that value.
+   * A row's place among the rows with its values in `groupColumns` (the rows
+   * of the same item, in a JSON file's "lists of every item"), and those values.
    */
-  async rowPlaceInGroup(tableName: string, rowid: number, groupColumn: string): Promise<{ group: string; place: number } | undefined> {
+  async rowPlaceInGroup(tableName: string, rowid: number, groupColumns: string[]): Promise<{ groups: string[]; place: number } | undefined> {
     const meta = this.tables.get(tableName);
     if (!meta) { throw new Error(`Table "${tableName}" not found`); }
     const id = this.idColumn(meta);
     const order = meta.rowPosColumn ? `${this.q(meta.rowPosColumn)}, ${id}` : id;
-    const group = this.q(groupColumn);
+    const groups = groupColumns.map(c => this.q(c));
     const result = await this.engine.query(
-      `SELECT CAST(g AS VARCHAR), place FROM (SELECT ${id} AS id, ${group} AS g, row_number() OVER (PARTITION BY ${group} ORDER BY ${order}) - 1 AS place FROM ${this.q(tableName)}) WHERE id = ${Number(rowid)}`
+      `SELECT ${groups.map((g, i) => `CAST(${g} AS VARCHAR) AS g${i}`).join(', ')}, place FROM (SELECT ${id} AS id, ${groups.join(', ')}, ` +
+      `row_number() OVER (PARTITION BY ${groups.join(', ')} ORDER BY ${order}) - 1 AS place FROM ${this.q(tableName)}) WHERE id = ${Number(rowid)}`
     );
     const row = result.rows[0];
-    return row ? { group: String(row[0]), place: Number(row[1]) } : undefined;
+    return row ? { groups: row.slice(0, groups.length).map(String), place: Number(row[groups.length]) } : undefined;
   }
 
   /** Ids of the rows displayed at positions from..to, in that order (a selection larger than the rows the grid holds). */

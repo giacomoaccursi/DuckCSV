@@ -379,6 +379,8 @@ export class JsonDocument {
    * other: each item an object with `parentKey` (the index of the item it
    * came from) first, and "parent_id" (that item's "id", when it has one
    * that is a plain value) — a value that is not an object is under "value".
+   * More "*": the index at each, `parentKey`_2, _3… (the lines of every
+   * line of every order: the order's index, then the line's).
    * `transform`: what to write of each item that is an object (its text as
    * it is, by default). Returns how many items were written.
    */
@@ -405,29 +407,37 @@ export class JsonDocument {
     const list = path.slice(0, star < 0 ? path.length : star);
     const base = await this.resolve(list);
     if (base.kind !== 'array' && base.kind !== 'lines') { throw new Error(`${pathText(list)} is not a list.`); }
-    const rest = path.slice(star + 1);
-    const parent = JSON.stringify(parentKey);
+    const parentKeys = (level: number) => JSON.stringify(level === 0 ? parentKey : `${parentKey}_${level + 1}`);
+    // The items of the lists `rest` leads to below `ref`, a "*" in it going
+    // through every item of a list: each with the index of the item at each
+    // "*" it went through (parent_index, parent_index_2…)
+    const emit = async (doc: JsonDocument, ref: Ref, rest: JsonPath, indexes: number[], parentId: string): Promise<void> => {
+      const next = rest.indexOf('*');
+      const list = await doc.resolveFrom(ref, next < 0 ? rest : rest.slice(0, next));
+      if (!list || list.kind !== 'array') { return; }
+      await doc.forEachItem(list, async ch => {
+        if (next >= 0) { await emit(doc, ch, rest.slice(next + 1), [...indexes, ch.index], parentId); return; }
+        let raw = (await doc.read(ch.start, ch.end - ch.start)).toString('utf8');
+        if (transform && ch.kind === 'object') { raw = transform(raw); }
+        const prefix = indexes.map((index, level) => `${parentKeys(level)}:${index}`).join(',') + parentId;
+        const empty = ch.kind === 'object' && /^\{\s*\}$/.test(raw);
+        await out(ch.kind === 'object'
+          ? `{${prefix}${empty ? '' : ','}${raw.slice(1)}`
+          : `{${prefix},"value":${raw}}`);
+      });
+    };
     await this.forEachInMemory(base, async (item, doc) => {
       if (star < 0) {
         const text = (await doc.read(item.start, item.end - item.start)).toString('utf8');
         await out(transform && item.kind === 'object' ? transform(text) : text);
         return;
       }
-      const inner = await doc.resolveFrom(item, rest);
-      if (!inner || inner.kind !== 'array') { return; }
       // Its item's id, to join the two tables on
       const id = item.kind === 'object' ? await doc.findKey(item as Ref, 'id') : undefined;
       const parentId = id && id.kind !== 'object' && id.kind !== 'array'
         ? `,"parent_id":${(await doc.read(id.start, id.end - id.start)).toString('utf8')}`
         : '';
-      await doc.forEachItem(inner, async ch => {
-        let raw = (await doc.read(ch.start, ch.end - ch.start)).toString('utf8');
-        if (transform && ch.kind === 'object') { raw = transform(raw); }
-        const empty = ch.kind === 'object' && /^\{\s*\}$/.test(raw);
-        await out(ch.kind === 'object'
-          ? `{${parent}:${item.index}${parentId}${empty ? '' : ','}${raw.slice(1)}`
-          : `{${parent}:${item.index}${parentId},"value":${raw}}`);
-      });
+      await emit(doc, item, path.slice(star + 1), [item.index], parentId);
     });
     await flush();
     await write(written === 0 ? '[]' : ']');
