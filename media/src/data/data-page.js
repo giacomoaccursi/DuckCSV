@@ -32,6 +32,7 @@ function showQueryHint(fileName, tableName, jsonTables = []) {
   const hint = document.getElementById('queryHint');
   if (!hint) { return; }
   hint.textContent = '';
+  hint.title = '';
   const named = fileName && tableName && fileName !== tableName;
   if (!named && jsonTables.length === 0) { hint.hidden = true; return; }
   const code = (text) => {
@@ -40,10 +41,13 @@ function showQueryHint(fileName, tableName, jsonTables = []) {
     return el;
   };
   if (named) { hint.append('In SQL queries, ', code(fileName), ' is the table ', code(tableName)); }
-  // A CSV's columns of JSON: tables of their own too
-  jsonTables.forEach(({ column, table }, i) => {
-    hint.append(i === 0 ? (named ? '; its column ' : 'In SQL queries, the column ') : ', ', code(column), ' is the table ', code(table));
-  });
+  // A CSV's columns of JSON: tables of their own too — by their pattern (the names: on hover, and completed)
+  hint.title = jsonTables.map(({ column, table }) => `${column} → ${table}`).join('\n');
+  if (jsonTables.length === 1) {
+    hint.append(named ? ' · its JSON column ' : 'In SQL queries, the JSON column ', code(jsonTables[0].column), ' is also the table ', code(jsonTables[0].table));
+  } else if (jsonTables.length > 1) {
+    hint.append(named ? ' · ' : 'In SQL queries, ', 'each JSON column is also a table: ', code(`${tableName}_‹column›`));
+  }
   hint.hidden = false;
 }
 

@@ -55,9 +55,11 @@ describe('Query bar hint', () => {
     applyDataPage({ ...payload('orders', 'orders'), jsonTables: [{ column: 'payload', table: 'orders_payload' }, { column: 'meta', table: 'orders_meta' }] });
     const hint = document.getElementById('queryHint');
     expect(hint.hidden).toBe(false);
-    expect(hint.textContent).toBe('In SQL queries, the column payload is the table orders_payload, meta is the table orders_meta');
+    // Several: by their pattern, one line; their names on hover
+    expect(hint.textContent).toBe('In SQL queries, each JSON column is also a table: orders_‹column›');
+    expect(hint.title).toBe('payload → orders_payload\nmeta → orders_meta');
     applyDataPage({ ...payload('orders.csv', 'orders_2'), jsonTables: [{ column: 'payload', table: 'orders_2_payload' }] }, { setOriginalHeaders: true });
-    expect(hint.textContent).toBe('In SQL queries, orders.csv is the table orders_2; its column payload is the table orders_2_payload');
+    expect(hint.textContent).toBe('In SQL queries, orders.csv is the table orders_2 · its JSON column payload is also the table orders_2_payload');
     const { state } = await import('../../media/src/core/state.js');
     const { buildSchema } = await import('../../media/src/query/sql-autocomplete.js');
     expect(buildSchema(state).tables).toEqual(expect.arrayContaining(['orders_2', 'orders_2_payload']));
