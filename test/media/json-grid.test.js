@@ -273,8 +273,37 @@ describe('changing the file from the grid', () => {
     const removed = lastEdit();
     const before = sent.length;
     post({ type: 'jsonEdited', requestId: removed.requestId, refresh: [], reset: true, select: [2], replaced: false, root: { ...ROOT, count: 449 } });
+    // Read again: the list it was in, not what is open in the items, which moved
     const again = sent.slice(before).filter(m => m.type === 'jsonChildren' && m.cells).map(m => m.path);
-    expect(again).toEqual([[], [4, 'customer']]);
+    expect(again).toEqual([[]]);
+  });
+
+  it('after a change: what it is in read again; after an undo, what is in that too', () => {
+    const name = (i) => [{ key: 'name', kind: 'string', value: `C${i}` }, { key: 'city', kind: 'string', value: 'Rome' }];
+    for (const i of [0, 1]) {
+      click(cell([i, 'customer']).querySelector('.jg-twisty'));
+      answer('jsonChildren', { type: 'jsonChildren', from: 0, count: 2, nodes: name(i) }, [i, 'customer']);
+    }
+    dblclick(cell([0, 'customer', 'name']));
+    type('"Ann"');
+    let before = sent.length;
+    post({ type: 'jsonEdited', requestId: lastEdit().requestId, refresh: [0, 'customer'], reset: false, drop: 'name', select: [0, 'customer', 'name'], replaced: false });
+    const asked = () => sent.slice(before).filter(m => m.type === 'jsonChildren' && m.cells).map(m => m.path);
+    expect(asked()).toEqual([[], [0, 'customer']]);
+    before = sent.length;
+    post({ type: 'jsonEdited', refresh: [], reset: true, select: [], replaced: false });
+    expect(asked()).toEqual([[], [0, 'customer'], [1, 'customer']]);
+  });
+
+  it('answers that come together drawn once, when the last one comes', () => {
+    click(header('lines').querySelector('.jg-twisty'));
+    const loading = () => [...grid().querySelectorAll('.jg-note')].filter(n => n.textContent === 'Loading…').length;
+    expect(loading()).toBe(20);
+    const asked = sent.filter(m => m.type === 'jsonChildren' && m.path[1] === 'lines');
+    for (const m of asked.slice(0, 19)) { post({ type: 'jsonChildren', requestId: m.requestId, from: 0, count: 0, nodes: [] }); }
+    expect(loading()).toBe(20);
+    post({ type: 'jsonChildren', requestId: asked[19].requestId, from: 0, count: 0, nodes: [] });
+    expect(loading()).toBe(0);
   });
 
   it('a column: renamed by a double-click on it, deleted from every item, added to every item', async () => {

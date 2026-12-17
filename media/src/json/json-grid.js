@@ -62,8 +62,14 @@ const whenRead = new Map();
 /** Changes asked for from the grid, by request: what they move (see own). */
 const ownEdits = new Map();
 let tokens = 0;
+/** Requests not answered yet; the drawing asked for at the next frame (0: none). */
+let pending = 0;
+let frame = 0;
+let frames = 0;
 
 const id = path => JSON.stringify(path);
+/** Whether `path` is `outer` or inside it. */
+const within = (outer, path) => outer.length <= path.length && outer.every((step, i) => step === path[i]);
 const count = n => n.toLocaleString('en-US');
 const isContainer = node => node && (node.kind === 'object' || node.kind === 'array');
 
@@ -93,34 +99,57 @@ function fetch(path) {
   d.token = token;
   d.loading = true;
   const limit = Math.min(MAX_SHOWN, Math.max(FIRST, shown.get(key) ?? FIRST));
+  pending++;
   deps.request({ type: 'jsonChildren', path, from: 0, limit, cells: true }, reply => {
+    pending--;
     if (data.get(key) !== d || d.token !== token) { return; }
     d.loading = false;
     if (reply.error) {
       d.error = reply.error;
     } else {
+      const same = d.ready && !d.error && d.count === reply.count && shownText(d.nodes) === shownText(reply.nodes);
       Object.assign(d, { ready: true, error: null, count: reply.count, nodes: reply.nodes });
-      openBelow(path, d);
+      // What is shown already (a change shown at once, read again): not drawn again
+      if (!openBelow(path, d) && same) { return; }
     }
-    render();
+    renderSoon();
     const then = whenRead.get(key);
     whenRead.delete(key);
     if (then && d.ready) { then(); }
   });
 }
 
+/** What of the items of a list or object is shown (a table's rows: not how they start, never shown). */
+function shownText(nodes) {
+  return JSON.stringify(isTable(nodes) ? nodes.map(({ preview: _, ...row }) => row) : nodes);
+}
+
+/**
+ * Draw what was read: answers that come together (a column opened in every
+ * row) drawn once, at the next frame; the last one at once.
+ */
+function renderSoon() {
+  if (pending === 0) { render(); return; }
+  if (frame) { return; }
+  const mine = ++frames;
+  frame = mine;
+  // (not if drawn before it: render clears it)
+  requestAnimationFrame(() => { if (frame === mine) { render(); } });
+}
+
 /** Expand all: once read, what is in it opened too (a few levels down). */
 function openBelow(path, d) {
   const key = id(path);
   const depth = expanding.get(key);
-  if (depth === undefined) { return; }
+  if (depth === undefined) { return false; }
   expanding.delete(key);
-  if (depth <= 0) { return; }
+  if (depth <= 0) { return false; }
   for (const p of containersIn(path, d)) {
     if (open.size >= EXPAND_MAX) { break; }
     open.add(id(p));
     expanding.set(id(p), depth - 1);
   }
+  return true;
 }
 
 /** The lists and objects shown in the list or object at `path`: in its cells, when a table. */
@@ -162,6 +191,7 @@ function nodeAt(path) {
 // ─── Drawing ────────────────────────────────────────────────────────────────
 
 export function render() {
+  frame = 0;
   if (!el.grid || !rootNode || document.body.dataset.jsonView !== 'grid') { return; }
   drawn = new Set();
   // The editor typed in, drawn again: the focus and the caret kept
@@ -280,12 +310,7 @@ function tableHtml(path, items) {
     return `<tr>${indexCell(ip, n.key)}` + columns.map(key => {
       const p = [...ip, key];
       const c = cells.get(key);
-      if (c) { return valueCell(p, c, true); }
-      if (editing?.kind === 'add' && id(editing.path) === id(p)) {
-        return `<td class="jg-cell jg-editing" data-missing="${attr(id(p))}"><input class="jg-input" spellcheck="false" aria-label="${attr(`${key} of this item`)}"></td>`;
-      }
-      const plus = canEdit ? `<button class="jg-plus jg-cell-btn" data-act="addCell" title="${attr(`Add ${key} to this item`)}" tabindex="-1">+</button>` : '';
-      return `<td class="jg-cell jg-missing" data-missing="${attr(id(p))}" title="${attr(`This item has no ${key}`)}"><span class="jg-none">—</span>${plus}</td>`;
+      return c ? valueCell(p, c, true) : missingHtml(p);
     }).join('') + (canEdit ? '<td class="jg-fill"></td>' : '') + '</tr>';
   });
   if (editing?.kind === 'newItem' && id(editing.path) === list) {
@@ -294,6 +319,30 @@ function tableHtml(path, items) {
       `<td class="jg-cell jg-editing"><input class="jg-input" data-column="${i}" spellcheck="false" placeholder="${attr(key)}" aria-label="${attr(key)}"></td>`).join('') + (canEdit ? '<td class="jg-fill"></td>' : '') + '</tr>');
   }
   return `<table class="jg jg-table"><tr><th class="jg-idx">#</th>${head}${add}</tr>${rows.join('')}</table>`;
+}
+
+/** The cell of a key its item lacks (`path`: the item's, and the key): —, or what is typed in it. */
+function missingHtml(p) {
+  const key = p[p.length - 1];
+  if (editing?.kind === 'add' && id(editing.path) === id(p)) {
+    return `<td class="jg-cell jg-editing" data-missing="${attr(id(p))}"><input class="jg-input" spellcheck="false" aria-label="${attr(`${key} of this item`)}"></td>`;
+  }
+  const plus = editable() ? `<button class="jg-plus jg-cell-btn" data-act="addCell" title="${attr(`Add ${key} to this item`)}" tabindex="-1">+</button>` : '';
+  return `<td class="jg-cell jg-missing" data-missing="${attr(id(p))}" title="${attr(`This item has no ${key}`)}"><span class="jg-none">—</span>${plus}</td>`;
+}
+
+/**
+ * Draw again the cell of `path` only (a value being edited, or just
+ * edited), not the whole grid; the whole grid when it is not on screen.
+ */
+function drawCell(path) {
+  const td = cellOf(path) ?? missingCell(path);
+  if (!td) { render(); return; }
+  const node = nodeAt(path);
+  td.outerHTML = node ? valueCell(path, node, td.closest('table')?.classList.contains('jg-table') ?? false) : missingHtml(path);
+  showEditor(null);
+  el.grid.querySelectorAll('.selected').forEach(c => c.classList.remove('selected'));
+  showSelected();
 }
 
 /** Whether every row's value of the column is open (that has one to open). */
@@ -470,10 +519,11 @@ function change(edit, { now, done } = {}) {
   });
   ownEdits.set(requestId, {});
   if (now) {
-    // What was asked for before it, answered after: not shown over it
-    for (const d of data.values()) { d.token = ++tokens; }
+    // What it is in (read again once it is made): not shown over it by
+    // answers to what was asked before it
+    const parent = ['set', 'rename', 'remove', 'duplicate'].includes(edit.op) ? edit.path.slice(0, -1) : edit.path;
+    for (const [key, d] of data) { if (within(JSON.parse(key), parent)) { d.token = ++tokens; } }
     now();
-    render();
   }
 }
 
@@ -555,9 +605,21 @@ export function edited(message) {
     selected = message.select;
     scrollPending = true;
   }
-  // What is shown read again (kept on screen until it is)
-  readShownAgain();
-  render();
+  // Made here: shown already (drawn again if what is read again differs)
+  // Read again (kept on screen until it is): the lists and objects the
+  // change is in; not made here (undone, or from the tree), what is in it too
+  for (const key of [...data.keys()]) {
+    if (!drawn.has(key)) { data.delete(key); continue; }
+    const path = JSON.parse(key);
+    if (within(path, message.refresh) || (!own && within(message.refresh, path))) { fetch(path); }
+  }
+  if (own) {
+    el.grid.querySelectorAll('.selected').forEach(c => c.classList.remove('selected'));
+    showSelected();
+    deps.renderBar();
+  } else {
+    render();
+  }
 }
 
 /** Below `path`: nothing open or read (it was replaced). */
@@ -615,12 +677,13 @@ function startEdit(path) {
   if (node.kind === 'string' && (node.value.includes('\n') || node.value.length > 80)) { deps.editLongText(path, node); return; }
   select(path);
   editing = { kind: 'value', path, node, text: editorText(node) };
-  render();
+  drawCell(path);
 }
 
 function cancelEdit() {
+  const e = editing;
   editing = null;
-  render();
+  if (e.kind === 'value' || e.kind === 'add') { drawCell(e.path); } else { render(); }
   el.grid.focus({ preventScroll: true });
 }
 
@@ -694,11 +757,14 @@ function commitEdit(next = 0) {
       break;
     }
   }
-  if (next && (e.kind === 'value' || e.kind === 'add')) {
-    const sibling = siblingCell(cellOf(e.path) ?? missingCell(e.path), next);
+  // A value, a cell: drawn alone (and Tab: the next one edited)
+  if (e.kind === 'value' || e.kind === 'add') {
+    drawCell(e.path);
+    const sibling = next ? siblingCell(cellOf(e.path) ?? missingCell(e.path), next) : null;
     if (sibling) { editCell(sibling); return; }
+  } else {
+    render();
   }
-  render();
   el.grid.focus({ preventScroll: true });
 }
 
@@ -731,7 +797,7 @@ function addCell(path) {
   const items = d ? d.nodes.slice(0, shownOf(list, d)) : [];
   select(path);
   editing = { kind: 'add', path, text: hintOf(items, path[path.length - 1]) === 'string' ? '""' : '' };
-  render();
+  drawCell(path);
 }
 
 /** Add an item to the list at `path`, at `index` (its end by default): typed in a row of its own. */
@@ -744,7 +810,11 @@ function addItem(path, index) {
   const items = d.nodes.slice(0, shownOf(path, d));
   if (isTable(items)) {
     const columns = columnsOf(items);
-    if (columns.length === 0) { change({ op: 'insert', path, index: at, value: '{}' }, { now: () => itemsMoved(path, at, { key: at, kind: 'object', count: 0, keys: [], cells: [] }) }); return; }
+    if (columns.length === 0) {
+      change({ op: 'insert', path, index: at, value: '{}' }, { now: () => itemsMoved(path, at, { key: at, kind: 'object', count: 0, keys: [], cells: [] }) });
+      render();
+      return;
+    }
     // A column of strings: typed in its quotes
     const initial = columns.map(k => (hintOf(items, k) === 'string' ? '""' : ''));
     editing = { kind: 'newItem', path, index: at, columns, initial, texts: [...initial] };
@@ -769,6 +839,7 @@ function remove(path) {
     now: () => (typeof last === 'number' ? itemsMoved(parent, last, null) : keyRemoved(path)),
     done: () => deps.showNotice(`Deleted ${deps.filePath(path)}.`, true),
   });
+  render();
 }
 
 function duplicate(path) {
@@ -776,6 +847,7 @@ function duplicate(path) {
   const list = path.slice(0, -1);
   const node = nodeAt(path);
   change({ op: 'duplicate', path }, { now: () => node && itemsMoved(list, last + 1, { ...JSON.parse(JSON.stringify(node)), key: last + 1 }) });
+  render();
 }
 
 /** A key added to every item of the list at `path`: its name and value asked for. */
@@ -794,6 +866,7 @@ function removeColumn(path, key) {
     now: () => { for (const row of data.get(id(path))?.nodes ?? []) { if (row.cells?.some(c => c.key === key)) { keyRemoved([...path, row.key, key]); } } },
     done: () => deps.showNotice(`Deleted ${key} from every item of ${deps.filePath(path)}.`, true),
   });
+  render();
 }
 
 function renameColumn(path, key) {
