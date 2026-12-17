@@ -24,7 +24,7 @@ function answer(type, reply) {
 
 /** A row as read: "key: value 3 keys Table" (the twisty left out). */
 const rowTexts = () => [...document.querySelectorAll('.json-row')].map(r =>
-  [...r.children].filter(c => !c.classList.contains('json-twisty')).map(c => c.textContent).filter(Boolean).join(' ').replace(' :', ':'));
+  [...r.children].filter(c => !c.classList.contains('json-twisty') && !c.classList.contains('json-row-act')).map(c => c.textContent).filter(Boolean).join(' ').replace(' :', ':'));
 const rowOf = (text) => [...document.querySelectorAll('.json-row')].find(r => r.textContent.includes(text));
 const click = (el) => el.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
 const key = (k, extra = {}) => document.getElementById('jsonTree').dispatchEvent(new window.KeyboardEvent('keydown', { key: k, bubbles: true, ...extra }));
@@ -337,33 +337,76 @@ describe('changing the file from the tree', () => {
     answer('jsonChildren', { type: 'jsonChildren', from: 0, count: 450, nodes: [order(0), order(1)] });
     rowOf('0:').dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true }));
     const labels = [...document.querySelectorAll('.context-menu-item')].map(b => b.textContent);
-    expect(labels).toEqual(['Edit as JSON…', 'Add Key…', 'Insert Item Before…', 'Insert Item After…', 'Duplicate', 'Delete', 'Copy Path', 'Copy Value']);
+    expect(labels).toEqual(['Edit as JSON…', 'Add Key', 'Insert Item Before', 'Insert Item After', 'Duplicate', 'Delete', 'Copy Path', 'Copy Value']);
     click([...document.querySelectorAll('.context-menu-item')].find(b => b.textContent === 'Duplicate'));
     expect(sent.at(-1)).toMatchObject({ op: 'duplicate', path: ['orders', 0] });
   });
 
-  it('a key added with the dialog: its JSON checked before it is sent, a refusal shown in it', async () => {
-    rowOf('server').dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true }));
-    click([...document.querySelectorAll('.context-menu-item')].find(b => b.textContent === 'Add Key…'));
-    const dialog = document.querySelector('.json-dialog');
-    dialog.querySelector('.json-dialog-key').value = 'host';
-    dialog.querySelector('.json-dialog-value').value = '{bad';
+  it('a key added in its own row (+ on a row, or the menu): typed in place, its value as typed', () => {
+    const editors = () => [...document.querySelectorAll('.json-edit')];
+    const typeIn = (input, text, k) => {
+      input.value = text;
+      input.dispatchEvent(new window.Event('input', { bubbles: true }));
+      if (k) { input.dispatchEvent(new window.KeyboardEvent('keydown', { key: k, bubbles: true })); }
+    };
+    // + on the row of server: it opens, a row to type in at its end
+    click(rowOf('server').querySelector('[data-act="add"]'));
+    answer('jsonChildren', { type: 'jsonChildren', from: 0, count: 2, nodes: [{ key: 'port', kind: 'number', value: '80' }, { key: 'tls', kind: 'boolean', value: 'true' }] });
+    expect(editors().map(i => i.dataset.field)).toEqual(['key', 'value']);
+    expect(document.activeElement).toBe(editors()[0]);
     const before = sent.length;
-    click(dialog.querySelector('.json-dialog-apply'));
-    await Promise.resolve();
-    expect(dialog.querySelector('.json-dialog-error').textContent).toMatch(/^Not valid JSON/);
+    typeIn(editors()[1], '"localhost"', 'Enter');
     expect(sent.length).toBe(before);
-
-    dialog.querySelector('.json-dialog-value').value = '"localhost"';
-    click(dialog.querySelector('.json-dialog-apply'));
+    expect(document.getElementById('jsonNotice').textContent).toBe('Write the key.');
+    typeIn(editors()[0], 'host');
+    typeIn(editors()[1], 'localhost', 'Enter');
     expect(sent.at(-1)).toMatchObject({ type: 'jsonEdit', op: 'insert', path: ['server'], key: 'host', value: '"localhost"', index: 2 });
-    answer('jsonEdit', { type: 'jsonFailed', message: '$.server already has the key "host".' });
-    await new Promise(resolve => setTimeout(resolve, 0));
-    expect(dialog.querySelector('.json-dialog-error').textContent).toBe('$.server already has the key "host".');
-    click(dialog.querySelector('.json-dialog-apply'));
-    answer('jsonEdit', { type: 'jsonEdited', refresh: ['server'], reset: false, select: ['server', 'host'], replaced: false });
-    await new Promise(resolve => setTimeout(resolve, 0));
-    expect(document.querySelector('.json-dialog')).toBeNull();
+    expect(editors()).toHaveLength(0);
+    // Nothing typed: nothing added
+    rowOf('server').dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true }));
+    click([...document.querySelectorAll('.context-menu-item')].find(b => b.textContent === 'Add Key'));
+    const asked = sent.length;
+    editors()[0].dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(editors()).toHaveLength(0);
+    expect(sent.length).toBe(asked);
+  });
+
+  it("a real double-click (two clicks, the second one's count 2): the value edited, the key renamed, a list opened", () => {
+    const twice = (el) => {
+      el.dispatchEvent(new window.MouseEvent('click', { bubbles: true, detail: 1 }));
+      el.dispatchEvent(new window.MouseEvent('click', { bubbles: true, detail: 2 }));
+      // (its dblclick event, after: not done again)
+      el.dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true }));
+    };
+    twice(rowOf('name').querySelector('.json-str'));
+    expect(document.querySelector('.json-edit').value).toBe('"shop"');
+    document.querySelector('.json-edit').dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    twice(rowOf('name').querySelector('.json-key'));
+    expect(document.querySelector('.json-edit').value).toBe('name');
+    document.querySelector('.json-edit').dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    // A closed object: its first click opens it, its second keeps it open
+    twice(rowOf('server').querySelector('.json-summary'));
+    expect(rowOf('server').getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('− deletes a row, Tab edits the next value, a double-click opens a list or object', () => {
+    click(rowOf('server'));
+    answer('jsonChildren', { type: 'jsonChildren', from: 0, count: 2, nodes: [{ key: 'port', kind: 'number', value: '80' }, { key: 'tls', kind: 'boolean', value: 'true' }] });
+    click(rowOf('port').querySelector('[data-act="remove"]'));
+    expect(sent.at(-1)).toMatchObject({ type: 'jsonEdit', op: 'remove', path: ['server', 'port'] });
+    dblclick(rowOf('port').querySelector('.json-num'));
+    const editor = document.querySelector('.json-edit');
+    editor.value = '81';
+    editor.dispatchEvent(new window.Event('input', { bubbles: true }));
+    editor.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+    expect(sent.at(-1)).toMatchObject({ op: 'set', path: ['server', 'port'], value: '81' });
+    expect(document.querySelector('.json-edit').value).toBe('true');
+    expect(rowOf('tls').querySelector('.json-edit')).not.toBeNull();
+    // A double-click on a closed object: open
+    document.querySelector('.json-edit').dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    click(rowOf('server'));
+    dblclick(rowOf('server'));
+    expect(rowOf('server').getAttribute('aria-expanded')).toBe('true');
   });
 
   it('a value edited as JSON: given whole by the extension', () => {
@@ -490,13 +533,25 @@ describe('values easier to read and to write', () => {
     expect([box.selectionStart, box.selectionEnd]).toEqual([0, 0]);
   });
 
-  it('a new item of a list of objects starts with their keys', () => {
+  it('a new item of a list starts like its items: an object in its braces, inserted where asked', () => {
     click(rowOf('orders'));
     answer('jsonChildren', { type: 'jsonChildren', from: 0, count: 2, nodes: [order(0), order(1)] });
-    menu(rowOf('orders'), 'Add Item…');
-    const asked = answer('jsonValueText', { type: 'jsonValueText', text: '{"id": 1, "lines": [{"q": 2}]}' });
-    expect(asked.path).toEqual(['orders', 0]);
-    expect(JSON.parse(document.querySelector('.json-dialog-value').value)).toEqual({ id: null, lines: null });
+    menu(rowOf('0:'), 'Insert Item After');
+    const editor = document.querySelector('.json-edit');
+    expect(editor.value).toBe('{}');
+    // Its row between the items, said with the place it goes to
+    const texts = rowTexts();
+    expect(texts.indexOf('1:')).toBe(texts.findIndex(t => t.startsWith('0:')) + 1);
+    editor.value = '{"id": 9}';
+    editor.dispatchEvent(new window.Event('input', { bubbles: true }));
+    editor.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    expect(sent.at(-1)).toMatchObject({ op: 'insert', path: ['orders'], index: 1, value: '{"id": 9}' });
+    // Clicked away with nothing typed: nothing added
+    menu(rowOf('0:'), 'Insert Item Before');
+    const asked = sent.length;
+    click(rowOf('orders'));
+    expect(document.querySelector('.json-edit')).toBeNull();
+    expect(sent.slice(asked).filter(m => m.type === 'jsonEdit')).toEqual([]);
   });
 });
 

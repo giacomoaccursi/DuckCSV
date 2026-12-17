@@ -1802,6 +1802,46 @@ body[data-json-view="grid"] #stats {
     visibility: visible;
 }
 
+/* + (a key or item added) and − (deleted), on the row under the mouse (json-tree.js) */
+.json-row-act {
+    visibility: hidden;
+    flex-shrink: 0;
+    width: 16px;
+    height: 16px;
+    margin-left: 6px;
+    padding: 0;
+    border-radius: 3px;
+    font: bold 11px/14px var(--vscode-font-family);
+    text-align: center;
+    cursor: pointer;
+}
+
+.json-row-act.json-plus {
+    border: 1px solid var(--vscode-testing-iconPassed, #73c991);
+    background: none;
+    color: var(--vscode-testing-iconPassed, #73c991);
+}
+
+.json-row-act.json-del {
+    border: 1px solid var(--vscode-inputValidation-errorBorder, #be1100);
+    background-color: var(--vscode-inputValidation-errorBackground, rgba(255, 0, 0, 0.1));
+    color: var(--vscode-errorForeground, #f48771);
+}
+
+.json-row:hover .json-row-act {
+    visibility: visible;
+}
+
+/* The row a new key or item is typed in */
+.json-row.json-new {
+    background-color: var(--vscode-diffEditor-insertedTextBackground, rgba(155, 185, 85, 0.15));
+}
+
+.json-row.json-new .json-edit-key {
+    min-width: 120px;
+    width: 14em;
+}
+
 .json-more {
     color: var(--fg-secondary);
     font-style: italic;
