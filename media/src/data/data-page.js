@@ -15,6 +15,7 @@ import { sendMessage } from '../core/messaging.js';
 import { BLOCK_SIZE, MAX_BLOCKS, PREFETCH_THRESHOLD } from '../core/constants.js';
 import { setResultShown } from '../query/nested-queries.js';
 import { clearSavedStatus } from '../ui/save-status.js';
+import { focusQuietly } from '../core/utils.js';
 import { finishQueryTimer, isQueryTimerRunning, resultGone } from '../query/query-timer.js';
 
 /** @type {import('./row-data-source.js').IRowDataSource|null} */
@@ -152,9 +153,9 @@ export function applyDataPage(data, { setOriginalHeaders = false, trackDirty = t
     dom.searchInput.value = data.searchTerm;
   }
 
-  // Preserve focus on query input after query execution
+  // The query just run: the focus back in it (not for a sort, a filter or a page of its result)
   const qInput = document.getElementById('queryInput');
-  const restoreQueryFocus = data.isQueryResult && qInput;
+  const restoreQueryFocus = newResult && qInput;
 
   // Show the table before drawing: the virtual scroller measures it (hidden by
   // the loading overlay it reads as 0 high and scrolled to the top, so the
@@ -170,7 +171,7 @@ export function applyDataPage(data, { setOriginalHeaders = false, trackDirty = t
   emit('data:pageApplied', { columnsChanged });
   updateStats();
 
-  if (restoreQueryFocus) { qInput.focus(); }
+  if (restoreQueryFocus) { focusQuietly(qInput); }
 }
 
 /**

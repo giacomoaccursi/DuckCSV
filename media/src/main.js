@@ -10,7 +10,7 @@ import { dom } from './core/dom.js';
 import { showPlatformKeys } from './core/platform.js';
 import { state, isColumnEditable } from './core/state.js';
 import { sendMessage } from './core/messaging.js';
-import { insertAtCursor } from './core/utils.js';
+import { insertAtCursor, focusQuietly } from './core/utils.js';
 import { renderHeader, renderRows, getScroller } from './ui/renderer.js';
 import { applyDataPage, onPageDataReceived, onRowMutation } from './data/data-page.js';
 import { showLoading, hideLoading, showError, showTooltip, hideTooltip, showContextMenu } from './ui/ui.js';
@@ -64,7 +64,7 @@ function handleExtensionMessage(message) {
       failQueryTimer();
       showQueryError(message.message);
       const qi = document.getElementById('queryInput');
-      if (qi) { qi.focus(); }
+      if (qi) { focusQuietly(qi); }
       break;
     case 'queryHistory': initHistory(message.history); break;
     case 'selectionStatsResult': onSelectionStatsResult(message.data); break;

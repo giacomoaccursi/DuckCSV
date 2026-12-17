@@ -87,7 +87,8 @@ export function bindQueryBar(ctx) {
       closeAutocomplete();
     });
     queryInput.addEventListener('focus', () => {
-      if (!clicking && queryInput.value.trim()) { showAutocomplete(queryInput); }
+      // (given by the page — a query's result or error —, not taken: no suggestions)
+      if (!clicking && !queryInput.dataset.quietFocus && queryInput.value.trim()) { showAutocomplete(queryInput); }
     });
   }
 }

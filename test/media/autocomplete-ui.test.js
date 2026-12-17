@@ -147,6 +147,20 @@ describe('The suggestion list in the webview', () => {
       expect(open()).toBe(false);
     });
 
+    it('the focus given back by the page (a query run, an error) doesn\'t open them; a sort of a result doesn\'t give it', async () => {
+      await bound();
+      input.value = 'SELECT * FROM people WHERE am';
+      const { focusQuietly } = await import('../../media/src/core/utils.js');
+      focusQuietly(input);
+      expect(document.activeElement).toBe(input);
+      expect(open()).toBe(false);
+      // A result sorted (no query running): the focus left where it is
+      input.blur();
+      mods.dataPage.applyDataPage(page({ isQueryResult: true, sort: { columnIndex: 1, direction: 'asc' } }), { setOriginalHeaders: true });
+      expect(document.activeElement).not.toBe(input);
+      expect(open()).toBe(false);
+    });
+
     it('clicking into the query (it takes the focus) doesn\'t open them', async () => {
       await bound();
       input.value = 'SELECT * FROM people WHERE am';

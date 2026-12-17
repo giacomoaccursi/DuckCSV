@@ -8,6 +8,19 @@ export function escapeHtml(text) {
   return div.innerHTML;
 }
 
+/**
+ * Give the query bar (or any field) the focus from the page, not the user:
+ * its SQL suggestions not opened for it (see bind-query-bar.js).
+ */
+export function focusQuietly(el) {
+  el.dataset.quietFocus = '1';
+  try {
+    el.focus();
+  } finally {
+    delete el.dataset.quietFocus;
+  }
+}
+
 export function escapeRegex(str) {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
