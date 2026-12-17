@@ -6,7 +6,7 @@
  */
 
 import { join } from 'path';
-import { mkdirSync } from 'fs';
+import { mkdirSync, renameSync } from 'fs';
 import { buildSync } from 'esbuild';
 import { DuckDbEngine } from '../../src/services/DuckDbEngine';
 import { makeTempDir, removeTempDir } from './tempDirs';
@@ -39,13 +39,35 @@ export function tempCacheDir(): string {
   return makeTempDir('duckcsv-ext-cache-');
 }
 
+/**
+ * Bundle with esbuild into `outfile`, replacing it whole: test files run
+ * side by side, each bundling once, and a worker started from a file being
+ * written would read part of it ("Unexpected end of input"; WASM's
+ * "_malloc" of null).
+ */
+export function bundleTo(options: Parameters<typeof buildSync>[0] & { outfile: string }): void {
+  mkdirSync(join(options.outfile, '..'), { recursive: true });
+  const part = `${options.outfile}.${process.pid}.part`;
+  buildSync({ ...options, outfile: part });
+  // (Windows: replaced while another test file reads it, now and then refused at first)
+  for (let attempt = 0; ; attempt++) {
+    try {
+      renameSync(part, options.outfile);
+      return;
+    } catch (error) {
+      if (attempt >= 20 || !['EPERM', 'EBUSY', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '')) { throw error; }
+      const until = Date.now() + 50;
+      while (Date.now() < until) { /* wait a little */ }
+    }
+  }
+}
+
 let bundled = false;
 
 /** Bundle the current worker source (once per test file). */
 export function bundleWorker(): string {
   if (!bundled) {
-    mkdirSync(join(WORKER_BUNDLE, '..'), { recursive: true });
-    buildSync({
+    bundleTo({
       entryPoints: [join(ROOT, 'src', 'workers', 'duckdb-worker.ts')],
       bundle: true,
       platform: 'node',
@@ -64,8 +86,7 @@ let readerBundled = false;
 /** Bundle the current source of the worker reading the files DuckDB doesn't (once per test file). */
 export function bundleReader(): string {
   if (!readerBundled) {
-    mkdirSync(join(READER_BUNDLE, '..'), { recursive: true });
-    buildSync({
+    bundleTo({
       entryPoints: [join(ROOT, 'src', 'workers', 'table-reader.ts')],
       bundle: true, platform: 'node', format: 'cjs', outfile: READER_BUNDLE, logLevel: 'silent',
     });
@@ -79,8 +100,7 @@ let nativeBundled = false;
 /** Bundle the current native process source (once per test file). */
 export function bundleNative(): string {
   if (!nativeBundled) {
-    mkdirSync(join(NATIVE_BUNDLE, '..'), { recursive: true });
-    buildSync({
+    bundleTo({
       entryPoints: [join(ROOT, 'src', 'workers', 'duckdb-native.ts')],
       bundle: true,
       platform: 'node',

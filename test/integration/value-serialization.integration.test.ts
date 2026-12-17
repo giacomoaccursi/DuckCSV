@@ -17,9 +17,9 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { Worker } from 'worker_threads';
 import { join } from 'path';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
-import { buildSync } from 'esbuild';
+import { bundleTo } from '../helpers/realEngine';
 import { Uri } from 'vscode';
 import { TableManager } from '../../src/services/TableManager';
 import { TableExporter } from '../../src/services/TableExporter';
@@ -90,8 +90,8 @@ describe('Value serialization via real duckdb-worker', () => {
   let csvPath: string;
 
   beforeAll(async () => {
-    mkdirSync(BUNDLE_DIR, { recursive: true });
-    buildSync({
+    // (replaced whole: other test files start workers from it meanwhile)
+    bundleTo({
       entryPoints: [join(ROOT, 'src', 'workers', 'duckdb-worker.ts')],
       bundle: true,
       platform: 'node',
