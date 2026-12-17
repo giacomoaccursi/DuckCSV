@@ -478,7 +478,12 @@ describe('values easier to read and to write', () => {
     click(rowOf('long'));
     key('F2');
     answer('jsonValueText', { type: 'jsonValueText', text: JSON.stringify('x'.repeat(9000)) });
-    expect(document.querySelector('.json-dialog-value').value).toHaveLength(9000);
+    const box = document.querySelector('.json-dialog-value');
+    expect(box.value).toHaveLength(9000);
+    // A wide box, as tall as it can be, read from its start
+    expect(document.querySelector('.json-dialog').classList.contains('json-dialog-wide')).toBe(true);
+    expect(box.rows).toBe(30);
+    expect([box.selectionStart, box.selectionEnd]).toEqual([0, 0]);
   });
 
   it('a new item of a list of objects starts with their keys', () => {

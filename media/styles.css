@@ -1894,7 +1894,12 @@ body[data-json-view="grid"] #stats {
 
 .json-dialog-value {
     resize: vertical;
-    max-height: 60vh;
+    max-height: 70vh;
+}
+
+/* A long text: a wider box (see json-dialog.js) */
+.json-dialog.json-dialog-wide {
+    width: min(1100px, 94vw);
 }
 
 .json-dialog-hint {

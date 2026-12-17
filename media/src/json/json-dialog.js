@@ -46,7 +46,10 @@ export function openJsonDialog({ title, key, value = '', text = false, note = ''
   const errorEl = backdrop.querySelector('.json-dialog-error');
   if (keyInput) { keyInput.value = key; }
   valueInput.value = value;
-  valueInput.rows = Math.min(20, Math.max(4, value.split('\n').length + 1));
+  // A long text: a wider box, as tall as its lines (wrapped) need, up to most of the screen
+  const wide = value.length > LONG_TEXT || value.split('\n').length > 8;
+  backdrop.querySelector('.json-dialog').classList.toggle('json-dialog-wide', wide);
+  valueInput.rows = Math.min(MAX_ROWS, Math.max(4, linesOf(value, wide ? 110 : 80) + 1));
   current = { backdrop };
 
   const submit = async () => {
@@ -66,7 +69,20 @@ export function openJsonDialog({ title, key, value = '', text = false, note = ''
     if (e.key === 'Enter' && e.target === keyInput) { e.preventDefault(); valueInput.focus(); }
   });
   (keyInput && !key ? keyInput : valueInput).focus();
+  // Read from its start: the caret at the top (not at the end of a long text)
+  valueInput.setSelectionRange(0, 0);
+  valueInput.scrollTop = 0;
   return current;
+}
+
+/** A text longer than this (in characters) is edited in a wider box. */
+const LONG_TEXT = 300;
+/** The most rows the box gets (it scrolls past them). */
+const MAX_ROWS = 30;
+
+/** The lines `text` takes, its long ones wrapped at `width` characters. */
+function linesOf(text, width) {
+  return text.split('\n').reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / width)), 0);
 }
 
 export function closeJsonDialog() {
