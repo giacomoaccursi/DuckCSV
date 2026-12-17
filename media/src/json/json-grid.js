@@ -1227,8 +1227,13 @@ export function onBarClick(e) {
 
 const pathOf = (target) => JSON.parse(target.dataset.p);
 
+/** A press in an editor (its text selected, maybe past its end): the click it ends in is not a click away. */
+let pressedInEditor = false;
+
 function onClick(e) {
-  if (e.target.closest('.jg-editing')) { return; }
+  const inEditor = pressedInEditor;
+  pressedInEditor = false;
+  if (inEditor || e.target.closest('.jg-editing')) { return; }
   clicked(e);
   // (a button clicked is drawn again: the keys stay the grid's)
   if (!editing && !isJsonDialogOpen()) { el.grid.focus({ preventScroll: true }); }
@@ -1384,6 +1389,8 @@ function onKey(e) {
 }
 
 function onContextMenu(e) {
+  // In an editor: its own menu (copy, paste), what is typed kept
+  if (e.target.closest('.jg-input')) { return; }
   const th = e.target.closest('th.jg-col');
   const cell = e.target.closest('td[data-p], td[data-missing]');
   if (!th && !cell) { return; }
@@ -1485,6 +1492,7 @@ export function initJsonGrid(dependencies) {
   el.grid = document.getElementById('jsonGrid');
   if (!el.grid) { return false; }
   deps = dependencies;
+  el.grid.addEventListener('mousedown', (e) => { pressedInEditor = !!e.target.closest('.jg-input'); }, true);
   el.grid.addEventListener('click', onClick);
   el.grid.addEventListener('dblclick', onDoubleClick);
   el.grid.addEventListener('contextmenu', onContextMenu);

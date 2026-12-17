@@ -658,8 +658,13 @@ function onKey(e) {
   e.stopPropagation();
 }
 
+/** A press in an editor (its text selected, maybe past its end): the click it ends in is not a click away. */
+let pressedInEditor = false;
+
 function onTreeClick(e) {
-  if (e.target.closest('.json-edit')) { return; }
+  const inEditor = pressedInEditor;
+  pressedInEditor = false;
+  if (inEditor || e.target.closest('.json-edit')) { return; }
   // Clicked away: what is typed applied (a new key or item with nothing typed: left out)
   if (editing?.part === 'new' && !editing.key && editing.text === editing.initial) { cancelEdit(); } else if (editing) { commitEdit(); }
   const rowEl = e.target.closest('.json-row[data-row]');
@@ -742,6 +747,7 @@ export function initJsonTree() {
     if (frame) { return; }
     frame = requestAnimationFrame(() => { frame = 0; render(); });
   });
+  el.tree.addEventListener('mousedown', (e) => { pressedInEditor = !!e.target.closest('.json-edit'); }, true);
   el.tree.addEventListener('click', onTreeClick);
   el.tree.addEventListener('keydown', onKey);
   el.bar.addEventListener('click', onBarClick);
@@ -1078,6 +1084,8 @@ function doubleClick(entry, target) {
 }
 
 function onTreeContextMenu(e) {
+  // In an editor: its own menu (copy, paste), what is typed kept
+  if (e.target.closest('.json-edit')) { return; }
   const rowEl = e.target.closest('.json-row[data-row]');
   const row = rowEl && rows[Number(rowEl.dataset.row)];
   if (!row || row.kind !== 'node') { return; }

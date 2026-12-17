@@ -233,6 +233,26 @@ describe('changing the file from the grid', () => {
     expect(sent.length).toBe(before);
   });
 
+  it('a quote at one end only: a string; text selected past the editor, or its own menu: still editing', () => {
+    dblclick(cell([0, 'id']));
+    type('368453"');
+    expect(lastEdit()).toMatchObject({ op: 'set', path: [0, 'id'], value: '"368453"' });
+    dblclick(cell([1, 'id']));
+    type('"77', null);
+    // Text selected from the editor to past it: the click it ends in is not a click away
+    inputs()[0].dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true }));
+    click(cell([1, 'customer']));
+    expect(inputs()).toHaveLength(1);
+    // Its own menu (copy, paste): not the grid's, still editing
+    const menuEvent = new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+    inputs()[0].dispatchEvent(menuEvent);
+    expect(menuEvent.defaultPrevented).toBe(false);
+    expect(document.querySelectorAll('.context-menu-item')).toHaveLength(0);
+    expect(inputs()).toHaveLength(1);
+    inputs()[0].dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    expect(lastEdit()).toMatchObject({ op: 'set', path: [1, 'id'], value: '"77"' });
+  });
+
   it('Tab: the value applied, the next cell of the row edited', () => {
     dblclick(cell([1, 'id']));
     type('20', 'Tab');

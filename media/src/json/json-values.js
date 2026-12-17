@@ -9,14 +9,21 @@ export function editorText(node) {
   return node.kind === 'string' ? JSON.stringify(node.value) : node.value ?? 'null';
 }
 
-/** The JSON of what is typed: itself when it is JSON, else the text as a string. */
+/**
+ * The JSON of what is typed: itself when it is JSON; a text with one quote,
+ * at one end of it (368453" or "368453: a string begun or ended), that
+ * string; else the text as a string.
+ */
 export function typedJson(text) {
   try {
     JSON.parse(text);
     return text.trim();
-  } catch {
-    return JSON.stringify(text);
+  } catch { /* not JSON */ }
+  const trimmed = text.trim();
+  if (trimmed.length > 1 && trimmed.split('"').length === 2 && (trimmed.startsWith('"') || trimmed.endsWith('"'))) {
+    return JSON.stringify(trimmed.startsWith('"') ? trimmed.slice(1) : trimmed.slice(0, -1));
   }
+  return JSON.stringify(text);
 }
 
 /** Where to put the caret at first: in a string, its text (between its quotes); else all of it. */

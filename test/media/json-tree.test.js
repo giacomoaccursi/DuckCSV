@@ -298,6 +298,19 @@ describe('changing the file from the tree', () => {
     expect(sent.at(-1)).toMatchObject({ op: 'set', path: ['server', 'tls'], value: '"maybe"' });
   });
 
+  it('text selected past the editor, or its own menu: still editing, nothing applied', () => {
+    dblclick(rowOf('name').querySelector('.json-str'));
+    const before = sent.length;
+    editor().dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true }));
+    click(rowOf('orders'));
+    expect(editor()).not.toBeNull();
+    const menuEvent = new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+    editor().dispatchEvent(menuEvent);
+    expect(menuEvent.defaultPrevented).toBe(false);
+    expect(editor()).not.toBeNull();
+    expect(sent.length).toBe(before);
+  });
+
   it('Escape leaves it as it was; an unchanged value is not sent', () => {
     const before = sent.length;
     dblclick(rowOf('name').querySelector('.json-str'));
