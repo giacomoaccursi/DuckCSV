@@ -1161,16 +1161,17 @@ export class CsvPreviewPanel extends BasePanel {
     this.postMessage({ type: 'dirty', dirty, comparable: this.comparable() });
   }
 
-  /** The file's changes can be shown next to it as text: a CSV, TSV or JSON file of the user's. */
+  /** The file's changes can be shown next to it: a file of the user's (not a copy to look at only). */
   private comparable(): boolean {
-    return !this.readOnlyOf && (!!this.json || fileFormat(this.currentUri.fsPath) === 'csv');
+    return !this.readOnlyOf;
   }
 
   /**
    * The changes not saved, next to the file on disk: what Save would write
    * to it — exactly that, a CSV file's quoting or a dropped unreadable row
-   * too. In VS Code's diff editor, or past what it can show (a file too
-   * large, a line too long) in a view of our own (ChangesPanel).
+   * too. A text file's in VS Code's diff editor, or past what it can show
+   * (a file too large, a line too long) in a view of our own (ChangesPanel);
+   * a Parquet file's row by row and cell by cell, in that view.
    */
   private async showChanges(): Promise<void> {
     if (!this.comparable()) { return; }
@@ -1179,12 +1180,22 @@ export class CsvPreviewPanel extends BasePanel {
       return;
     }
     const filePath = this.currentUri.fsPath;
-    const large = this.fileSize > compareLimits.size;
+    const parquet = fileFormat(filePath) === 'parquet';
+    const large = parquet || this.fileSize > compareLimits.size;
     const dir = await mkdtemp(join(tmpdir(), 'duckcsv-changes-'));
     let handedOver = false;
+    const refresh = () => { void this.serialize(() => this.showChanges()); };
     try {
       const location = large ? vscode.ProgressLocation.Notification : vscode.ProgressLocation.Window;
       await vscode.window.withProgress({ location, title: `Comparing ${this.fileName}` }, async () => {
+        if (parquet) {
+          // Written as Save would (its compression, row groups and metadata), under a plain name DuckDB reads
+          const copy = join(dir, 'not-saved.parquet');
+          await this.tableExporter.exportAuto(this.tableName, copy);
+          handedOver = true;
+          await ChangesPanel.show(this.extensionUri, { kind: 'table', filePath, copyPath: copy, copyDir: dir, engine: this.engine, refresh });
+          return;
+        }
         // What Save would write, written to a copy and read as the file is
         const copy = join(dir, this.fileName);
         const layout = this.json ? undefined : this.tableManager.getTableMeta(this.tableName)?.layout;
@@ -1205,9 +1216,8 @@ export class CsvPreviewPanel extends BasePanel {
         const ownView = () => {
           handedOver = true;
           return ChangesPanel.show(this.extensionUri, {
-            filePath, copyPath: copy, copyDir: dir, savedEncoding: encoding, nowEncoding: written,
-            header: !!layout?.header,
-            refresh: () => { void this.serialize(() => this.showChanges()); },
+            kind: 'text', filePath, copyPath: copy, copyDir: dir, savedEncoding: encoding, nowEncoding: written,
+            header: !!layout?.header, refresh,
           });
         };
         if (large || (await stat(copy)).size > compareLimits.size) { await ownView(); return; }

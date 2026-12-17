@@ -9,6 +9,7 @@
 import {
   buildSegments, rowStarts, rowAt, changeRow, changeAtOrAfter, countLines, differences,
 } from './changes-layout.js';
+import { tableColumns, sameColumns, headerCells, rowCells, changedCells, offsetsOf, columnRange } from './changes-table.js';
 
 const vscode = acquireVsCodeApi();
 const ROW = 20;
@@ -21,13 +22,21 @@ const saved = vscode.getState() || {};
 const view = {
   diff: undefined,
   mode: saved.mode === 'unified' ? 'unified' : 'split',
+  /** A table's: only the columns changed shown. */
+  onlyChanged: !!saved.onlyChanged,
+  /** A table's columns shown (see changes-table.tableColumns). */
+  columns: undefined,
   opened: new Set(),
   segments: [],
   starts: [0],
   current: -1,
-  /** Line texts read, by "a:12" / "b:40". */
+  /** Line texts read, by "a:12" / "b:40"; a table's rows, their cells read (by column) */
   texts: new Map(),
   asked: new Set(),
+  /** A table's cells asked for, by row ("a:12"): their columns */
+  askedCells: new Map(),
+  /** A table's columns drawn in each pane ('a', 'b'; unified 'all'): [first, end) */
+  ranges: {},
   requestId: 0,
   /** What changed in a pair of lines, by "12:40". */
   marks: new Map(),
@@ -50,6 +59,7 @@ const el = {
   split: document.getElementById('cvSplit'),
   unified: document.getElementById('cvUnified'),
   refresh: document.getElementById('cvRefresh'),
+  only: document.getElementById('cvOnly'),
   notice: document.getElementById('cvNotice'),
   body: document.getElementById('cvBody'),
   sizer: document.querySelector('#cvBody .cv-sizer'),
@@ -84,6 +94,7 @@ function show(diff) {
   view.opened = new Set();
   view.texts.clear();
   view.asked.clear();
+  view.askedCells.clear();
   view.marks.clear();
   if (diff.header) {
     view.texts.set('a:0', diff.header.a);
@@ -96,12 +107,23 @@ function show(diff) {
   notice(undefined);
   el.file.textContent = diff.fileName;
   el.file.title = `As of ${new Date(diff.time).toLocaleTimeString()}`;
-  const { changed, added, removed } = countLines(diff.changes);
-  const parts = [];
-  if (changed) { parts.push(`${changed.toLocaleString('en-US')} changed`); }
-  if (added) { parts.push(`${added.toLocaleString('en-US')} added`); }
-  if (removed) { parts.push(`${removed.toLocaleString('en-US')} removed`); }
-  el.stats.textContent = diff.changes.length === 0 ? 'No differences' : `Lines: ${parts.join(', ')}`;
+  const counted = (counts) => Object.entries(counts).filter(([, n]) => n > 0).map(([what, n]) => `${n.toLocaleString('en-US')} ${what}`).join(', ');
+  const lines = counted(countLines(diff.changes));
+  const stats = [];
+  if (lines) { stats.push(`${diff.table ? 'Rows' : 'Lines'}: ${lines}`); }
+  if (diff.table) {
+    const before = new Set(diff.table.columns.a.map(c => c.name));
+    const after = new Set(diff.table.columns.b.map(c => c.name));
+    const columns = counted({
+      added: diff.table.columns.b.filter(c => !before.has(c.name)).length,
+      removed: diff.table.columns.a.filter(c => !after.has(c.name)).length,
+    });
+    if (columns) { stats.push(`Columns: ${columns}`); }
+  }
+  el.stats.textContent = stats.length === 0 ? 'No differences' : stats.join(' · ');
+  el.only.classList.toggle('hidden', !diff.table);
+  el.only.disabled = !!diff.table && !diff.table.changedColumns;
+  el.only.title = el.only.disabled ? 'Too many rows changed to tell which columns' : '';
   layout();
   view.current = -1;
   scrollToRow(keepRow);
@@ -110,8 +132,15 @@ function show(diff) {
 }
 
 function received({ got }) {
-  for (const [side, from, texts] of got) {
-    texts.forEach((text, i) => view.texts.set(`${side}:${from + i}`, text));
+  for (const [side, from, lines, columns] of got) {
+    lines.forEach((line, i) => {
+      const key = `${side}:${from + i}`;
+      if (!columns) { view.texts.set(key, line); return; }
+      // A table's row: the cells read added to those it had
+      const row = view.texts.get(key) || [];
+      columns.forEach((column, k) => { row[column] = line[k]; });
+      view.texts.set(key, row);
+    });
   }
   draw();
 }
@@ -148,7 +177,10 @@ function layout() {
   el.unified.classList.toggle('active', view.mode === 'unified');
   el.split.setAttribute('aria-pressed', String(view.mode === 'split'));
   el.unified.setAttribute('aria-pressed', String(view.mode === 'unified'));
-  el.view.className = `cv-view cv-${view.mode}`;
+  el.view.className = `cv-view cv-${view.mode}${diff.table ? ' cv-table' : ''}`;
+  view.columns = diff.table ? tableColumns(diff.table, view.mode, view.onlyChanged) : undefined;
+  el.only.classList.toggle('active', view.onlyChanged);
+  el.only.setAttribute('aria-pressed', String(view.onlyChanged));
   // Line numbers as wide as the largest
   el.view.style.setProperty('--num', `${Math.max(diff.lines.a, diff.lines.b, 1).toLocaleString('en-US').length}ch`);
   el.view.innerHTML = view.mode === 'split'
@@ -156,19 +188,21 @@ function layout() {
       '<div class="cv-pane" data-side="b"><div class="cv-head"></div><div class="cv-rows"></div></div>'
     : '<div class="cv-pane"><div class="cv-head"></div><div class="cv-rows"></div></div>';
   // No first line to keep in sight (a JSON file)
-  if (!diff.header) { for (const head of el.view.querySelectorAll('.cv-head')) { head.remove(); } }
+  if (!diff.header && !diff.table) { for (const head of el.view.querySelectorAll('.cv-head')) { head.remove(); } }
   // Side by side, both sides scroll across together
   const panes = [...el.view.querySelectorAll('.cv-pane')];
   for (const pane of panes) {
     pane.addEventListener('scroll', () => {
       for (const other of panes) { if (other !== pane && other.scrollLeft !== pane.scrollLeft) { other.scrollLeft = pane.scrollLeft; } }
+      // A table's columns: those come into sight drawn
+      if (view.diff && view.diff.table) { draw(); }
     });
   }
   sizeRows();
 }
 
 const totalRows = () => view.starts[view.starts.length - 1];
-const headerHeight = () => (view.diff && view.diff.header ? ROW : 0);
+const headerHeight = () => (view.diff && (view.diff.header || view.diff.table) ? ROW : 0);
 const rowsInSight = () => Math.max(1, Math.floor((el.body.clientHeight - headerHeight()) / ROW));
 
 function sizeRows() {
@@ -219,6 +253,7 @@ function drawNow() {
   const { first, shift } = scrollPosition();
   const total = totalRows();
   const last = Math.min(total, first + rowsInSight() + 2);
+  if (view.diff.table) { drawTable(first, last, shift); return; }
   const wanted = [];
   const rows = [];
   for (let r = first; r < last; r++) { rows.push(rowAt(view.segments, view.starts, view.mode, r)); }
@@ -254,10 +289,127 @@ function drawNow() {
 }
 
 /**
+ * A table's rows [first, last) drawn, with only the columns in sight across
+ * (and half a screen each way); their cells (and a screen of rows each way)
+ * read if they were not.
+ */
+function drawTable(first, last, shift) {
+  const table = view.diff.table;
+  const total = totalRows();
+  const panes = [...el.view.querySelectorAll('.cv-pane')];
+  // The columns drawn in each pane, and the cells each side needs for them
+  const need = { a: new Set(), b: new Set() };
+  for (const pane of panes) {
+    const key = pane.dataset.side || 'all';
+    const columns = view.columns[key];
+    const gutter = gutterOf(pane.querySelector('.cv-header'));
+    const margin = pane.clientWidth / 2;
+    const range = columnRange(offsetsOf(columns), pane.scrollLeft - margin, pane.clientWidth - gutter + 2 * margin);
+    view.ranges[key] = range;
+    for (const column of columns.slice(range[0], range[1])) {
+      for (const side of key === 'all' ? ['a', 'b'] : [key]) {
+        const i = table.columns[side].findIndex(c => c.name === column.name);
+        if (i >= 0) { need[side].add(i); }
+      }
+    }
+  }
+  const rows = [];
+  for (let r = first; r < last; r++) { rows.push(rowAt(view.segments, view.starts, view.mode, r)); }
+  for (const pane of panes) {
+    const side = pane.dataset.side;
+    pane.querySelector('.cv-head').innerHTML = header(side || 'b', false);
+    const box = pane.querySelector('.cv-rows');
+    box.innerHTML = rows.map(row => side ? splitRow(row, side, []) : unifiedRow(row, [])).join('');
+    box.style.transform = `translateY(${-shift}px)`;
+  }
+  // The cells not read of the rows in sight, and of a screen each way
+  const wanted = { a: new Set(), b: new Set() };
+  const ahead = rowsInSight();
+  for (let r = Math.max(0, first - ahead); r < Math.min(total, last + ahead); r++) {
+    for (const [side, line] of linesOf(rowAt(view.segments, view.starts, view.mode, r))) {
+      if (missing(side, line, need[side])) { wanted[side].add(line); }
+    }
+  }
+  askCells(need, wanted);
+  showCurrent();
+  if (view.reveal) { revealMark(); }
+}
+
+/** The lines (rows) of each side a row shows. */
+function linesOf(row) {
+  if (row.kind === 'fold') { return []; }
+  if (row.kind === 'same') {
+    // A table whose columns changed: its rows the same differ in those
+    return view.diff.table && !sameColumns(view.diff.table) ? [['a', row.a], ['b', row.b]] : [['b', row.b]];
+  }
+  const lines = [];
+  if (row.a !== undefined) { lines.push(['a', row.a]); }
+  if (row.b !== undefined) { lines.push(['b', row.b]); }
+  if (row.pair !== undefined) { lines.push([row.kind === 'removed' ? 'b' : 'a', row.pair]); }
+  return lines;
+}
+
+/** A table's row lacks cells of these columns, not asked for yet. */
+function missing(side, line, columns) {
+  const key = `${side}:${line}`;
+  const row = view.texts.get(key);
+  const asked = view.askedCells.get(key);
+  for (const column of columns) {
+    if ((!row || row[column] === undefined) && !(asked && asked.has(column))) { return true; }
+  }
+  return false;
+}
+
+/** Ask for the cells of `need`'s columns of the rows `wanted`, one request for both sides. */
+function askCells(need, wanted) {
+  if (wanted.a.size === 0 && wanted.b.size === 0) { return; }
+  if (view.texts.size > KEPT) { view.texts.clear(); view.askedCells.clear(); }
+  const want = [];
+  for (const side of ['a', 'b']) {
+    const columns = [...need[side]].sort((x, y) => x - y);
+    if (wanted[side].size === 0 || columns.length === 0) { continue; }
+    for (const line of [...wanted[side]].sort((x, y) => x - y)) {
+      const key = `${side}:${line}`;
+      const asked = view.askedCells.get(key) || new Set();
+      columns.forEach(column => asked.add(column));
+      view.askedCells.set(key, asked);
+      const last = want[want.length - 1];
+      if (last && last[0] === side && last[2] === line) { last[2] = line + 1; } else { want.push([side, line, line + 1, columns]); }
+    }
+  }
+  if (want.length > 0) { vscode.postMessage({ type: 'lines', requestId: ++view.requestId, want }); }
+}
+
+/**
+ * A table's change: the columns changed in it brought into sight across,
+ * the next out of sight to the right (`by` < 0: to the left; 0: the first);
+ * false if none.
+ */
+function revealColumn(by) {
+  const table = view.diff.table;
+  const names = (table.changedIn && table.changedIn[view.current]) || [];
+  const pane = el.view.querySelector(view.mode === 'split' ? '.cv-pane[data-side=b]' : '.cv-pane');
+  if (!pane || names.length === 0 || pane.clientWidth === 0) { return false; }
+  const columns = view.columns[pane.dataset.side || 'all'];
+  const offsets = offsetsOf(columns);
+  const gutter = gutterOf(pane.querySelector('.cv-header'));
+  const left = pane.scrollLeft;
+  const right = left + pane.clientWidth - gutter;
+  const spans = names.map(name => columns.findIndex(c => c.name === name)).filter(i => i >= 0).map(i => [offsets[i], offsets[i + 1]]);
+  const target = by > 0 ? spans.filter(([start]) => start >= right).sort((x, y) => x[0] - y[0])[0]
+    : by < 0 ? spans.filter(([, end]) => end <= left).sort((x, y) => y[0] - x[0])[0]
+      : (spans.some(([start, end]) => start >= left && end <= right) ? undefined : spans.sort((x, y) => x[0] - y[0])[0]);
+  if (!target) { return false; }
+  pane.scrollLeft = Math.max(0, target[0] - 40);
+  return true;
+}
+
+/**
  * The next place changed in the current change's lines (`by` < 0: the one
  * before) out of sight across, brought into sight; false if none.
  */
 function revealNext(by) {
+  if (view.diff.table) { return revealColumn(by); }
   const pane = el.view.querySelector('.cv-current mark')?.closest('.cv-pane');
   if (!pane) { return false; }
   const box = pane.getBoundingClientRect();
@@ -280,6 +432,11 @@ function gutterOf(row) {
 
 /** Gone to a change: what changed in it in sight across (a long line's change may be far to the right). */
 function revealMark() {
+  if (view.diff.table) {
+    view.reveal = false;
+    revealColumn(0);
+    return;
+  }
   const mark = el.view.querySelector('.cv-current mark');
   const waiting = el.view.querySelector('.cv-current .cv-waiting');
   if (!mark) {
@@ -299,16 +456,17 @@ function revealMark() {
 
 /** The lines a row needs, not read yet, added to `wanted`. */
 function want(row, wanted) {
-  if (row.kind === 'fold') { return; }
-  if (row.kind === 'same') { text('b', row.b, wanted); return; }
-  if (row.a !== undefined) { text('a', row.a, wanted); }
-  if (row.b !== undefined) { text('b', row.b, wanted); }
-  if (row.pair !== undefined) { text(row.kind === 'removed' ? 'b' : 'a', row.pair, wanted); }
+  for (const [side, line] of linesOf(row)) { text(side, line, wanted); }
 }
 
 /** The pinned first line (a CSV file's column names), unless line 1 is in sight. */
 function header(side, lineZero) {
   const diff = view.diff;
+  if (diff.table) {
+    const key = view.mode === 'split' ? side : 'all';
+    const gutter = view.mode === 'split' ? '<span class="cv-num"></span>' : '<span class="cv-num"></span><span class="cv-num"></span><span class="cv-sign"></span>';
+    return `<div class="cv-row cv-header">${gutter}${headerCells(view.columns[key], view.ranges[key])}</div>`;
+  }
   if (!diff.header || lineZero) { return ''; }
   const line = (n) => `<span class="cv-num">${n}</span>`;
   const value = side === 'a' ? diff.header.a : diff.header.b;
@@ -321,13 +479,14 @@ function header(side, lineZero) {
 function foldRow(row) {
   const count = row.segment.count;
   return `<div class="cv-row cv-fold" data-fold="${row.segment.a}" role="button" tabindex="-1" title="Show these lines">` +
-    `<span class="cv-fold-text">⋯ ${count.toLocaleString('en-US')} unchanged line${count === 1 ? '' : 's'} ⋯</span></div>`;
+    `<span class="cv-fold-text">⋯ ${count.toLocaleString('en-US')} unchanged ${view.diff.table ? 'row' : 'line'}${count === 1 ? '' : 's'} ⋯</span></div>`;
 }
 
 const number = (line) => `<span class="cv-num">${line === undefined ? '' : (line + 1).toLocaleString('en-US')}</span>`;
 
 function splitRow(row, side, wanted) {
   if (row.kind === 'fold') { return foldRow(row); }
+  if (view.diff.table) { return splitTableRow(row, side, wanted); }
   if (row.kind === 'same') {
     const value = text('b', row.b, wanted);
     return `<div class="cv-row">${number(side === 'a' ? row.a : row.b)}${lineHtml(value, [])}</div>`;
@@ -343,8 +502,49 @@ function splitRow(row, side, wanted) {
   return `<div class="cv-row cv-change ${kind}" data-change="${row.index}">${number(line)}${lineHtml(value, other === undefined ? null : marks)}</div>`;
 }
 
+/** A table's row side by side: its cells, those changed from the row facing it marked. */
+function splitTableRow(row, side, wanted) {
+  const table = view.diff.table;
+  const columns = view.columns[side];
+  const own = table.columns[side];
+  const range = view.ranges[side];
+  if (row.kind === 'same') {
+    const line = side === 'a' ? row.a : row.b;
+    const read = sameColumns(table) ? text('b', row.b, wanted) : text(side, line, wanted);
+    return `<div class="cv-row">${number(line)}${rowCells(columns, read, own, null, range)}</div>`;
+  }
+  const line = side === 'a' ? row.a : row.b;
+  if (line === undefined) { return `<div class="cv-row cv-change cv-empty" data-change="${row.index}"><span class="cv-num"></span></div>`; }
+  const value = text(side, line, wanted);
+  const other = side === 'a' ? row.b : row.a;
+  const otherValue = other === undefined ? undefined : text(side === 'a' ? 'b' : 'a', other, wanted);
+  const marks = value && otherValue ? changedCells(value, own, otherValue, table.columns[side === 'a' ? 'b' : 'a']) : null;
+  return `<div class="cv-row cv-change ${side === 'a' ? 'cv-removed' : 'cv-added'}" data-change="${row.index}">${number(line)}${rowCells(columns, value, own, marks, range)}</div>`;
+}
+
+/** A table's row unified: under all the columns, a row removed then the one added for it. */
+function unifiedTableRow(row, wanted) {
+  const table = view.diff.table;
+  const columns = view.columns.all;
+  const range = view.ranges.all;
+  if (row.kind === 'same') {
+    const value = text('b', row.b, wanted);
+    return `<div class="cv-row">${number(row.a)}${number(row.b)}<span class="cv-sign"></span>${rowCells(columns, value, table.columns.b, null, range)}</div>`;
+  }
+  const removed = row.kind === 'removed';
+  const side = removed ? 'a' : 'b';
+  const line = removed ? row.a : row.b;
+  const value = text(side, line, wanted);
+  const otherValue = row.pair === undefined ? undefined : text(removed ? 'b' : 'a', row.pair, wanted);
+  const marks = value && otherValue ? changedCells(value, table.columns[side], otherValue, table.columns[removed ? 'b' : 'a']) : null;
+  return `<div class="cv-row cv-change ${removed ? 'cv-removed' : 'cv-added'}" data-change="${row.index}">` +
+    `${number(removed ? line : undefined)}${number(removed ? undefined : line)}<span class="cv-sign">${removed ? '−' : '+'}</span>` +
+    `${rowCells(columns, value, table.columns[side], marks, range)}</div>`;
+}
+
 function unifiedRow(row, wanted) {
   if (row.kind === 'fold') { return foldRow(row); }
+  if (view.diff.table) { return unifiedTableRow(row, wanted); }
   if (row.kind === 'same') {
     return `<div class="cv-row">${number(row.a)}${number(row.b)}<span class="cv-sign"></span>${lineHtml(text('b', row.b, wanted), [])}</div>`;
   }
@@ -512,6 +712,14 @@ for (const [button, mode] of [[el.split, 'split'], [el.unified, 'unified']]) {
     if (keep >= 0) { go(keep); } else { scrollToRow(0); }
   });
 }
+el.only.addEventListener('click', () => {
+  if (!view.diff || !view.diff.table) { return; }
+  view.onlyChanged = !view.onlyChanged;
+  vscode.setState({ ...(vscode.getState() || {}), onlyChanged: view.onlyChanged });
+  const row = firstRow();
+  layout();
+  scrollToRow(row);
+});
 el.view.addEventListener('click', (event) => {
   const fold = event.target.closest('.cv-fold');
   if (!fold) { return; }

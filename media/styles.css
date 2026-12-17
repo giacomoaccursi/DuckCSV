@@ -2301,6 +2301,8 @@ body[data-json-view="grid"] #stats {
 .cv-split .cv-pane + .cv-pane { border-left: 1px solid var(--border-color); }
 .cv-head { position: relative; z-index: 1; height: 20px; background-color: var(--bg-primary, Canvas); }
 .cv-head:empty { visibility: hidden; }
+/* As wide as the widest row: a fold's row too, its text kept in sight however far across */
+.cv-rows, .cv-head { width: max-content; min-width: 100%; }
 .cv-rows { will-change: transform; }
 .cv-row { --row: transparent; display: flex; height: 20px; line-height: 20px; white-space: pre; min-width: max-content; background-color: var(--row); }
 .cv-num {
@@ -2346,3 +2348,31 @@ body[data-json-view="grid"] #stats {
     background-color: var(--vscode-badge-background, rgba(128, 128, 128, 0.2));
 }
 .cv-waiting::after { content: '…'; color: var(--fg-secondary); }
+/* A Parquet file's changes: rows of cells under the columns' names */
+#cvOnly { font-size: 12px; padding: 4px 10px; }
+#cvOnly.active {
+    background-color: var(--vscode-button-background);
+    color: var(--vscode-button-foreground);
+    border-color: var(--vscode-button-background);
+}
+.cv-cell {
+    flex: 0 0 auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: pre;
+    padding: 0 6px;
+    border-right: 1px solid var(--vscode-editorGroup-border, rgba(128, 128, 128, 0.25));
+}
+.cv-cell mark { padding: 0 2px; border-radius: 2px; }
+.cv-col { font-weight: 600; font-family: var(--vscode-font-family); }
+.cv-type { font-weight: normal; font-size: 10px; color: var(--fg-secondary); }
+.cv-col-added { background-color: var(--vscode-diffEditor-insertedTextBackground, rgba(155, 185, 85, 0.35)); }
+.cv-col-removed { background-color: var(--vscode-diffEditor-removedTextBackground, rgba(255, 0, 0, 0.3)); text-decoration: line-through; }
+.cv-col-retyped .cv-type { color: var(--vscode-editorWarning-foreground, #cca700); font-weight: 600; }
+.cv-col-changed { box-shadow: inset 0 -2px 0 var(--vscode-gitDecoration-modifiedResourceForeground, #e2c08d); }
+.cv-null { color: var(--fg-secondary); font-style: italic; }
+.cv-cell-none {
+    background-image: repeating-linear-gradient(-45deg, transparent 0 4px, var(--vscode-diffEditor-diagonalFill, rgba(128, 128, 128, 0.15)) 4px 5px);
+}
+.cv-cell.cv-waiting::after { content: '…'; color: var(--fg-secondary); }
+.cv-spacer { flex: 0 0 auto; }

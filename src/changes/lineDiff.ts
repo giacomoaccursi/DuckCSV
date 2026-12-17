@@ -1,5 +1,6 @@
 /**
- * Which lines of two files differ, from their indexes (see lineIndex).
+ * Which lines of two files differ, from their indexes (see lineIndex) — or
+ * which rows of two tables, from their rows' hashes (see tableDiff).
  *
  * Lines found once in each file and in the same order are matched first
  * (patience diff), which splits a large file into small gaps; each gap is
@@ -8,7 +9,12 @@
  * a few cells changed in a million lines is a few small gaps.
  */
 
-import { LineIndex, lineLength } from './lineIndex';
+/** What is compared: a hash of 64 bits of each line (or row), in two halves. */
+export interface Hashes {
+  readonly count: number;
+  readonly h1: Uint32Array;
+  readonly h2: Uint32Array;
+}
 
 /** Lines [aStart, aEnd) of the first file became [bStart, bEnd) of the second; the lines between changes are the same. */
 export type LineChange = [aStart: number, aEnd: number, bStart: number, bEnd: number];
@@ -16,9 +22,9 @@ export type LineChange = [aStart: number, aEnd: number, bStart: number, bEnd: nu
 /** Steps of an exact diff of one gap before it is given up (its lines shown replaced instead). */
 const MYERS_BUDGET = 4_000_000;
 
-export function diffLines(a: LineIndex, b: LineIndex): LineChange[] {
-  const same = (i: number, j: number) =>
-    a.h1[i] === b.h1[j] && a.h2[i] === b.h2[j] && lineLength(a, i) === lineLength(b, j);
+export function diffLines(a: Hashes, b: Hashes): LineChange[] {
+  // A line's hashes mix in its length (see lineIndex)
+  const same = (i: number, j: number) => a.h1[i] === b.h1[j] && a.h2[i] === b.h2[j];
   const changes: LineChange[] = [];
   const gaps: LineChange[] = [[0, a.count, 0, b.count]];
   while (gaps.length > 0) {
@@ -57,7 +63,7 @@ export function diffLines(a: LineIndex, b: LineIndex): LineChange[] {
 }
 
 /** A line's hashes as one number (53 bits) to look it up by. */
-function keyOf(index: LineIndex, i: number): number {
+function keyOf(index: Hashes, i: number): number {
   return index.h1[i] * 0x200000 + (index.h2[i] & 0x1fffff);
 }
 
@@ -66,7 +72,7 @@ function keyOf(index: LineIndex, i: number): number {
  * same order in both): [a, b, a, b, …], in order.
  */
 function uniqueAnchors(
-  a: LineIndex, b: LineIndex, a0: number, a1: number, b0: number, b1: number,
+  a: Hashes, b: Hashes, a0: number, a1: number, b0: number, b1: number,
   same: (i: number, j: number) => boolean
 ): number[] {
   // Each line's key → its line, or -1 if found more than once

@@ -143,12 +143,66 @@ describe('Changes', () => {
     expect(panel.last('dirty')).toEqual({ type: 'dirty', dirty: false, comparable: true });
   });
 
-  it('a Parquet file: its changes are not compared as text', async () => {
-    const path = join(tmp, 'data.parquet');
-    await engine.query(`COPY (SELECT i AS id, 'n' || i AS name FROM range(3) r(i)) TO '${sqlPath(path)}' (FORMAT PARQUET)`);
-    const panel = await openPath(path);
-    await panel.send({ type: 'editCell', rowid: 0, columnIndex: 1, value: 'x' });
-    expect(panel.last('dirty')).toEqual({ type: 'dirty', dirty: true, comparable: false });
+  describe('a Parquet file: row by row, cell by cell, in our own view', () => {
+    async function parquet(rows: number): Promise<{ panel: FakeWebviewPanel; path: string }> {
+      const path = join(tmp, 'data.parquet');
+      await engine.query(
+        `COPY (SELECT i AS id, 'name ' || i AS name, CASE WHEN i % 2 = 0 THEN i * 10 END AS score FROM range(${rows}) r(i)) ` +
+        `TO '${sqlPath(path)}' (FORMAT PARQUET, ROW_GROUP_SIZE 1000)`
+      );
+      return { panel: await openPath(path), path };
+    }
+    const changesView = () => created.find(p => p.viewType === 'duckcsvChanges')!;
+
+    it('a cell changed, a row removed, a column added: the rows changed, the columns changed; the rows read from the files', async () => {
+      const { panel, path } = await parquet(5000);
+      await panel.send({ type: 'editCell', rowid: 10, columnIndex: 1, value: 'changed' });
+      await panel.send({ type: 'deleteRow', rowid: 3000 });
+      vi.spyOn(vscode.window as any, 'showInputBox').mockResolvedValueOnce('note');
+      await panel.send({ type: 'columnAction', action: 'insertRight', columnIndex: 2 });
+      expect(panel.last('dirty')).toEqual({ type: 'dirty', dirty: true, comparable: true });
+      await panel.send({ type: 'showChanges' });
+      expect(panel.last('error')).toBeUndefined();
+      expect(diffs).toHaveLength(0);
+      const view = changesView();
+      expect(view.title).toBe('data.parquet: on disk ↔ not saved');
+      await view.send({ type: 'ready' });
+      const diff = view.last('diff');
+      expect(diff).toMatchObject({
+        fileName: 'data.parquet', lines: { a: 5000, b: 4999 },
+        changes: [[10, 11, 10, 11], [3000, 3001, 3000, 3000]],
+        table: {
+          columns: {
+            a: [{ name: 'id', type: 'BIGINT' }, { name: 'name', type: 'VARCHAR' }, { name: 'score', type: 'BIGINT' }],
+            b: [{ name: 'id', type: 'BIGINT' }, { name: 'name', type: 'VARCHAR' }, { name: 'score', type: 'BIGINT' }, { name: 'note', type: 'VARCHAR' }],
+          },
+          changedColumns: ['name'],
+          // Each change's: the first (a cell), not the second (a row removed)
+          changedIn: { 0: ['name'] },
+        },
+      });
+      // Rows read by their number in each file, only the cells asked for; a NULL told from an empty text
+      await view.send({ type: 'lines', requestId: 1, want: [['a', 9, 12, [0, 2]], ['b', 10, 11]] });
+      expect(view.last('lines').got).toEqual([
+        ['a', 9, [['9', '\uE000'], ['10', '100'], ['11', '\uE000']], [0, 2]],
+        ['b', 10, [['10', 'changed', '100', '\uE000']], undefined],
+      ]);
+      // The file itself untouched
+      const { rows } = await engine.query(`SELECT count(*) FROM read_parquet('${sqlPath(path)}')`);
+      expect(rows[0][0]).toBe('5000');
+    });
+
+    it('closed: DuckDB lets go of what it read, its copies removed', async () => {
+      const { panel } = await parquet(10);
+      await panel.send({ type: 'editCell', rowid: 1, columnIndex: 1, value: 'x' });
+      const dropped = vi.spyOn(engine as any, 'dropFile');
+      await panel.send({ type: 'showChanges' });
+      const view = changesView();
+      await view.send({ type: 'ready' });
+      expect(view.last('diff').changes).toEqual([[1, 2, 1, 2]]);
+      view.dispose();
+      await vi.waitFor(() => expect(dropped.mock.calls.map(c => String(c[0])).filter(p => /on-disk\.parquet$|not-saved\.parquet$/.test(p))).toHaveLength(2));
+    });
   });
 
   describe('past what VS Code can show: our own view', () => {

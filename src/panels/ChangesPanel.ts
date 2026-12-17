@@ -1,56 +1,89 @@
 /**
- * A large text file's changes not saved, in a view of their own: VS Code's
- * diff editor can't open a file this large (or a line this long). The two
- * files' lines are compared by their hashes (see changes/lineDiff), and
- * the view reads the texts of the lines in sight only (changes-main.js).
- * One view per file: asked again, it shows the file's changes as they are.
+ * A file's changes not saved, in a view of their own, where VS Code's diff
+ * editor can't show them: a text file too large for it (or with a line too
+ * long), compared line by line (see changes/lineDiff), and a Parquet file,
+ * compared row by row and cell by cell (see changes/tableDiff). The view
+ * reads only the lines (or rows) in sight (changes-main.js). One view per
+ * file: asked again, it shows the file's changes as they are now.
  */
 
 import * as vscode from 'vscode';
-import { basename, join } from 'path';
+import { basename, extname, join } from 'path';
 import { constants } from 'fs';
 import { copyFile, mkdir, rm } from 'fs/promises';
 import { getNonce } from '../utils/nonce';
 import { indexLines } from '../changes/lineIndex';
 import { diffLines, LineChange } from '../changes/lineDiff';
 import { LineTexts, LineText, Side } from '../changes/lineTexts';
+import { TableColumn, compareTables, describeParquet, tableRows } from '../changes/tableDiff';
 import { TextEncoding } from '../shared/textEncoding';
+import { IQueryEngine } from '../services/IQueryEngine';
 
 /** What a view compares: the file, and a copy of what Save would write to it. */
-export interface ChangesSource {
+export type ChangesSource = {
   filePath: string;
   /** What Save would write, in a folder of its own (removed with the view, or when compared again). */
   copyPath: string;
   copyDir: string;
-  savedEncoding?: TextEncoding;
-  nowEncoding?: TextEncoding;
-  /** Its first line names the columns (a CSV file's): kept in sight. */
-  header: boolean;
   /** Compare again (its preview makes a new copy). */
   refresh: () => void;
-}
+} & (
+  | {
+    kind: 'text';
+    savedEncoding?: TextEncoding;
+    nowEncoding?: TextEncoding;
+    /** Its first line names the columns (a CSV file's): kept in sight. */
+    header: boolean;
+  }
+  /** A Parquet file, read by DuckDB */
+  | { kind: 'table'; engine: IQueryEngine }
+);
 
 /** Why what a view shows is out of date. */
 export type StaleReason = 'changed' | 'saved';
 
+/** A table's rows: each cell's text (see tableDiff.tableRows). */
+export type TableRow = string[];
+
 export type ChangesViewMessage =
-  | { type: 'diff'; fileName: string; time: number; lines: { a: number; b: number }; changes: LineChange[]; header?: { a: LineText; b: LineText } }
-  | { type: 'lines'; requestId: number; got: [Side, number, LineText[]][] }
+  | {
+    type: 'diff'; fileName: string; time: number; lines: { a: number; b: number }; changes: LineChange[];
+    header?: { a: LineText; b: LineText };
+    /**
+     * A table's: its columns on each side, those whose cells changed
+     * (undefined: too many changes to tell), each change's (by its index;
+     * undefined: too many changes)
+     */
+    table?: { columns: { a: TableColumn[]; b: TableColumn[] }; changedColumns?: string[]; changedIn?: Record<number, string[]> };
+  }
+  | { type: 'lines'; requestId: number; got: Got[] }
   | { type: 'stale'; reason: StaleReason }
   /** Its preview closed: not compared again; `unsaved`: with the changes shown */
   | { type: 'previewClosed'; unsaved: boolean }
   | { type: 'failed'; message: string };
 
+/** Lines (or rows) [from, to) of a side; a table's: only the cells of these columns (indexes in its file's). */
+export type Want = [side: Side, from: number, to: number, columns?: number[]];
+/** Lines (or rows) from `from` of a side; a table's: the cells of these columns. */
+export type Got = [side: Side, from: number, lines: LineText[] | TableRow[], columns?: number[]];
+
 export type ChangesViewRequest =
   | { type: 'ready' }
-  | { type: 'lines'; requestId: number; want: [Side, number, number][] }
+  | { type: 'lines'; requestId: number; want: Want[] }
   | { type: 'refresh' };
+
+/** Two files compared: what the view is told, and their lines (or rows) read on demand. */
+interface Comparison {
+  readonly shown: Extract<ChangesViewMessage, { type: 'diff' }>;
+  read(want: Want[]): Promise<Got[]>;
+  close(): Promise<void>;
+}
 
 export class ChangesPanel {
   private static readonly panels = new Map<string, ChangesPanel>();
 
   private source: ChangesSource | undefined;
-  private texts: LineTexts | undefined;
+  private comparison: Comparison | undefined;
   private shown: ChangesViewMessage | undefined;
   private ready = false;
   private disposed = false;
@@ -94,30 +127,27 @@ export class ChangesPanel {
   }
 
   private async compare(source: ChangesSource): Promise<void> {
-    const previous = { source: this.source, texts: this.texts };
+    const previous = { source: this.source, comparison: this.comparison };
     this.source = source;
     this.previewOpen = true;
-    this.texts = undefined;
+    this.comparison = undefined;
     this.shown = undefined;
-    await previous.texts?.close();
+    await previous.comparison?.close();
     if (previous.source && previous.source.copyDir !== source.copyDir) { removeDir(previous.source.copyDir); }
     if (this.disposed) { removeDir(source.copyDir); return; }
     try {
       // The file as it is now, read from a copy of its own: saved meanwhile, the view still shows what it compared
       // (and Windows can replace the file, not kept open)
-      const saved = join(source.copyDir, 'on disk', basename(source.filePath));
+      const saved = join(source.copyDir, 'on disk', source.kind === 'table' ? `on-disk${extname(source.filePath)}` : basename(source.filePath));
       await mkdir(join(source.copyDir, 'on disk'));
       await copyFile(source.filePath, saved, constants.COPYFILE_FICLONE);
-      const [a, b] = await Promise.all([indexLines(saved, source.savedEncoding), indexLines(source.copyPath, source.nowEncoding)]);
-      const changes = diffLines(a, b);
-      const texts = new LineTexts({ a: saved, b: source.copyPath }, { a, b }, changes);
-      const header = source.header && a.count > 0 && b.count > 0
-        ? { a: (await texts.lines('a', 0, 1))[0], b: (await texts.lines('b', 0, 1))[0] }
-        : undefined;
+      const comparison = source.kind === 'table'
+        ? await compareTableFiles(source.engine, saved, source.copyPath, basename(source.filePath))
+        : await compareTextFiles(source, saved);
       // Compared again meanwhile, or closed: this one is not shown
-      if (this.source !== source || this.disposed) { await texts.close(); return; }
-      this.texts = texts;
-      this.shown = { type: 'diff', fileName: basename(source.filePath), time: Date.now(), lines: { a: a.count, b: b.count }, changes, header };
+      if (this.source !== source || this.disposed) { await comparison.close(); return; }
+      this.comparison = comparison;
+      this.shown = comparison.shown;
       if (this.ready) { this.post(this.shown); }
     } catch (error: unknown) {
       // Compared again meanwhile, or closed (its copy removed)
@@ -139,17 +169,14 @@ export class ChangesPanel {
         if (this.previewOpen) { this.source?.refresh(); }
         return;
       case 'lines': {
-        const texts = this.texts;
-        if (!texts) { return; }
+        const comparison = this.comparison;
+        if (!comparison) { return; }
         try {
-          const got: [Side, number, LineText[]][] = [];
-          for (const [side, from, to] of message.want) {
-            got.push([side, from, await texts.lines(side, from, to)]);
-          }
+          const got = await comparison.read(message.want);
           // Not of a comparison made since
-          if (texts === this.texts) { this.post({ type: 'lines', requestId: message.requestId, got }); }
+          if (comparison === this.comparison) { this.post({ type: 'lines', requestId: message.requestId, got }); }
         } catch (error: unknown) {
-          if (texts === this.texts) { this.post({ type: 'failed', message: error instanceof Error ? error.message : String(error) }); }
+          if (comparison === this.comparison) { this.post({ type: 'failed', message: error instanceof Error ? error.message : String(error) }); }
         }
         return;
       }
@@ -165,10 +192,72 @@ export class ChangesPanel {
     if (this.disposed) { return; }
     this.disposed = true;
     if (ChangesPanel.panels.get(this.filePath) === this) { ChangesPanel.panels.delete(this.filePath); }
-    // Its copies' files closed first (Windows removes no open file)
+    // Its copies let go first (Windows removes no open file)
     const dir = this.source?.copyDir;
-    void (this.texts?.close() ?? Promise.resolve()).finally(() => { if (dir) { removeDir(dir); } });
+    void (this.comparison?.close() ?? Promise.resolve()).finally(() => { if (dir) { removeDir(dir); } });
     for (const disposable of this.disposables) { disposable.dispose(); }
+  }
+}
+
+/** Two text files, line by line. */
+async function compareTextFiles(source: Extract<ChangesSource, { kind: 'text' }>, saved: string): Promise<Comparison> {
+  const [a, b] = await Promise.all([indexLines(saved, source.savedEncoding), indexLines(source.copyPath, source.nowEncoding)]);
+  const changes = diffLines(a, b);
+  const texts = new LineTexts({ a: saved, b: source.copyPath }, { a, b }, changes);
+  try {
+    const header = source.header && a.count > 0 && b.count > 0
+      ? { a: (await texts.lines('a', 0, 1))[0], b: (await texts.lines('b', 0, 1))[0] }
+      : undefined;
+    return {
+      shown: { type: 'diff', fileName: basename(source.filePath), time: Date.now(), lines: { a: a.count, b: b.count }, changes, header },
+      read: async (want) => {
+        const got: Got[] = [];
+        for (const [side, from, to] of want) { got.push([side, from, await texts.lines(side, from, to)]); }
+        return got;
+      },
+      close: () => texts.close(),
+    };
+  } catch (error: unknown) {
+    await texts.close();
+    throw error;
+  }
+}
+
+/** Two Parquet files, row by row (read by DuckDB). */
+async function compareTableFiles(engine: IQueryEngine, saved: string, copy: string, fileName: string): Promise<Comparison> {
+  const close = async () => {
+    // DuckDB forgets them (DuckDB-WASM keeps what it read of a file)
+    for (const path of [saved, copy]) { await engine.dropFile?.(path).catch(() => { /* best effort */ }); }
+  };
+  try {
+    const a = await describeParquet(engine, saved);
+    const b = await describeParquet(engine, copy);
+    const { changes, changedColumns, changedIn } = await compareTables(engine, a, b);
+    return {
+      shown: {
+        type: 'diff', fileName, time: Date.now(), lines: { a: a.rows, b: b.rows }, changes,
+        table: { columns: { a: a.columns, b: b.columns }, changedColumns, changedIn },
+      },
+      // Rows of a side with the same columns: read at once
+      read: async (want) => {
+        const groups = new Map<string, Want[]>();
+        for (const item of want) {
+          const key = `${item[0]}:${item[3]?.join(',') ?? '*'}`;
+          groups.set(key, [...(groups.get(key) ?? []), item]);
+        }
+        const got: Got[] = [];
+        for (const items of groups.values()) {
+          const [side, , , columns] = items[0];
+          const rows = await tableRows(engine, side === 'a' ? a : b, items.map(([, from, to]) => [from, to]), columns);
+          items.forEach(([, from], k) => got.push([side, from, rows[k], columns]));
+        }
+        return got;
+      },
+      close,
+    };
+  } catch (error: unknown) {
+    await close();
+    throw error;
   }
 }
 
@@ -200,6 +289,7 @@ export function changesHtml(webview: vscode.Webview, extensionUri: vscode.Uri): 
         <button id="cvPrev" class="btn" data-tooltip="Previous change (Shift+F7)" aria-label="Previous change">▲</button>
         <span id="cvAt" class="cv-at" aria-live="polite"></span>
         <button id="cvNext" class="btn" data-tooltip="Next change (F7)" aria-label="Next change">▼</button>
+        <button id="cvOnly" class="btn hidden" aria-pressed="false">Only changed columns</button>
         <div class="cv-mode" role="group" aria-label="View">
           <button id="cvSplit" class="btn" aria-pressed="true">Side by side</button>
           <button id="cvUnified" class="btn" aria-pressed="false">Unified</button>
