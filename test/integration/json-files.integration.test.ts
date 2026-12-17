@@ -15,6 +15,7 @@ import { createRealEngine, flush } from '../helpers/realEngine';
 import { FakeWebviewPanel, fakeMemento, installFakePanels } from '../helpers/fakeWebview';
 import { sqlPath } from '../helpers/sqlPath';
 import { DuckDbEngine } from '../../src/services/DuckDbEngine';
+import { searchedText } from '../../src/panels/JsonPreview';
 import { QueryHistoryService } from '../../src/services/QueryHistoryService';
 import { Services } from '../../src/services/Services';
 import { CsvPreviewPanel } from '../../src/panels/CsvPreviewPanel';
@@ -584,6 +585,15 @@ describe('JSON files', () => {
       await panel.send({ type: 'undo' });
       await panel.send({ type: 'save' });
       expect(readFileSync(join(tmp, 'shop.json'), 'utf8')).toBe(pretty.replace(/"qty"/g, '"quantity"').replace(/(\d)\}/g, '$1, "paid": false}'));
+    });
+
+    it('a value searched for as shown, in its quotes: found', async () => {
+      const panel = await preview('shop.json', pretty);
+      await panel.send({ type: 'jsonSearch', requestId: 31, query: '"shop"' });
+      expect(panel.last('jsonSearchResult')).toMatchObject({ requestId: 31, matches: [{ path: ['name'], text: 'shop', inKey: false }] });
+      expect(searchedText('"a \\"b\\""')).toBe('a "b"');
+      expect(searchedText('"')).toBe('"');
+      expect(searchedText('say "hi"')).toBe('say "hi"');
     });
 
     it('a value given whole to edit as JSON', async () => {

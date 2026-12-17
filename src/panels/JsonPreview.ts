@@ -41,6 +41,22 @@ interface Change {
   select: JsonPath;
 }
 
+/**
+ * What is searched for: a text in quotes (a string as the grid and the tree
+ * show it, "2025-04-03") is searched for without them, as the file's
+ * strings are searched in.
+ */
+export function searchedText(query: string): string {
+  const text = query.trim();
+  if (text.length < 3 || !text.startsWith('"') || !text.endsWith('"')) { return text; }
+  try {
+    const inner: unknown = JSON.parse(text);
+    return typeof inner === 'string' && inner.trim() ? inner : text;
+  } catch {
+    return text.slice(1, -1);
+  }
+}
+
 export class JsonPreview {
   private doc: JsonDocument | undefined;
   private tempDir: string | undefined;
@@ -178,7 +194,8 @@ export class JsonPreview {
       case 'jsonSearch': {
         const id = ++this.searches;
         if (!message.query) { return true; }
-        const { requestId, query } = message;
+        const { requestId } = message;
+        const query = searchedText(message.query);
         // Not in turn (it can take long, and stops for a newer one): a
         // change made while it reads says it is out of date
         const changes = this.changeCount;
