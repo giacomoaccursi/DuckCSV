@@ -334,6 +334,22 @@ describe("the grid's rows: the keys and values of a list's objects", () => {
   });
 });
 
+describe('items read one after the other (a column of the grid)', () => {
+  it('each from the one before it, a little at a time: not the list from its start, nor 1 MB, each time', async () => {
+    const items = Array.from({ length: 3000 }, (_, i) => ({ i, customer: { city: 'Rome' }, text: 'x'.repeat(2000) }));
+    const doc = await docOf(JSON.stringify(items));
+    const text = (doc as unknown as { text: { read: (position: number, length: number) => Promise<Buffer> } }).text;
+    const read = text.read.bind(text);
+    let bytes = 0;
+    text.read = async (position, length) => { bytes += length; return read(position, length); };
+    for (let i = 0; i < 300; i++) {
+      expect((await doc.children([i, 'customer'], 0, 5)).nodes).toEqual([{ key: 'city', kind: 'string', value: 'Rome' }]);
+    }
+    // The file is 6 MB: read from its start each time, 300 times that
+    expect(bytes).toBeLessThan(20_000_000);
+  });
+});
+
 describe('pathText', () => {
   it('writes keys that are not names in brackets', () => {
     expect(pathText(['orders', 12, 'first name', '*', 'a1'])).toBe('$.orders[12]["first name"][*].a1');

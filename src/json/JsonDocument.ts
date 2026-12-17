@@ -123,6 +123,8 @@ interface Child {
 }
 
 const CHUNK = 1 << 20;
+/** What a scan reads at first (then four times more each time, up to CHUNK). */
+const FIRST_READ = 16 << 10;
 export const CHECKPOINT = 1000;
 /** The longest scalar text sent to the tree. */
 const SCALAR_LIMIT = 400;
@@ -1042,11 +1044,27 @@ export class JsonDocument {
     return scan;
   }
 
-  /** Where to start reading item `index` of `ref`: the nearest checkpoint before it, if known. */
+  /**
+   * Where to start reading item `index` of `ref`: the nearest item before it
+   * read already (items read one after the other, a column of the grid: not
+   * each from the start), else the nearest checkpoint, if known.
+   */
   private startOf(ref: Ref, index: number, scan: Scanned | undefined): [number, number] {
     const at = Math.floor(index / CHECKPOINT);
-    if (!scan || at === 0 || at >= scan.checkpoints.length) { return [ref.start + 1, 0]; }
-    return [scan.checkpoints[at], at * CHECKPOINT];
+    const [base, baseIndex] = !scan || at === 0 || at >= scan.checkpoints.length ? [ref.start + 1, 0] : [scan.checkpoints[at], at * CHECKPOINT];
+    if (ref.kind !== 'object') {
+      for (let i = index; i > baseIndex; i--) {
+        const known = this.refs.get(`${ref.start}:${i}`);
+        if (known) { return [known.start, i]; }
+      }
+    }
+    return [base, baseIndex];
+  }
+
+  /** An item of a list read: where it is kept (see startOf, resolveFrom), until the text changes. */
+  private remember(ref: Ref, ch: Child): void {
+    if (this.refs.size > 100_000) { this.refs.clear(); }
+    this.refs.set(`${ref.start}:${ch.index}`, { kind: ch.kind, start: ch.start, end: ch.end });
   }
 
   /** Items `from` to `from + limit` of a container. */
@@ -1056,7 +1074,9 @@ export class JsonDocument {
     let scan = this.scanned.get(ref.start);
     if (from >= CHECKPOINT && (!scan || Math.floor(from / CHECKPOINT) >= scan.checkpoints.length)) { scan = await this.scanOf(ref); }
     const [offset, index] = this.startOf(ref, from, scan);
+    const list = ref.kind !== 'object';
     await this.scan(ref, offset, index, ch => {
+      if (list) { this.remember(ref, ch); }
       if (ch.index >= from) { items.push({ ...ch, keys: [...ch.keys] }); }
       return items.length >= limit;
     });
@@ -1155,8 +1175,11 @@ export class JsonDocument {
       if (onChild?.(child) === true) { stopped = true; }
     };
 
+    // Read a little first (an item or two are often all that is wanted), more as it goes on
+    let size = FIRST_READ;
     for (let pos = offset; pos < limit && !stopped;) {
-      const buf = await this.read(pos, Math.min(CHUNK, limit - pos));
+      const buf = await this.read(pos, Math.min(size, limit - pos));
+      size = Math.min(CHUNK, size * 4);
       if (buf.length === 0) { break; }
       const n = buf.length;
       let i = 0;
