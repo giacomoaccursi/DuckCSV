@@ -109,12 +109,46 @@ function kid(entry, node) {
   return k;
 }
 
+/** The reads (jsonChildren) asked for in readsTogether, to send in one request. */
+let reads = null;
+
 /** Send a request; `onReply` with its answer. Its id. */
 function request(message, onReply) {
   const requestId = ++lastRequest;
+  if (message.type === 'jsonChildren' && reads) {
+    reads.push({ message, onReply });
+    return requestId;
+  }
   waiting.set(requestId, onReply);
   sendMessage({ ...message, requestId });
   return requestId;
+}
+
+/**
+ * Run `ask`: the reads it asks for (a column opened in every row, Expand,
+ * what a change is in read again) sent together, one answer for all.
+ */
+export function readsTogether(ask) {
+  if (reads) { return ask(); }
+  reads = [];
+  try {
+    return ask();
+  } finally {
+    const batch = reads;
+    reads = null;
+    sendReads(batch);
+  }
+}
+
+function sendReads(batch) {
+  if (batch.length === 0) { return; }
+  if (batch.length === 1) { request(batch[0].message, batch[0].onReply); return; }
+  const requestId = ++lastRequest;
+  waiting.set(requestId, reply => batch.forEach((read, i) => {
+    const result = reply.error ? { error: reply.error } : reply.results[i];
+    read.onReply(result.error ? { error: result.error } : { type: 'jsonChildren', from: read.message.from, count: result.count, nodes: result.nodes });
+  }));
+  sendMessage({ type: 'jsonRead', requestId, reads: batch.map(({ message: { path, from, limit, cells } }) => ({ path, from, limit, cells })) });
 }
 
 /**
@@ -147,17 +181,17 @@ function load(entry, from, limit, mode, then) {
 /** The most lists and objects opened by "Expand" (each one read). */
 const EXPAND_MAX = 300;
 
-/** Open `entry` and what is below it, down to a few levels (the first page of each). */
+/** Open `entry` and what is below it, down to a few levels (the first page of each, read together level by level). */
 function expandBelow(entry) {
   let left = EXPAND_MAX;
   const open = (e, depth) => {
     if (!isContainer(e.node) || left <= 0 || depth > 8) { return; }
     left--;
     e.open = true;
-    const below = () => { for (const node of e.items ?? []) { open(kid(e, node), depth + 1); } };
+    const below = () => readsTogether(() => { for (const node of e.items ?? []) { open(kid(e, node), depth + 1); } });
     if (e.items) { below(); } else { load(e, 0, PAGE, 'replace', below); }
   };
-  open(entry, 0);
+  readsTogether(() => open(entry, 0));
   refresh();
 }
 
@@ -488,6 +522,7 @@ export function handleJsonMessage(message) {
       return true;
     }
     case 'jsonChildren':
+    case 'jsonRead':
     case 'jsonRevealed':
     case 'jsonValueText':
     case 'jsonLists':
@@ -661,7 +696,7 @@ export function initJsonTree() {
   el.gridBtn = document.getElementById('jsonGridBtn');
   el.tableBtn = document.getElementById('jsonTableBtn');
   grid.initJsonGrid({
-    request, showNotice, showAsTable, showInTree, filePath, pathText, renderBar,
+    request, readsTogether, showNotice, showAsTable, showInTree, filePath, pathText, renderBar,
     editAsJson, editLongText, openDialog: openJsonDialog, change,
   });
 

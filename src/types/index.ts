@@ -153,6 +153,7 @@ export type ExtensionMessage =
   // A JSON file's tree (see JsonPreview)
   | { type: 'jsonView'; root: JsonNode; fileName: string; fileSize?: number; table: JsonPath | null; tableLists?: JsonPath[]; flat?: boolean; view?: 'tree' | 'table'; reset: boolean }
   | { type: 'jsonChildren'; requestId: number; from: number; count: number; nodes: JsonNode[] }
+  | { type: 'jsonRead'; requestId: number; results: ({ count: number; nodes: JsonNode[] } | { error: string })[] }
   | { type: 'jsonRevealed'; requestId: number; path: JsonPath; levels: { from: number; count: number; nodes: JsonNode[] }[] }
   | { type: 'jsonSearchResult'; requestId: number; matches: JsonMatch[]; more: boolean }
   | { type: 'jsonFailed'; requestId?: number; message: string }
@@ -207,6 +208,8 @@ export type WebviewMessage =
   | { type: 'copyCells'; rowids?: number[]; startRow?: number; endRow?: number; columns: number[]; header: boolean; delimiter: string }
   // A JSON file's tree: its items, a path opened, a search (an empty query stops one), a value copied, a list as the table
   | { type: 'jsonChildren'; requestId: number; path: JsonPath; from: number; limit: number; cells?: boolean }
+  /** Several jsonChildren at once (a column opened in every row, Expand): one answer. */
+  | { type: 'jsonRead'; requestId: number; reads: { path: JsonPath; from: number; limit: number; cells?: boolean }[] }
   | { type: 'jsonReveal'; requestId: number; path: JsonPath }
   | { type: 'jsonSearch'; requestId: number; query: string }
   | { type: 'jsonCopyValue'; path: JsonPath }

@@ -144,8 +144,10 @@ describe('the grid', () => {
     expect(rows(inner)).toEqual([['name', '"C0"'], ['city', '"Rome"']]);
     // The column's ▸: every row's
     click(header('lines').querySelector('.jg-twisty'));
-    const asked = sent.filter(m => m.type === 'jsonChildren' && m.path[1] === 'lines').map(m => m.path[0]);
-    expect(asked).toEqual(Array.from({ length: 20 }, (_, i) => i));
+    // Read together: one request
+    const asked = sent.at(-1);
+    expect(asked.type).toBe('jsonRead');
+    expect(asked.reads.map(r => r.path)).toEqual(Array.from({ length: 20 }, (_, i) => [i, 'lines']));
     expect(header('lines').querySelector('.jg-twisty').textContent).toBe('▾');
   });
 
@@ -323,22 +325,110 @@ describe('changing the file from the grid', () => {
     type('"Ann"');
     let before = sent.length;
     post({ type: 'jsonEdited', requestId: lastEdit().requestId, refresh: [0, 'customer'], reset: false, drop: 'name', select: [0, 'customer', 'name'], replaced: false });
-    const asked = () => sent.slice(before).filter(m => m.type === 'jsonChildren' && m.cells).map(m => m.path);
+    const asked = () => sent.slice(before).flatMap(m => (m.type === 'jsonRead' ? m.reads : m.type === 'jsonChildren' ? [m] : [])).filter(m => m.cells).map(m => m.path);
     expect(asked()).toEqual([[], [0, 'customer']]);
     before = sent.length;
     post({ type: 'jsonEdited', refresh: [], reset: true, select: [], replaced: false });
     expect(asked()).toEqual([[], [0, 'customer'], [1, 'customer']]);
   });
 
-  it('answers that come together drawn once, when the last one comes', () => {
+  it('read together, answered once: drawn once; a cell opened drawn alone, not the whole grid', () => {
     click(header('lines').querySelector('.jg-twisty'));
     const loading = () => [...grid().querySelectorAll('.jg-note')].filter(n => n.textContent === 'Loading…').length;
     expect(loading()).toBe(20);
-    const asked = sent.filter(m => m.type === 'jsonChildren' && m.path[1] === 'lines');
-    for (const m of asked.slice(0, 19)) { post({ type: 'jsonChildren', requestId: m.requestId, from: 0, count: 0, nodes: [] }); }
-    expect(loading()).toBe(20);
-    post({ type: 'jsonChildren', requestId: asked[19].requestId, from: 0, count: 0, nodes: [] });
+    const asked = sent.at(-1);
+    post({ type: 'jsonRead', requestId: asked.requestId, results: asked.reads.map(() => ({ count: 0, nodes: [] })) });
     expect(loading()).toBe(0);
+    // One cell opened: the rest of the grid not drawn again
+    const other = cell([5, 'id']);
+    click(cell([3, 'customer']).querySelector('.jg-twisty'));
+    expect(cell([5, 'id'])).toBe(other);
+    answer('jsonChildren', { type: 'jsonChildren', from: 0, count: 1, nodes: [{ key: 'name', kind: 'string', value: 'C3' }] }, [3, 'customer']);
+    expect(cell([5, 'id'])).toBe(other);
+    expect(cell([3, 'customer', 'name']).textContent).toBe('"C3"');
+  });
+
+  it('drawn in place, the rest of the grid left as it is: a row added at the end, a new row typed in, a column renamed', () => {
+    const other = cell([5, 'id']);
+    // A row removed: drawn at once; read again, the row coming in at the end added, the others left
+    click(cell([2]).querySelector('[data-act="remove"]'));
+    const kept = cell([5, 'id']);
+    post({ type: 'jsonEdited', requestId: lastEdit().requestId, refresh: [], reset: true, select: [2], replaced: false });
+    answer('jsonChildren', { type: 'jsonChildren', from: 0, count: 449, nodes: ORDERS.filter((_, i) => i !== 2).map((n, i) => ({ ...n, key: i })).concat([{ ...order(20), key: 19 }]) }, []);
+    expect(cell([5, 'id'])).toBe(kept);
+    expect(cell([19, 'id']).textContent).toBe('21×');
+    expect(rows()).toHaveLength(21);
+    // A new row typed in, and given up: in place
+    const now = cell([5, 'id']);
+    click(grid().querySelector('[data-act="addItem"]'));
+    expect(grid().querySelectorAll('tr.jg-new')).toHaveLength(1);
+    expect(cell([5, 'id'])).toBe(now);
+    key('Escape', { target: inputs()[0] });
+    inputs()[0]?.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(grid().querySelectorAll('tr.jg-new')).toHaveLength(0);
+    expect(cell([5, 'id'])).toBe(now);
+    // A column's key typed in its header: in place
+    dblclick(header('note'));
+    expect(inputs()).toHaveLength(1);
+    expect(cell([5, 'id'])).toBe(now);
+    inputs()[0].dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(header('note').querySelector('.jg-col-name').textContent).toBe('note');
+    expect(cell([5, 'id'])).toBe(now);
+    expect(other).not.toBe(now);
+  });
+
+  it('a row removed or added in place: those after it numbered again, what is open in them too', () => {
+    click(cell([5, 'customer']).querySelector('.jg-twisty'));
+    answer('jsonChildren', { type: 'jsonChildren', from: 0, count: 1, nodes: [{ key: 'name', kind: 'string', value: 'C5' }] }, [5, 'customer']);
+    const sixth = cell([6, 'id']);
+    click(cell([2]).querySelector('[data-act="remove"]'));
+    // The same cell, numbered again
+    expect(cell([5, 'id'])).toBe(sixth);
+    expect(cell([5, 'id']).textContent).toBe('7×');
+    expect([...rows()[6]][0]).toBe('5');
+    expect(cell([4, 'customer', 'name']).textContent).toBe('"C5"');
+    expect(rows()).toHaveLength(20);
+    // A row added below the 3rd: those after it one further; no more rows than shown
+    click(grid().querySelector('[data-act="addItem"]'));
+    menu(cell([3]));
+    choose('Insert Item Below');
+    type('77', 'Enter', inputs()[0]);
+    expect(lastEdit()).toMatchObject({ op: 'insert', path: [], index: 4, value: '{"id": 77}' });
+    expect(cell([4, 'id']).textContent).toBe('77×');
+    expect(cell([6, 'id'])).toBe(sixth);
+    expect(cell([5, 'customer', 'name']).textContent).toBe('"C5"');
+    expect(rows()).toHaveLength(21);
+  });
+
+  it('a column renamed or deleted in place: its cells and header only', () => {
+    const other = cell([3, 'id']);
+    dblclick(header('note'));
+    type('remark');
+    expect(header('remark').querySelector('.jg-col-name').textContent).toBe('remark');
+    expect(cell([1, 'remark']).textContent).toBe('"gift"×');
+    expect(cell([1, 'remark']).querySelector('.jg-cell-btn').title).toBe('Delete remark from this item');
+    expect(missing([0, 'remark']).title).toBe('This item has no remark');
+    expect(cell([3, 'id'])).toBe(other);
+    click(header('remark').querySelector('[data-act="removeColumn"]'));
+    expect(header('remark')).toBeUndefined();
+    expect(missing([0, 'remark'])).toBeUndefined();
+    expect(rows()[1]).toHaveLength(4);
+    expect(cell([3, 'id'])).toBe(other);
+  });
+
+  it('undone or done again (not here): what is read again drawn, in place or whole', async () => {
+    const renamed = ORDERS.map(n => ({ ...n, cells: n.cells.map(c => (c.key === 'note' ? { ...c, key: 'remark' } : c)) }));
+    dblclick(header('note'));
+    type('remark');
+    post({ type: 'jsonEdited', requestId: lastEdit().requestId, refresh: [], reset: true, select: [], replaced: false });
+    answer('jsonChildren', { type: 'jsonChildren', from: 0, count: 450, nodes: renamed }, []);
+    expect(header('remark')).toBeDefined();
+    // Undone: the names it had
+    post({ type: 'jsonEdited', refresh: [], reset: true, select: [], replaced: false });
+    answer('jsonChildren', { type: 'jsonChildren', from: 0, count: 450, nodes: ORDERS }, []);
+    await new Promise(r => setTimeout(r, 300));
+    expect(header('note')).toBeDefined();
+    expect(header('remark')).toBeUndefined();
   });
 
   it('a column: renamed by a double-click on it, deleted from every item, added to every item', async () => {

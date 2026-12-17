@@ -398,12 +398,16 @@ describe('finding your way', () => {
     expect(document.getElementById('jsonInfo').textContent).toBe('2.0 KB · 3 keys');
   });
 
-  it('Expand opens everything below, a page each; Collapse all closes it', () => {
+  it('Expand opens everything below, a page each, read together; Collapse all closes it', () => {
     const before = sent.length;
     click(barButton('Expand'));
-    const asked = sent.slice(before).filter(m => m.type === 'jsonChildren').map(m => m.path);
-    expect(asked).toEqual([['orders'], ['server']]);
-    answer('jsonChildren', { type: 'jsonChildren', from: 0, count: 2, nodes: [{ key: 'port', kind: 'number', value: '80' }, { key: 'tls', kind: 'object', count: 1, keys: ['on'] }] });
+    // One request for both
+    const asked = sent.slice(before).filter(m => m.type.startsWith('json'));
+    expect(asked).toMatchObject([{ type: 'jsonRead', reads: [{ path: ['orders'] }, { path: ['server'] }] }]);
+    post({ type: 'jsonRead', requestId: asked[0].requestId, results: [
+      { count: 450, nodes: [order(0)] },
+      { count: 2, nodes: [{ key: 'port', kind: 'number', value: '80' }, { key: 'tls', kind: 'object', count: 1, keys: ['on'] }] },
+    ] });
     // What it read is opened in turn
     expect(sent.at(-1)).toMatchObject({ type: 'jsonChildren', path: ['server', 'tls'] });
     click(barButton('Collapse all'));

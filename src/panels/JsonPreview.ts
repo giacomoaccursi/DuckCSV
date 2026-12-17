@@ -184,6 +184,22 @@ export class JsonPreview {
         }));
         return true;
       }
+      case 'jsonRead': {
+        // Several lists and objects at once (a column opened in every row): one answer, each its own error
+        const { requestId, reads } = message;
+        await this.answer(requestId, () => this.inTurn(async () => {
+          const results: ({ count: number; nodes: JsonNode[] } | { error: string })[] = [];
+          for (const { path, from, limit, cells } of reads) {
+            try {
+              results.push(await this.document().children(path, from, Math.min(limit, 1000), true, cells ? GRID_KEYS : 0));
+            } catch (error) {
+              results.push({ error: error instanceof Error ? error.message : String(error) });
+            }
+          }
+          this.post({ type: 'jsonRead', requestId, results });
+        }));
+        return true;
+      }
       case 'jsonReveal': {
         const { requestId, path } = message;
         await this.answer(requestId, () => this.inTurn(async () => {
