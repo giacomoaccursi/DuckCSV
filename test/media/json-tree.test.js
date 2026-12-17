@@ -328,6 +328,14 @@ describe('changing the file from the tree', () => {
     expect(sent.at(-1)).toMatchObject({ op: 'rename', path: ['name'], key: 'title' });
   });
 
+  it("moved with the keys: the selected row's + and −, not those under the mouse", () => {
+    click(rowOf('name'));
+    key('ArrowDown');
+    expect(document.getElementById('jsonTree').dataset.keys).toBe('1');
+    document.getElementById('jsonTree').dispatchEvent(new window.MouseEvent('mousemove', { bubbles: true }));
+    expect(document.getElementById('jsonTree').dataset.keys).toBeUndefined();
+  });
+
   it('Delete removes the value selected', () => {
     click(rowOf('name'));
     key('Delete');

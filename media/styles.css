@@ -1832,6 +1832,15 @@ body[data-json-view="grid"] #stats {
     visibility: visible;
 }
 
+/* Moved with the keys: the selected row's, not the one under the mouse (json-tree.js) */
+.json-tree[data-keys] .json-row:hover .json-row-act {
+    visibility: hidden;
+}
+
+.json-tree[data-keys] .json-row.selected .json-row-act {
+    visibility: visible;
+}
+
 /* The row a new key or item is typed in */
 .json-row.json-new {
     background-color: var(--vscode-diffEditor-insertedTextBackground, rgba(155, 185, 85, 0.15));
@@ -2153,6 +2162,19 @@ body[data-json-view="grid"] #stats {
 .jg th.jg-col:hover > .jg-del,
 .jg th.jg-addcol .jg-plus,
 .jg tr:hover > th.jg-addcol .jg-plus {
+    visibility: visible;
+}
+
+/* Moved with the keys: the cell's own × or −, not those under the mouse (json-grid.js) */
+.json-grid[data-keys] .jg tr:hover > td.jg-idx > .jg-del,
+.json-grid[data-keys] .jg tr:hover > td.jg-key > .jg-del,
+.json-grid[data-keys] .jg td.jg-cell:hover > .jg-cell-btn,
+.json-grid[data-keys] .jg th.jg-col:hover > .jg-del {
+    visibility: hidden;
+}
+
+.json-grid[data-keys] .jg td.selected > .jg-cell-btn,
+.json-grid[data-keys] .jg td.jg-idx.selected > .jg-del {
     visibility: visible;
 }
 

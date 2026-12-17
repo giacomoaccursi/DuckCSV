@@ -748,6 +748,9 @@ export function initJsonTree() {
     frame = requestAnimationFrame(() => { frame = 0; render(); });
   });
   el.tree.addEventListener('mousedown', (e) => { pressedInEditor = !!e.target.closest('.json-edit'); }, true);
+  // Moved with the keys: the selected row's + and −, not those under the mouse; the mouse moved: those under it again
+  el.tree.addEventListener('keydown', (e) => { if (e.key.startsWith('Arrow') || e.key.startsWith('Page') || e.key === 'Home' || e.key === 'End') { el.tree.dataset.keys = '1'; } });
+  el.tree.addEventListener('mousemove', () => { if (el.tree.dataset.keys) { delete el.tree.dataset.keys; } });
   el.tree.addEventListener('click', onTreeClick);
   el.tree.addEventListener('keydown', onKey);
   el.bar.addEventListener('click', onBarClick);

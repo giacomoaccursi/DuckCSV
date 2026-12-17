@@ -1342,6 +1342,8 @@ function onKey(e) {
   const node = nodeAt(selected);
   switch (e.key) {
     case 'ArrowRight': case 'ArrowLeft': case 'ArrowDown': case 'ArrowUp': {
+      // Moved with the keys: the cell's ×, not the one under the mouse (see styles.css)
+      el.grid.dataset.keys = '1';
       if (!cell) {
         const first = el.grid.querySelector('td[data-p], td[data-missing]');
         if (first) { select(JSON.parse(first.dataset.p ?? first.dataset.missing), true); }
@@ -1493,6 +1495,8 @@ export function initJsonGrid(dependencies) {
   if (!el.grid) { return false; }
   deps = dependencies;
   el.grid.addEventListener('mousedown', (e) => { pressedInEditor = !!e.target.closest('.jg-input'); }, true);
+  // The mouse moved: the × under it again
+  el.grid.addEventListener('mousemove', () => { if (el.grid.dataset.keys) { delete el.grid.dataset.keys; } });
   el.grid.addEventListener('click', onClick);
   el.grid.addEventListener('dblclick', onDoubleClick);
   el.grid.addEventListener('contextmenu', onContextMenu);

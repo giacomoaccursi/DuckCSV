@@ -180,6 +180,15 @@ describe('the grid', () => {
     expect(sent.at(-1)).toMatchObject({ type: 'jsonReveal', path: [1, 'note'] });
   });
 
+  it("moved with the keys: the cell's own ×, not the one under the mouse; the mouse moved: under it again", () => {
+    click(cell([0, 'id']));
+    key('ArrowDown');
+    // (styles.css shows the selected cell's × while the grid says it is moved with the keys)
+    expect(grid().dataset.keys).toBe('1');
+    grid().dispatchEvent(new window.MouseEvent('mousemove', { bubbles: true }));
+    expect(grid().dataset.keys).toBeUndefined();
+  });
+
   it('arrows move between cells; Enter opens a list, or edits a value', () => {
     click(cell([0, 'id']));
     key('ArrowRight');
