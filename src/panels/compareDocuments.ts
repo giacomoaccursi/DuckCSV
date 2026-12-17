@@ -12,10 +12,12 @@ import { TextEncoding, decoderFor } from '../shared/textEncoding';
 export const COMPARE_SCHEME = 'duckcsv-compare';
 
 /**
- * Files up to this size are compared as text in VS Code's diff editor (its
- * own limit is 50 MB, and 5 s to find the changes).
+ * Files up to this size (bytes), with lines up to this long (characters),
+ * are compared in VS Code's diff editor: its own limit is 50 MB and 5 s to
+ * find the changes, and it shows a line whole. Past them, in a view of our
+ * own (see ChangesPanel). Changed by tests.
  */
-export const TEXT_COMPARE_LIMIT = 30 * 1024 * 1024;
+export const compareLimits = { size: 30 * 1024 * 1024, line: 50_000 };
 
 /** The texts of the documents compared, by URI. */
 const texts = new Map<string, string>();
@@ -47,6 +49,19 @@ export async function readText(path: string, encoding: TextEncoding | undefined)
   const bytes = await readFile(path);
   const text = !encoding || encoding === 'utf-8' ? bytes.toString('utf8') : decoderFor(encoding)(bytes, true);
   return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+}
+
+/** The length of a text's longest line. */
+export function longestLine(text: string): number {
+  let longest = 0;
+  let start = 0;
+  while (start <= text.length) {
+    let end = text.indexOf('\n', start);
+    if (end < 0) { end = text.length; }
+    longest = Math.max(longest, end - start);
+    start = end + 1;
+  }
+  return longest;
 }
 
 /**

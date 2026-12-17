@@ -12,4 +12,5 @@ test-data/
 # Generated bundles (source is in media/src/)
 media/script.js
 media/workspace.js
+media/changes.js
 media/query-result.js

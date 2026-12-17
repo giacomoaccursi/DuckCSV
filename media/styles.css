@@ -2261,3 +2261,88 @@ body[data-json-view="grid"] #stats {
 .jg tr.jg-new > td {
     background-color: var(--vscode-diffEditor-insertedTextBackground, rgba(155, 185, 85, 0.15));
 }
+
+/* ─── Changes view of a large text file (see ChangesPanel, changes-main.js) ─── */
+.cv-title { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#cvFile { font-weight: 600; }
+.cv-stats, .cv-at { font-size: 12px; color: var(--fg-secondary); white-space: nowrap; }
+.cv-at { min-width: 64px; text-align: center; }
+.cv-toolbar .toolbar-right { display: flex; align-items: center; gap: 6px; }
+.cv-toolbar .btn:disabled { opacity: 0.5; cursor: default; }
+.cv-mode { display: inline-flex; }
+.cv-mode .btn { padding: 4px 10px; font-size: 12px; border-radius: 0; transition: none; }
+.cv-mode .btn + .btn { border-left: none; }
+.cv-mode .btn.active {
+    background-color: var(--vscode-button-background);
+    color: var(--vscode-button-foreground);
+    border-color: var(--vscode-button-background);
+}
+.cv-notice {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 12px;
+    font-size: 12px;
+    background-color: var(--vscode-inputValidation-warningBackground, rgba(204, 167, 0, 0.15));
+    border-bottom: 1px solid var(--vscode-inputValidation-warningBorder, rgba(204, 167, 0, 0.6));
+}
+.cv-loading { padding: 16px; color: var(--fg-secondary); }
+.cv-body { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; position: relative; outline: none; }
+.cv-sizer { position: relative; }
+.cv-view { position: sticky; top: 0; display: flex; overflow: hidden; }
+.cv-pane {
+    flex: 1 1 0;
+    min-width: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    font-family: var(--vscode-editor-font-family, monospace);
+    font-size: var(--vscode-editor-font-size, 12px);
+}
+.cv-split .cv-pane + .cv-pane { border-left: 1px solid var(--border-color); }
+.cv-head { position: relative; z-index: 1; height: 20px; background-color: var(--bg-primary, Canvas); }
+.cv-head:empty { visibility: hidden; }
+.cv-rows { will-change: transform; }
+.cv-row { --row: transparent; display: flex; height: 20px; line-height: 20px; white-space: pre; min-width: max-content; background-color: var(--row); }
+.cv-num {
+    position: sticky;
+    left: 0;
+    flex: 0 0 auto;
+    width: calc(var(--num, 5ch) + 16px);
+    padding: 0 8px;
+    text-align: right;
+    color: var(--vscode-editorLineNumber-foreground, var(--fg-secondary));
+    user-select: none;
+}
+.cv-unified .cv-num + .cv-num { left: calc(var(--num, 5ch) + 16px); }
+.cv-sign { position: sticky; left: calc(2 * var(--num, 5ch) + 32px); flex: 0 0 16px; text-align: center; user-select: none; }
+/* Over the text scrolled under them: the row's color on the editor's */
+.cv-num, .cv-sign { background: linear-gradient(var(--row), var(--row)), var(--bg-primary, Canvas); }
+.cv-text { padding: 0 8px 0 4px; }
+.cv-header { --row: var(--header-bg); font-weight: 600; border-bottom: 1px solid var(--border-color); }
+.cv-removed { --row: var(--vscode-diffEditor-removedLineBackground, rgba(255, 0, 0, 0.12)); }
+.cv-added { --row: var(--vscode-diffEditor-insertedLineBackground, rgba(155, 185, 85, 0.15)); }
+.cv-removed mark { background-color: var(--vscode-diffEditor-removedTextBackground, rgba(255, 0, 0, 0.3)); color: inherit; }
+.cv-added mark { background-color: var(--vscode-diffEditor-insertedTextBackground, rgba(155, 185, 85, 0.35)); color: inherit; }
+.cv-empty {
+    background-image: repeating-linear-gradient(-45deg, transparent 0 4px, var(--vscode-diffEditor-diagonalFill, rgba(128, 128, 128, 0.15)) 4px 5px);
+}
+.cv-current { box-shadow: inset 2px 0 0 var(--accent-color); }
+.cv-fold {
+    --row: rgba(128, 128, 128, 0.08);
+    cursor: pointer;
+    color: var(--fg-secondary);
+    font-family: var(--vscode-font-family);
+    font-size: 12px;
+}
+.cv-fold:hover { --row: var(--hover-bg); color: var(--fg-primary); }
+.cv-fold-text { position: sticky; left: 0; padding: 0 16px; }
+.cv-cut {
+    margin: 0 4px;
+    padding: 0 4px;
+    border-radius: 2px;
+    font-family: var(--vscode-font-family);
+    font-size: 11px;
+    color: var(--fg-secondary);
+    background-color: var(--vscode-badge-background, rgba(128, 128, 128, 0.2));
+}
+.cv-waiting::after { content: '…'; color: var(--fg-secondary); }

@@ -1,14 +1,16 @@
 /**
  * Integration tests: the Changes button — shown while a file has changes not
  * saved, and VS Code's diff of the file on disk next to what Save would
- * write (a CSV file's in its own encoding, a JSON file's from its tree).
+ * write (a CSV file's in its own encoding, a JSON file's from its tree);
+ * past what VS Code's diff can show (a file too large, a line too long),
+ * our own view of the lines changed, which reads only the lines asked for.
  *
  * Real CsvPreviewPanel (fake webview) + real DuckDB.
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { join } from 'path';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import * as vscode from 'vscode';
 import { createRealEngine, flush } from '../helpers/realEngine';
@@ -17,7 +19,7 @@ import { FakeWebviewPanel, fakeMemento, installFakePanels } from '../helpers/fak
 import { DuckDbEngine } from '../../src/services/DuckDbEngine';
 import { QueryHistoryService } from '../../src/services/QueryHistoryService';
 import { CsvPreviewPanel } from '../../src/panels/CsvPreviewPanel';
-import { comparedText } from '../../src/panels/compareDocuments';
+import { compareLimits, comparedText } from '../../src/panels/compareDocuments';
 import { encodeCp1252 } from '../../src/shared/textEncoding';
 
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
@@ -147,5 +149,90 @@ describe('Changes', () => {
     const panel = await openPath(path);
     await panel.send({ type: 'editCell', rowid: 0, columnIndex: 1, value: 'x' });
     expect(panel.last('dirty')).toEqual({ type: 'dirty', dirty: true, comparable: false });
+  });
+
+  describe('past what VS Code can show: our own view', () => {
+    const limits = { ...compareLimits };
+    afterEach(() => { Object.assign(compareLimits, limits); });
+
+    const changesView = () => created.find(p => p.viewType === 'duckcsvChanges');
+
+    it('a large CSV file: its lines changed, the first line kept in sight, only the lines asked for read', async () => {
+      compareLimits.size = 0;
+      const { panel } = await open('people.csv', CSV);
+      await panel.send({ type: 'editCell', rowid: 1, columnIndex: 1, value: 'Robert' });
+      await panel.send({ type: 'showChanges' });
+      expect(diffs).toHaveLength(0);
+      const view = changesView()!;
+      expect(view.title).toBe('people.csv: on disk ↔ not saved');
+      await view.send({ type: 'ready' });
+      expect(view.last('diff')).toMatchObject({
+        fileName: 'people.csv', lines: { a: 3, b: 3 }, changes: [[2, 3, 2, 3]], header: { a: 'id,name,city', b: 'id,name,city' },
+      });
+      await view.send({ type: 'lines', requestId: 1, want: [['a', 1, 3], ['b', 2, 3]] });
+      expect(view.last('lines')).toEqual({ type: 'lines', requestId: 1, got: [['a', 1, ['1,Ann,Rome', '2,Bob,Bari']], ['b', 2, ['2,Robert,Bari']]] });
+
+      // Out of date after another change, after a save; the preview closed with changes
+      await panel.send({ type: 'editCell', rowid: 0, columnIndex: 1, value: 'Anna' });
+      expect(view.last('stale')).toEqual({ type: 'stale', reason: 'changed' });
+      // Compared again: the same view, the new changes
+      view.clearMessages();
+      await view.send({ type: 'refresh' });
+      await vi.waitFor(() => expect(view.last('diff')).toBeDefined());
+      expect(created.filter(p => p.viewType === 'duckcsvChanges')).toHaveLength(1);
+      expect(view.last('diff').changes).toEqual([[1, 3, 1, 3]]);
+      await panel.send({ type: 'save' });
+      expect(view.last('stale')).toEqual({ type: 'stale', reason: 'saved' });
+      // Still what it compared, though the file was saved
+      await view.send({ type: 'lines', requestId: 3, want: [['a', 1, 2]] });
+      expect(view.last('lines').got).toEqual([['a', 1, ['1,Ann,Rome']]]);
+      // Its preview closed: not compared again
+      panel.dispose();
+      await vi.waitFor(() => expect(view.last('previewClosed')).toEqual({ type: 'previewClosed', unsaved: false }));
+      view.clearMessages();
+      await view.send({ type: 'refresh' });
+      expect(view.last('diff')).toBeUndefined();
+    });
+
+    it('compared again: its old copy removed; closed: its copy removed', async () => {
+      compareLimits.size = 0;
+      const made: string[] = [];
+      const { panel } = await open('people.csv', CSV);
+      await panel.send({ type: 'editCell', rowid: 1, columnIndex: 1, value: 'Robert' });
+      const before = new Set(readdirSync(tmpdir()).filter(name => name.startsWith('duckcsv-changes-')));
+      await panel.send({ type: 'showChanges' });
+      for (const name of readdirSync(tmpdir())) {
+        if (name.startsWith('duckcsv-changes-') && !before.has(name)) { made.push(name); }
+      }
+      expect(made).toHaveLength(1);
+      // What Save would write, and the file on disk as it was (read from there, not from the file)
+      expect(readdirSync(join(tmpdir(), made[0])).sort()).toEqual(['on disk', 'people.csv']);
+      await panel.send({ type: 'showChanges' });
+      await vi.waitFor(() => expect(existsSync(join(tmpdir(), made[0]))).toBe(false));
+      const second = readdirSync(tmpdir()).filter(name => name.startsWith('duckcsv-changes-') && !before.has(name));
+      expect(second).toHaveLength(1);
+      changesView()!.dispose();
+      await vi.waitFor(() => expect(existsSync(join(tmpdir(), second[0]))).toBe(false));
+    });
+
+    it('a JSON file with a line too long (minified): the piece of it around what changed', async () => {
+      compareLimits.line = 100;
+      const items = Array.from({ length: 2000 }, (_, i) => `{"id":${i},"qty":${i % 7}}`);
+      const minified = `[${items.join(',')}]`;
+      const { panel } = await open('orders.json', minified);
+      await panel.send({ type: 'jsonEdit', requestId: 1, op: 'set', path: [1500, 'qty'], value: '99' });
+      await panel.send({ type: 'showChanges' });
+      expect(diffs).toHaveLength(0);
+      const view = changesView()!;
+      await view.send({ type: 'ready' });
+      expect(view.last('diff')).toMatchObject({ fileName: 'orders.json', lines: { a: 1, b: 1 }, changes: [[0, 1, 0, 1]] });
+      expect(view.last('diff').header).toBeUndefined();
+      await view.send({ type: 'lines', requestId: 2, want: [['a', 0, 1], ['b', 0, 1]] });
+      const [[, , [a]], [, , [b]]] = view.last('lines').got;
+      const shown = (parts: (string | number)[]) => parts.filter(p => typeof p === 'string').join('');
+      expect(shown(a)).toContain('{"id":1500,"qty":2}');
+      expect(shown(b)).toContain('{"id":1500,"qty":99}');
+      expect(shown(b).length).toBeLessThan(1000);
+    });
   });
 });

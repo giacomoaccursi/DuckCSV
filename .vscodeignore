@@ -7,7 +7,7 @@ tsconfig.json
 webpack.config.js
 eslint.config.mjs
 
-# Webview source (bundled into media/script.js and media/workspace.js)
+# Webview source (bundled into media/script.js, media/workspace.js and media/changes.js)
 media/src/**
 
 # Tests

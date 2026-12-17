@@ -5,7 +5,7 @@
 
 import * as vscode from 'vscode';
 import { basename, extname, join } from 'path';
-import { mkdtemp, open, rm } from 'fs/promises';
+import { mkdtemp, open, rm, stat } from 'fs/promises';
 import { tmpdir } from 'os';
 import { samePath } from '../shared/samePath';
 import { rejectedRowsSavePrompt } from '../shared/rejectedRows';
@@ -27,7 +27,8 @@ import { BasePanel } from './BasePanel';
 import { log } from '../shared/log';
 import { fileFormat } from '../shared/fileFormat';
 import { TextEncoding, UnencodableError } from '../shared/textEncoding';
-import { TEXT_COMPARE_LIMIT, compareTexts, readText } from './compareDocuments';
+import { compareLimits, compareTexts, longestLine, readText } from './compareDocuments';
+import { ChangesPanel } from './ChangesPanel';
 import { JsonPreview } from './JsonPreview';
 import { JsonNode, JsonPath, pathText } from '../json/JsonDocument';
 
@@ -326,6 +327,7 @@ export class CsvPreviewPanel extends BasePanel {
       CsvPreviewPanel.panels.delete(this.currentUri.toString());
     }
 
+    ChangesPanel.previewClosed(this.currentUri.fsPath, this.isDirty);
     if (this.isDirty) {
       // Can't show async dialog in dispose — just warn
       vscode.window.showWarningMessage('DuckCSV: Unsaved changes were lost.');
@@ -348,6 +350,7 @@ export class CsvPreviewPanel extends BasePanel {
     }
     // The edits are gone as of now, not when the reload finishes
     this.setDirty(false);
+    ChangesPanel.outOfDate(this.currentUri.fsPath, 'changed');
     this.commandHistory.clear();
     await this.loadDocument('restart');
   }
@@ -439,6 +442,7 @@ export class CsvPreviewPanel extends BasePanel {
       this.tableManager.markSavedTo(this.tableName, this.currentUri.fsPath, stat?.mtime ?? this.lastMtime, delimiter, encoding);
 
       this.setDirty(false);
+      ChangesPanel.outOfDate(this.currentUri.fsPath, 'saved');
       this.postMessage({ type: 'saved', fileName: this.fileName });
       vscode.window.setStatusBarMessage(`$(check) Saved ${this.fileName}`, 5000);
       log(`saved ${this.fileName} in ${Date.now() - started} ms`);
@@ -574,6 +578,7 @@ export class CsvPreviewPanel extends BasePanel {
   /** After a change in the tree (or its undo): the tab's title says whether there is something to save. */
   private jsonChanged(dirty: boolean): void {
     this.setDirty(dirty);
+    ChangesPanel.outOfDate(this.currentUri.fsPath, 'changed');
   }
 
   /** Write the tree's changes to the JSON file (only the bytes changed differ). */
@@ -586,6 +591,7 @@ export class CsvPreviewPanel extends BasePanel {
       this.lastMtime = stat.mtime;
       this.fileSize = stat.size;
       this.acknowledgedMtime = undefined;
+      ChangesPanel.outOfDate(this.currentUri.fsPath, 'saved');
       this.postMessage({ type: 'saved', fileName: this.fileName });
       vscode.window.setStatusBarMessage(`$(check) Saved ${this.fileName}`, 5000);
     } catch (error: unknown) {
@@ -1144,6 +1150,7 @@ export class CsvPreviewPanel extends BasePanel {
 
   private markDirty(): void {
     this.setDirty(true);
+    ChangesPanel.outOfDate(this.currentUri.fsPath, 'changed');
   }
 
   /** Whether there are changes to save: in the tab's title, and the Changes button shown. */
@@ -1160,9 +1167,10 @@ export class CsvPreviewPanel extends BasePanel {
   }
 
   /**
-   * The changes not saved, in VS Code's diff editor: the file on disk next
-   * to what Save would write to it — exactly that, a CSV file's quoting or
-   * a dropped unreadable row too.
+   * The changes not saved, next to the file on disk: what Save would write
+   * to it — exactly that, a CSV file's quoting or a dropped unreadable row
+   * too. In VS Code's diff editor, or past what it can show (a file too
+   * large, a line too long) in a view of our own (ChangesPanel).
    */
   private async showChanges(): Promise<void> {
     if (!this.comparable()) { return; }
@@ -1170,16 +1178,17 @@ export class CsvPreviewPanel extends BasePanel {
       vscode.window.showInformationMessage(`DuckCSV: ${this.fileName} has no changes to save.`);
       return;
     }
-    if (this.fileSize > TEXT_COMPARE_LIMIT) {
-      vscode.window.showInformationMessage(`DuckCSV: ${this.fileName} is too large (${this.formatSize(this.fileSize)}) to compare as text.`);
-      return;
-    }
+    const filePath = this.currentUri.fsPath;
+    const large = this.fileSize > compareLimits.size;
     const dir = await mkdtemp(join(tmpdir(), 'duckcsv-changes-'));
+    let handedOver = false;
     try {
-      await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: `Comparing ${this.fileName}` }, async () => {
+      const location = large ? vscode.ProgressLocation.Notification : vscode.ProgressLocation.Window;
+      await vscode.window.withProgress({ location, title: `Comparing ${this.fileName}` }, async () => {
         // What Save would write, written to a copy and read as the file is
         const copy = join(dir, this.fileName);
-        const encoding = this.json ? undefined : this.tableManager.getTableMeta(this.tableName)?.layout?.encoding;
+        const layout = this.json ? undefined : this.tableManager.getTableMeta(this.tableName)?.layout;
+        const encoding = layout?.encoding;
         let written: TextEncoding | undefined = encoding;
         if (this.json) {
           await this.json.saveCopy(copy);
@@ -1193,13 +1202,23 @@ export class CsvPreviewPanel extends BasePanel {
             written = 'utf-8';
           }
         }
-        const [saved, now] = await Promise.all([readText(this.currentUri.fsPath, encoding), readText(copy, written)]);
-        await compareTexts(this.currentUri.fsPath, saved, now);
+        const ownView = () => {
+          handedOver = true;
+          return ChangesPanel.show(this.extensionUri, {
+            filePath, copyPath: copy, copyDir: dir, savedEncoding: encoding, nowEncoding: written,
+            header: !!layout?.header,
+            refresh: () => { void this.serialize(() => this.showChanges()); },
+          });
+        };
+        if (large || (await stat(copy)).size > compareLimits.size) { await ownView(); return; }
+        const [saved, now] = await Promise.all([readText(filePath, encoding), readText(copy, written)]);
+        if (Math.max(longestLine(saved), longestLine(now)) > compareLimits.line) { await ownView(); return; }
+        await compareTexts(filePath, saved, now);
       });
     } catch (error: unknown) {
       this.postError(error);
     } finally {
-      rm(dir, { recursive: true, force: true, maxRetries: 5 }).catch(() => { /* best effort */ });
+      if (!handedOver) { rm(dir, { recursive: true, force: true, maxRetries: 5 }).catch(() => { /* best effort */ }); }
     }
   }
 
@@ -1320,6 +1339,7 @@ export class CsvPreviewPanel extends BasePanel {
       }
       this.viewState.reset();
       this.setDirty(false);
+      ChangesPanel.outOfDate(this.currentUri.fsPath, 'changed');
       // A query's result was of the old rows: shown, an edit through it went
       // to the reloaded row with that id (another one, if it held the same value)
       await this.inlineQuery.clear();
