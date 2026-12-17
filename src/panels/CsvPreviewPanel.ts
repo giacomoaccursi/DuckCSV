@@ -239,7 +239,7 @@ export class CsvPreviewPanel extends BasePanel {
           try {
             this.postMessage({ type: 'jsonRevealPath', path: await this.rowPath(message.rowid, message.columnIndex) });
           } catch (error: unknown) {
-            this.postMessage({ type: 'jsonFailed', message: error instanceof Error ? error.message : String(error) });
+            this.postMessage({ type: 'jsonFailed', message: this.json!.named(error).message });
           }
           return true;
       }
@@ -624,7 +624,7 @@ export class CsvPreviewPanel extends BasePanel {
     const path = this.jsonTable;
     if (!path) { throw new Error('No list of the file is shown as the table.'); }
     if (path.includes('*')) {
-      throw new Error(`The table of ${pathText(path)} puts together the lists of every item: it is read-only. Change them in the tree, or show one of them as a table.`);
+      throw new Error(`The table of ${this.fileName}${pathText(path).slice(1)} puts together the lists of every item: it is read-only. Change them in the tree, or show one of them as a table.`);
     }
     return path;
   }
@@ -776,7 +776,7 @@ export class CsvPreviewPanel extends BasePanel {
 
   /** Show the list at `path` as the table (asked from the tree). */
   private async showJsonTable(path: JsonPath): Promise<void> {
-    this.postMessage({ type: 'loading', loading: true, message: `Reading ${pathText(path)}...` });
+    this.postMessage({ type: 'loading', loading: true, message: `Reading ${this.fileName}${pathText(path).slice(1)}...` });
     try {
       await this.loadJsonTable(path, true);
       await this.postJsonView(path, 'table', false);
@@ -785,7 +785,7 @@ export class CsvPreviewPanel extends BasePanel {
     } catch (error: unknown) {
       // Back to the tree; the table shown before may be gone
       await this.postJsonView(this.tableName ? this.jsonTable ?? null : null, 'tree', false).catch(() => { /* the file is gone */ });
-      this.postMessage({ type: 'jsonFailed', message: error instanceof Error ? error.message : String(error) });
+      this.postMessage({ type: 'jsonFailed', message: this.json!.named(error).message });
     } finally {
       this.postMessage({ type: 'loading', loading: false });
     }

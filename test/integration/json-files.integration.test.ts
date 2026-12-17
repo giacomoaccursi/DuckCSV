@@ -16,6 +16,7 @@ import { FakeWebviewPanel, fakeMemento, installFakePanels } from '../helpers/fak
 import { sqlPath } from '../helpers/sqlPath';
 import { DuckDbEngine } from '../../src/services/DuckDbEngine';
 import { searchedText } from '../../src/panels/JsonPreview';
+import { namedPaths } from '../../src/json/JsonDocument';
 import { QueryHistoryService } from '../../src/services/QueryHistoryService';
 import { Services } from '../../src/services/Services';
 import { CsvPreviewPanel } from '../../src/panels/CsvPreviewPanel';
@@ -231,7 +232,7 @@ describe('JSON files', () => {
       await panel.send({ type: 'clearQuery' });
       await panel.send({ type: 'jsonShowTable', path: ['*', 'lines'] });
       await panel.send({ type: 'editCell', rowid: 0, columnIndex: 1, value: '9' });
-      expect(panel.last('error').message).toBe('The table of $[*].lines puts together the lists of every item: it is read-only. Change them in the tree, or show one of them as a table.');
+      expect(panel.last('error').message).toBe('The table of orders.json[*].lines puts together the lists of every item: it is read-only. Change them in the tree, or show one of them as a table.');
       await panel.send({ type: 'deleteRows', rowids: [0] });
       expect(panel.last('error').message).toMatch(/puts together the lists of every item/);
       expect(created[created.length - 1].title).toBe('orders.json');
@@ -440,7 +441,7 @@ describe('JSON files', () => {
       expect(panel.last('jsonFailed').message).toBe('The list is empty: there is no table to show.');
       expect(panel.last('jsonView')).toMatchObject({ view: 'tree' });
       await panel.send({ type: 'jsonShowTable', path: [0, 'customer'] });
-      expect(panel.last('jsonFailed').message).toBe('$[0].customer is not a list.');
+      expect(panel.last('jsonFailed').message).toBe('orders.json[0].customer is not a list.');
     });
 
     it('search, a path opened, a value copied', async () => {
@@ -457,7 +458,7 @@ describe('JSON files', () => {
       await panel.send({ type: 'jsonCopyValue', path: ['results', 0, 'customer'] });
       expect(JSON.parse(copied.mock.calls[0][0] as string)).toEqual(orders[0].customer);
       await panel.send({ type: 'jsonChildren', requestId: 5, path: ['nope'], from: 0, limit: 5 });
-      expect(panel.last('jsonFailed')).toEqual({ type: 'jsonFailed', requestId: 5, message: '$.nope is not in the file.' });
+      expect(panel.last('jsonFailed')).toEqual({ type: 'jsonFailed', requestId: 5, message: 'api.json.nope is not in the file.' });
     });
 
     it('changed on disk: the tree read again, the same list shown again', async () => {
@@ -533,7 +534,7 @@ describe('JSON files', () => {
       await edit(panel, { op: 'set', path: ['port'], value: '{oops' });
       expect(panel.last('jsonFailed')).toMatchObject({ requestId: next, message: expect.stringMatching(/^Not valid JSON/) });
       await edit(panel, { op: 'rename', path: ['name'], key: 'port' });
-      expect(panel.last('jsonFailed').message).toBe('$ already has the key "port".');
+      expect(panel.last('jsonFailed').message).toBe('shop.json already has the key "port".');
       expect(created[created.length - 1].title).toBe('shop.json');
     });
 
@@ -581,10 +582,18 @@ describe('JSON files', () => {
         ['quantity=2', 'paid=false'], ['quantity=5', 'paid=false'],
       ]);
       await edit(panel, { op: 'removeKeyFromItems', path: ['items'], key: 'id' });
-      expect(panel.last('jsonFailed')).toMatchObject({ requestId: next, message: 'No item of $.items has the key "id".' });
+      expect(panel.last('jsonFailed')).toMatchObject({ requestId: next, message: 'No item of shop.json.items has the key "id".' });
       await panel.send({ type: 'undo' });
       await panel.send({ type: 'save' });
       expect(readFileSync(join(tmp, 'shop.json'), 'utf8')).toBe(pretty.replace(/"qty"/g, '"quantity"').replace(/(\d)\}/g, '$1, "paid": false}'));
+    });
+
+    it("paths said with the file's name, not $: in errors, and while a table is read", async () => {
+      const panel = await preview('shop.json', pretty);
+      await panel.send({ type: 'jsonShowTable', path: ['items'] });
+      expect(panel.ofType('loading').find((m: { message?: string }) => m.message?.startsWith('Reading'))?.message).toBe('Reading shop.json.items...');
+      expect(namedPaths('$[2].a is not in the file.', 'a$1.json')).toBe('a$1.json[2].a is not in the file.');
+      expect(namedPaths('Every item of $ has the key "$ref" already.', 'x.json')).toBe('Every item of x.json has the key "$ref" already.');
     });
 
     it('a value searched for as shown, in its quotes: found', async () => {

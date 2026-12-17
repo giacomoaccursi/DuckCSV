@@ -8,7 +8,7 @@ import * as vscode from 'vscode';
 import { mkdtemp, open, rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import { basename, extname, join } from 'path';
-import { JsonDocument, JsonEdit, JsonMatch, JsonNode, JsonPath } from '../json/JsonDocument';
+import { JsonDocument, JsonEdit, JsonMatch, JsonNode, JsonPath, namedPaths } from '../json/JsonDocument';
 import { ExtensionMessage, WebviewMessage } from '../types';
 import { Command } from '../services/CommandHistory';
 import { Flattener } from '../json/flatten';
@@ -331,7 +331,7 @@ export class JsonPreview {
       await make(doc, edits);
     } catch (error) {
       for (const edit of [...edits].reverse()) { await doc.undo(edit); }
-      throw error;
+      throw this.named(error);
     }
     if (edits.length === 0) { return; }
     await this.record({ edits, table: command, refresh, reset: true, select });
@@ -418,8 +418,13 @@ export class JsonPreview {
     try {
       await task();
     } catch (error: unknown) {
-      this.post({ type: 'jsonFailed', requestId, message: error instanceof Error ? error.message : String(error) });
+      this.post({ type: 'jsonFailed', requestId, message: this.named(error).message });
     }
+  }
+
+  /** An error saying the file's paths with its name, not "$" (see namedPaths). */
+  named(error: unknown): Error {
+    return new Error(namedPaths(error instanceof Error ? error.message : String(error), basename(this.filePath)));
   }
 
   private document(): JsonDocument {

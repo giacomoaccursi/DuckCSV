@@ -1431,6 +1431,14 @@ function isContainer(kind: JsonKind | 'lines'): kind is 'object' | 'array' | 'li
 }
 
 /** `$.orders[12].customer["first name"]` */
+/**
+ * A message about the file's paths ("$.users[0] is not…") with the file's
+ * name in place of "$", as the tree and the grid show paths.
+ */
+export function namedPaths(message: string, fileName: string): string {
+  return message.replace(/(^|[\s(])\$(?=[.[\s:]|$)/g, (_, before: string) => before + fileName);
+}
+
 export function pathText(path: JsonPath): string {
   return '$' + path.map(p => (p === '*' ? '[*]' : typeof p === 'number' ? `[${p}]` : /^[A-Za-z_][A-Za-z0-9_]*$/.test(p) ? `.${p}` : `[${JSON.stringify(p)}]`)).join('');
 }
