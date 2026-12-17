@@ -2105,7 +2105,6 @@ body[data-json-view="grid"] #stats {
 .jg tr:hover > td.jg-idx > .jg-del,
 .jg tr:hover > td.jg-key > .jg-del,
 .jg td.jg-cell:hover > .jg-cell-btn,
-.jg td.selected > .jg-cell-btn,
 .jg th.jg-col:hover > .jg-del,
 .jg th.jg-addcol .jg-plus,
 .jg tr:hover > th.jg-addcol .jg-plus {

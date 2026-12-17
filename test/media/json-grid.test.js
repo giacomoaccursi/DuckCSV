@@ -101,6 +101,27 @@ describe('the grid', () => {
     expect(grid().querySelector('.jg-more').textContent).toBe('… 430 more: show 20 · show 100');
   });
 
+  it('a long string cut by its cell: whole in its tooltip', () => {
+    const OBJ = { key: '$', kind: 'object', count: 1, keys: ['text'] };
+    post({ type: 'jsonView', root: OBJ, fileName: 'notes.json', table: null, reset: true });
+    const long = 'a long note '.repeat(10);
+    answer('jsonChildren', { type: 'jsonChildren', from: 0, count: 1, nodes: [{ key: 'text', kind: 'string', value: long }] }, []);
+    expect(grid().querySelector('.json-str').title).toBe(long);
+  });
+
+  it('a table that is not shown: back to the grid; Alt+T from the table too', () => {
+    click(cell([1, 'lines']));
+    click([...document.querySelectorAll('#jsonActions button')].find(b => b.textContent === 'Show as table'));
+    expect(document.body.dataset.jsonView).toBe('table');
+    post({ type: 'jsonView', root: ROOT, fileName: 'orders.json', table: null, view: 'tree', reset: false });
+    expect(document.body.dataset.jsonView).toBe('grid');
+    click(cell([1, 'lines']));
+    click([...document.querySelectorAll('#jsonActions button')].find(b => b.textContent === 'Show as table'));
+    post({ type: 'jsonView', root: ROOT, fileName: 'orders.json', table: [1, 'lines'], view: 'table', reset: false });
+    document.dispatchEvent(new window.KeyboardEvent('keydown', { code: 'KeyT', altKey: true, bubbles: true }));
+    expect(document.body.dataset.jsonView).toBe('grid');
+  });
+
   it('a value on one line: its line breaks shown as ↵', async () => {
     const OBJ = { key: '$', kind: 'object', count: 1, keys: ['text'] };
     post({ type: 'jsonView', root: OBJ, fileName: 'notes.json', table: null, reset: true });
@@ -254,6 +275,20 @@ describe('changing the file from the grid', () => {
     expect(lastEdit()).toMatchObject({ op: 'insert', path: [], index: 450, value: '{"id": 21, "note": "new"}' });
   });
 
+  it('a new item with nothing typed: left out when clicked away, added with Enter', () => {
+    const before = sent.filter(m => m.type === 'jsonEdit').length;
+    click(grid().querySelector('[data-act="addItem"]'));
+    click(cell([0, 'id']));
+    expect(inputs()).toHaveLength(0);
+    click(missing([0, 'note']).querySelector('[data-act="addCell"]'));
+    click(cell([1, 'id']));
+    expect(sent.filter(m => m.type === 'jsonEdit').length).toBe(before);
+    click(grid().querySelector('[data-act="addItem"]'));
+    type('7', null, inputs()[0]);
+    click(cell([1, 'id']));
+    expect(lastEdit()).toMatchObject({ op: 'insert', path: [], value: '{"id": 7}' });
+  });
+
   it('Insert above, below, duplicate from the menu of a row', () => {
     menu(cell([3]));
     expect(menuLabels()).toEqual(['Insert Item Above', 'Insert Item Below', 'Duplicate Item', 'Delete Item', 'Edit Item as JSON…', 'Copy Path', 'Copy Value', 'Show in Tree']);
@@ -323,7 +358,11 @@ describe('changing the file from the grid', () => {
 
   it('the menu of a column header', () => {
     menu(header('lines'));
-    expect(menuLabels()).toEqual(['Open or Close in Every Row', 'Rename Key in Every Item', 'Add a Key to Every Item…', 'Delete lines from Every Item', 'Copy Key']);
+    expect(menuLabels()).toEqual(['Open in Every Row', 'Rename Key in Every Item', 'Add a Key to Every Item…', 'Delete lines from Every Item', 'Copy Key']);
+    choose('Open in Every Row');
+    menu(header('lines'));
+    expect(menuLabels()[0]).toBe('Close in Every Row');
+    expect(header('lines').querySelector('.jg-twisty').title).toBe('Close it in every row shown');
   });
 
   it('Delete removes what is selected', () => {

@@ -375,7 +375,11 @@ function entryAtDepth(depth) {
 const searches = { file: '', table: '' };
 const searchOf = (v) => (v === 'table' ? 'table' : 'file');
 
+/** The view the table was shown from: back to it from the table (Alt+T, or the table not shown). */
+let viewBefore = 'tree';
+
 function setView(next) {
+  if (next === 'table' && view && view !== 'table') { viewBefore = view; }
   if (el.search) {
     if (view && searchOf(view) !== searchOf(next)) {
       searches[searchOf(view)] = el.search.value;
@@ -523,7 +527,8 @@ function onView(message) {
   if (el.tableBtn) {
     el.tableBtn.dataset.tooltip = tablePath === null ? 'Choose a list of the file to show as a table' : `Show the table of ${filePath(tablePath)}`;
   }
-  setView(message.view ?? view ?? 'tree');
+  // (the table asked for not shown: back where it was asked from)
+  setView(message.view === 'tree' && view === 'table' ? viewBefore : message.view ?? view ?? 'tree');
   refresh();
 }
 
@@ -676,7 +681,7 @@ export function initJsonTree() {
   document.addEventListener('keydown', (e) => {
     if (!e.altKey || e.code !== 'KeyT' || e.metaKey || e.ctrlKey) { return; }
     e.preventDefault();
-    if (view === 'table') { setView('tree'); } else { el.tableBtn.click(); }
+    if (view === 'table') { setView(viewBefore); } else { el.tableBtn.click(); }
   });
   el.treeBtn.addEventListener('click', () => setView('tree'));
   el.gridBtn?.addEventListener('click', () => setView('grid'));

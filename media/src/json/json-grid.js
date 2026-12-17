@@ -26,6 +26,8 @@ export const MAX_SHOWN = 1000;
 /** Lists and objects opened by Expand all, at most; and how many levels down. */
 const EXPAND_MAX = 200;
 const EXPAND_DEPTH = 3;
+/** Lists and objects read kept closed (opened again at once); past it, let go. */
+const KEPT = 500;
 
 /** What the tree gives (json-tree.js): requests, notices, the other views. */
 let deps = null;
@@ -49,12 +51,12 @@ let scrollPending = false;
 /**
  * What is being typed, and where:
  *  { kind: 'value', path, node, text }            a value, in its cell
- *  { kind: 'add', path, hint, text }              a key an item lacks, in its cell (path: the item's, and the key)
+ *  { kind: 'add', path, text, initial }          a key an item lacks, in its cell (path: the item's, and the key)
  *  { kind: 'key', path, text }                    a key of an object renamed
  *  { kind: 'column', path, key, text }            a key renamed in every item of the list at `path`
  *  { kind: 'newKey', path, key, text }            a key added to the object at `path` (its key, its value)
- *  { kind: 'newItem', path, index, columns, texts, hints }  an item added to the list at `path`, a row of inputs
- *  { kind: 'newValue', path, index, hint, text }  a value added to the list at `path`
+ *  { kind: 'newItem', path, index, columns, texts, initial }  an item added to the list at `path`, a row of inputs
+ *  { kind: 'newValue', path, index, text, initial }  a value added to the list at `path`
  */
 let editing = null;
 /** What to do once the list or object at a path is read, by path. */
@@ -110,9 +112,9 @@ function fetch(path) {
       const same = d.ready && !d.error && d.count === reply.count && shownText(d.nodes) === shownText(reply.nodes);
       Object.assign(d, { ready: true, error: null, count: reply.count, nodes: reply.nodes });
       // What is shown already (a change shown at once, read again): not drawn again
-      if (!openBelow(path, d) && same) { return; }
+      if (openBelow(path, d) || !same) { renderSoon(); }
     }
-    renderSoon();
+    if (reply.error) { renderSoon(); }
     const then = whenRead.get(key);
     whenRead.delete(key);
     if (then && d.ready) { then(); }
@@ -205,6 +207,7 @@ export function render() {
     : `<table class="jg"><tr>${valueCell([], rootNode)}</tr></table>`;
   el.grid.scrollTop = scrollTop;
   el.grid.scrollLeft = scrollLeft;
+  if (data.size > KEPT) { for (const key of [...data.keys()]) { if (!drawn.has(key)) { data.delete(key); } } }
   showEditor(typing);
   showSelected();
   deps.renderBar();
@@ -299,7 +302,8 @@ function tableHtml(path, items) {
     if (editing?.kind === 'column' && editing.key === key && id(editing.path) === list) {
       return '<th class="jg-col jg-editing"><input class="jg-input" spellcheck="false" aria-label="Key of every item"></th>';
     }
-    const twisty = nested(key) ? `<span class="jg-twisty" data-act="openColumn" title="Open or close it in every row shown">${columnOpen(path, items, key) ? '▾' : '▸'}</span>` : '';
+    const opened = columnOpen(path, items, key);
+    const twisty = nested(key) ? `<span class="jg-twisty" data-act="openColumn" title="${opened ? 'Close it in every row shown' : 'Open it in every row shown'}">${opened ? '▾' : '▸'}</span>` : '';
     const x = canEdit ? `<button class="jg-del jg-col-del" data-act="removeColumn" title="${attr(`Delete ${key} from every item of the list`)}" tabindex="-1">×</button>` : '';
     return `<th class="jg-col" data-list="${attr(list)}" data-col="${attr(key)}" title="${canEdit ? 'Double-click to rename it in every item · right-click for more' : ''}">${twisty}<span class="jg-col-name">${html(key)}</span>${x}</th>`;
   }).join('');
@@ -376,7 +380,9 @@ function cellHtml(p, node) {
 
 function valueHtml(node) {
   const cut = node.bytes ? '…' : '';
-  const title = node.bytes ? ` title="${count(node.bytes)} bytes: shown in part. Copy the value to see it all."` : '';
+  // Cut by the cell's width (a long string): whole in its tooltip
+  const title = node.bytes ? ` title="${count(node.bytes)} bytes: shown in part. Copy the value to see it all."`
+    : node.kind === 'string' && node.value.length > 50 ? ` title="${attr(node.value)}"` : '';
   switch (node.kind) {
     // (on one line: its line breaks as ↵)
     case 'string': return `<span class="json-str"${title}>"${html(node.value.replace(/\r?\n/g, '↵'))}${cut}"</span>`;
@@ -421,9 +427,12 @@ function showSelected() {
 /** The cell of `path` on screen: its value's, or its row's (an item of a table). */
 function cellOf(path) {
   if (!el.grid) { return null; }
-  const pid = id(path);
-  const cells = [...el.grid.querySelectorAll('td[data-p]')].filter(c => c.dataset.p === pid);
-  return cells.find(c => c.classList.contains('jg-cell')) ?? cells[0] ?? null;
+  return el.grid.querySelector(`td.jg-cell[data-p="${quoted(id(path))}"]`) ?? el.grid.querySelector(`td[data-p="${quoted(id(path))}"]`);
+}
+
+/** A text in a CSS attribute selector's quotes. */
+function quoted(text) {
+  return text.replace(/["\\]/g, '\\$&');
 }
 
 // ─── Selecting, opening ─────────────────────────────────────────────────────
@@ -769,8 +778,7 @@ function commitEdit(next = 0) {
 }
 
 function missingCell(path) {
-  const pid = id(path);
-  return [...el.grid.querySelectorAll('td[data-missing]')].find(c => c.dataset.missing === pid) ?? null;
+  return el.grid.querySelector(`td[data-missing="${quoted(id(path))}"]`);
 }
 
 /** The cell next to `cell` in its row (`by` 1) or before it (-1), skipping the row's index. */
@@ -785,7 +793,7 @@ function siblingCell(cell, by) {
 function editCell(cell) {
   if (cell.dataset.missing) { addCell(JSON.parse(cell.dataset.missing)); return; }
   const path = JSON.parse(cell.dataset.p);
-  if (isContainer(nodeAt(path))) { editing = null; select(path); render(); return; }
+  if (isContainer(nodeAt(path))) { select(path); return; }
   startEdit(path);
 }
 
@@ -796,7 +804,8 @@ function addCell(path) {
   const d = data.get(id(list));
   const items = d ? d.nodes.slice(0, shownOf(list, d)) : [];
   select(path);
-  editing = { kind: 'add', path, text: hintOf(items, path[path.length - 1]) === 'string' ? '""' : '' };
+  const text = hintOf(items, path[path.length - 1]) === 'string' ? '""' : '';
+  editing = { kind: 'add', path, text, initial: text };
   drawCell(path);
 }
 
@@ -820,7 +829,8 @@ function addItem(path, index) {
     editing = { kind: 'newItem', path, index: at, columns, initial, texts: [...initial] };
   } else {
     const kinds = new Set(items.filter(n => !isContainer(n)).map(n => n.kind));
-    editing = { kind: 'newValue', path, index: at, text: kinds.size === 1 && kinds.has('string') ? '""' : '' };
+    const text = kinds.size === 1 && kinds.has('string') ? '""' : '';
+    editing = { kind: 'newValue', path, index: at, text, initial: text };
   }
   render();
 }
@@ -920,8 +930,18 @@ function onClick(e) {
   if (!editing && !isJsonDialogOpen()) { el.grid.focus({ preventScroll: true }); }
 }
 
+/** Clicked elsewhere while typing: what is typed applied; a new item, key or value with nothing typed left out. */
+function leaveEdit() {
+  const e = editing;
+  const untouched = e.kind === 'newItem' ? e.columns.every((_, i) => (e.texts[i] ?? e.initial[i]) === e.initial[i])
+    : e.kind === 'newKey' ? !e.key && !e.text
+    : e.kind === 'newValue' || e.kind === 'add' ? e.text === e.initial
+    : false;
+  if (untouched) { cancelEdit(); } else { commitEdit(); }
+}
+
 function clicked(e) {
-  if (editing) { commitEdit(); }
+  if (editing) { leaveEdit(); }
   const act = e.target.closest('[data-act]');
   const th = e.target.closest('th.jg-col');
   if (act) {
@@ -1031,6 +1051,7 @@ function onKey(e) {
       break;
     }
     case 'Enter':
+      if (cell?.classList.contains('jg-idx')) { break; }
       if (cell?.dataset.missing) { addCell(selected); } else if (isContainer(node)) { toggle(selected); } else { startEdit(selected); }
       break;
     case ' ':
@@ -1064,13 +1085,18 @@ function onContextMenu(e) {
   if (!th && !cell) { return; }
   e.preventDefault();
   e.stopPropagation();
-  if (editing) { commitEdit(); }
+  if (editing) { leaveEdit(); }
   const items = [];
   const canEdit = editable();
   if (th) {
     const list = JSON.parse(th.dataset.list);
     const key = th.dataset.col;
-    if (th.querySelector('.jg-twisty')) { items.push({ label: 'Open or Close in Every Row', action: () => toggleColumn(list, key) }); }
+    if (th.querySelector('.jg-twisty')) {
+      // What it will do: open them, or close them (all open already)
+      const d = data.get(id(list));
+      const opened = d ? columnOpen(list, d.nodes.slice(0, shownOf(list, d)), key) : false;
+      items.push({ label: opened ? 'Close in Every Row' : 'Open in Every Row', action: () => toggleColumn(list, key) });
+    }
     if (canEdit) {
       items.push({ label: 'Rename Key in Every Item', title: 'Double-click the header', action: () => renameColumn(list, key) });
       items.push({ label: 'Add a Key to Every Item…', action: () => addColumn(list) });
