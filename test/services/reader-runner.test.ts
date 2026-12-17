@@ -1,10 +1,11 @@
 /**
  * A reader of SQLite and Excel files runs in a worker of its own, which
  * ends as soon as it has sent its answer: an answer that comes after the
- * worker ended is still the answer (CI once saw "its reader stopped" for a
- * workbook read whole); only a reader that ends without one has stopped.
- * The order the two arrive in can't be forced here: these tests check what
- * each case gives, not the race itself.
+ * worker ended is still the answer (CI, and a busy machine, saw "its reader
+ * stopped": the main thread, where DuckDB WASM runs, busy past a short
+ * wait); a reader that ended well is waited for, only one that ended
+ * otherwise without an answer has stopped. The order the two arrive in
+ * can't be forced here: these tests check what each case gives.
  */
 
 import { describe, it, expect } from 'vitest';
@@ -33,7 +34,13 @@ describe('runReader', () => {
       .rejects.toThrow('"book.xlsx" could not be read: not a workbook');
   });
 
-  it('a reader ending without an answer has stopped', async () => {
-    await expect(runReader(reader('process.exit(0);'), request)).rejects.toThrow('"book.xlsx" could not be read: its reader stopped');
+  it('a reader ending in a failure, without an answer, has stopped', async () => {
+    await expect(runReader(reader('process.exit(3);'), request)).rejects.toThrow('"book.xlsx" could not be read: its reader stopped');
+  });
+
+  it('a reader that ended well is waited for: stopped only if no answer comes in that time', async () => {
+    const started = Date.now();
+    await expect(runReader(reader('process.exit(0);'), request, 300)).rejects.toThrow('its reader stopped');
+    expect(Date.now() - started).toBeGreaterThanOrEqual(250);
   });
 });
