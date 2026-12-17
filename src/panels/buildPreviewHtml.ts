@@ -34,6 +34,9 @@ export function buildPreviewHtml(webview: vscode.Webview, extensionUri: vscode.U
             <polyline points="17 21 17 13 7 13 7 21"/>
             <polyline points="7 3 7 8 15 8"/>
           </svg>
+        </button>
+        <button id="changesBtn" class="btn changes-btn hidden" data-tooltip="Compare with the file on disk: what Save would change">
+          <span class="changes-dot" aria-hidden="true">●</span> Changes
         </button>`;
   const toolbarHtml = /* html */ `
     <div class="toolbar">

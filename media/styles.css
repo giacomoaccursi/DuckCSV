@@ -1464,6 +1464,10 @@ body.selecting {
 .save-status-saved { color: var(--vscode-testing-iconPassed, #73c991); }
 .save-status-failed { color: var(--vscode-errorForeground, #f48771); }
 
+/* Changes not saved, shown next to the file on disk (only while there are some) */
+.changes-btn { white-space: nowrap; }
+.changes-dot { color: var(--vscode-gitDecoration-modifiedResourceForeground, #e2c08d); font-size: 10px; }
+
 /* Editing in the inspector: the raw text fills the panel; the buttons stay in view */
 .nested-inspector-body.nested-editing-raw { display: flex; flex-direction: column; gap: 6px; }
 .nested-editing-raw .nested-editor { flex: 1; min-height: 120px; }

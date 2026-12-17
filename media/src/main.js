@@ -32,7 +32,7 @@ import { on } from './core/event-bus.js';
 import { initSelectionStats, updateSelectionStats, onSelectionStatsResult } from './ui/selection-stats.js';
 import { inspectCell, isNestedCell, onCellValue } from './ui/nested-cells.js';
 import { openInfoPanel } from './ui/inspector.js';
-import { clearSavedStatus, onSaveMessage } from './ui/save-status.js';
+import { clearSavedStatus, onSaveMessage, showChangesButton } from './ui/save-status.js';
 import { handleEditShortcut } from './ui/edit-shortcuts.js';
 import { failQueryTimer } from './query/query-timer.js';
 import { initJsonTree, handleJsonMessage } from './json/json-tree.js';
@@ -58,6 +58,7 @@ function handleExtensionMessage(message) {
     case 'saveFailed':
       onSaveMessage(message);
       break;
+    case 'dirty': showChangesButton(message.dirty && message.comparable); break;
     case 'error': showError(message.message); clearSortingLock(); break;
     case 'queryError':
       setQueryRunning(false);
@@ -123,6 +124,8 @@ function bindEvents() {
   const saveAsBtn = document.getElementById('saveAsBtn');
   if (saveBtn) { saveBtn.addEventListener('click', () => sendMessage({ type: 'save' })); }
   if (saveAsBtn) { saveAsBtn.addEventListener('click', () => sendMessage({ type: 'saveAs' })); }
+  const changesBtn = document.getElementById('changesBtn');
+  if (changesBtn) { changesBtn.addEventListener('click', () => sendMessage({ type: 'showChanges' })); }
   const fileInfoBtn = document.getElementById('fileInfoBtn');
   if (fileInfoBtn) { fileInfoBtn.addEventListener('click', () => sendMessage({ type: 'fileInfo' })); }
 

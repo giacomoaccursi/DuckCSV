@@ -14,6 +14,7 @@ import { registerPreviewCommands } from './commands/previewCommand';
 import { registerParquetEditor } from './panels/ParquetEditorProvider';
 import { registerDatabaseEditor } from './panels/DatabaseEditorProvider';
 import { setLogSink } from './shared/log';
+import { registerCompareDocuments } from './panels/compareDocuments';
 
 export function activate(context: vscode.ExtensionContext): void {
   // Timings (View → Output → DuckCSV), see shared/log
@@ -34,6 +35,8 @@ export function activate(context: vscode.ExtensionContext): void {
 
   context.subscriptions.push(engine);
 
+  // A file's changes not saved, compared with it (the Changes button)
+  registerCompareDocuments(context);
   registerPreviewCommands(context, services);
   registerParquetEditor(context, services);
   registerDatabaseEditor(context, services);

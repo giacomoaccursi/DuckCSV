@@ -70,3 +70,9 @@ export function clearSavedStatus() {
   const el = element();
   if (el && el.classList.contains('save-status-saved')) { show('none', '', ''); }
 }
+
+/** The Changes button (what Save would change, next to the file on disk): shown while there are changes to save. */
+export function showChangesButton(shown) {
+  const button = document.getElementById('changesBtn');
+  if (button) { button.classList.toggle('hidden', !shown); }
+}

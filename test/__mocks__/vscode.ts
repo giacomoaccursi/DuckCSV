@@ -6,12 +6,24 @@ import { statSync } from 'fs';
 
 export class Uri {
   readonly fsPath: string;
-  private constructor(fsPath: string) { this.fsPath = fsPath; }
+  readonly path: string;
+  private constructor(fsPath: string, readonly scheme = 'file') { this.fsPath = fsPath; this.path = fsPath; }
   static file(path: string): Uri { return new Uri(path); }
+  static from(parts: { scheme: string; path: string }): Uri { return new Uri(parts.path, parts.scheme); }
   static joinPath(base: Uri, ...segments: string[]): Uri {
-    return new Uri([base.fsPath, ...segments].join('/'));
+    return new Uri([base.fsPath, ...segments].join('/'), base.scheme);
   }
-  toString(): string { return `file://${this.fsPath}`; }
+  toString(): string { return this.scheme === 'file' ? `file://${this.fsPath}` : `${this.scheme}:${this.path}`; }
+}
+
+export class EventEmitter<T> {
+  private listeners: ((value: T) => void)[] = [];
+  readonly event = (listener: (value: T) => void) => {
+    this.listeners.push(listener);
+    return { dispose: () => { this.listeners = this.listeners.filter(l => l !== listener); } };
+  };
+  fire(value: T): void { for (const listener of this.listeners) { listener(value); } }
+  dispose(): void { this.listeners = []; }
 }
 
 export class Position {
@@ -47,6 +59,8 @@ export const workspace = {
       return { mtime: stats.mtimeMs, size: stats.size };
     },
   },
+  registerTextDocumentContentProvider: (_scheme: string, _provider: unknown) => ({ dispose: () => {} }),
+  onDidCloseTextDocument: (_listener: unknown) => ({ dispose: () => {} }),
 };
 
 export const window = {
@@ -62,8 +76,12 @@ export const window = {
   showQuickPick: async () => undefined,
   showTextDocument: async () => undefined,
   showSaveDialog: async () => undefined,
+  withProgress: async <T>(_options: unknown, task: (progress: { report: (value: unknown) => void }) => Promise<T>): Promise<T> =>
+    task({ report: () => {} }),
   activeTextEditor: undefined,
 };
+
+export const ProgressLocation = { SourceControl: 1, Window: 10, Notification: 15 };
 
 export const env = {
   clipboard: { writeText: async () => {} },

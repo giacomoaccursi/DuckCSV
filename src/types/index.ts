@@ -145,6 +145,8 @@ export type ExtensionMessage =
   /** Save As from a file's editor: a copy was written, the tab stays on its file */
   | { type: 'savedCopy'; fileName: string }
   | { type: 'saveFailed'; message: string }
+  /** Whether the file has changes not saved; `comparable`: they can be shown next to the file on disk (Changes) */
+  | { type: 'dirty'; dirty: boolean; comparable: boolean }
   | { type: 'tableList'; tables: TableInfo[]; activeTable: string }
   | { type: 'queryHistory'; history: string[] }
   | { type: 'fileInfo'; data: FileInfo }
@@ -193,6 +195,8 @@ export type WebviewMessage =
   | { type: 'openWorkspace' }
   | { type: 'save' }
   | { type: 'saveAs' }
+  /** The changes not saved, next to the file on disk */
+  | { type: 'showChanges' }
   | { type: 'undo' }
   | { type: 'redo' }
   | { type: 'addTable'; filePath: string }

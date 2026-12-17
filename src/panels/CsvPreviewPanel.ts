@@ -27,6 +27,7 @@ import { BasePanel } from './BasePanel';
 import { log } from '../shared/log';
 import { fileFormat } from '../shared/fileFormat';
 import { TextEncoding, UnencodableError } from '../shared/textEncoding';
+import { TEXT_COMPARE_LIMIT, compareTexts, readText } from './compareDocuments';
 import { JsonPreview } from './JsonPreview';
 import { JsonNode, JsonPath, pathText } from '../json/JsonDocument';
 
@@ -285,6 +286,10 @@ export class CsvPreviewPanel extends BasePanel {
       case 'saveAs':
         await this.serialize(() => this.handleSaveAs());
         return true;
+      case 'showChanges':
+        // After the changes asked for before it
+        await this.serialize(() => this.showChanges());
+        return true;
       case 'cancelQuery':
         // Restarts the shared engine; every panel (this one included) reloads
         // its tables in onEngineRestart.
@@ -342,8 +347,7 @@ export class CsvPreviewPanel extends BasePanel {
       );
     }
     // The edits are gone as of now, not when the reload finishes
-    this.isDirty = false;
-    this.panel.title = this.fileName;
+    this.setDirty(false);
     this.commandHistory.clear();
     await this.loadDocument('restart');
   }
@@ -434,8 +438,7 @@ export class CsvPreviewPanel extends BasePanel {
       this.acknowledgedMtime = undefined;
       this.tableManager.markSavedTo(this.tableName, this.currentUri.fsPath, stat?.mtime ?? this.lastMtime, delimiter, encoding);
 
-      this.isDirty = false;
-      this.panel.title = this.fileName;
+      this.setDirty(false);
       this.postMessage({ type: 'saved', fileName: this.fileName });
       vscode.window.setStatusBarMessage(`$(check) Saved ${this.fileName}`, 5000);
       log(`saved ${this.fileName} in ${Date.now() - started} ms`);
@@ -570,8 +573,7 @@ export class CsvPreviewPanel extends BasePanel {
 
   /** After a change in the tree (or its undo): the tab's title says whether there is something to save. */
   private jsonChanged(dirty: boolean): void {
-    this.isDirty = dirty;
-    this.panel.title = dirty ? `● ${this.fileName}` : this.fileName;
+    this.setDirty(dirty);
   }
 
   /** Write the tree's changes to the JSON file (only the bytes changed differ). */
@@ -1141,8 +1143,64 @@ export class CsvPreviewPanel extends BasePanel {
   // ─── Helpers ─────────────────────────────────────────────────────────────
 
   private markDirty(): void {
-    this.isDirty = true;
-    this.panel.title = `● ${this.fileName}`;
+    this.setDirty(true);
+  }
+
+  /** Whether there are changes to save: in the tab's title, and the Changes button shown. */
+  private setDirty(dirty: boolean): void {
+    if (dirty === this.isDirty) { return; }
+    this.isDirty = dirty;
+    this.panel.title = dirty ? `● ${this.fileName}` : this.fileName;
+    this.postMessage({ type: 'dirty', dirty, comparable: this.comparable() });
+  }
+
+  /** The file's changes can be shown next to it as text: a CSV, TSV or JSON file of the user's. */
+  private comparable(): boolean {
+    return !this.readOnlyOf && (!!this.json || fileFormat(this.currentUri.fsPath) === 'csv');
+  }
+
+  /**
+   * The changes not saved, in VS Code's diff editor: the file on disk next
+   * to what Save would write to it — exactly that, a CSV file's quoting or
+   * a dropped unreadable row too.
+   */
+  private async showChanges(): Promise<void> {
+    if (!this.comparable()) { return; }
+    if (!this.isDirty) {
+      vscode.window.showInformationMessage(`DuckCSV: ${this.fileName} has no changes to save.`);
+      return;
+    }
+    if (this.fileSize > TEXT_COMPARE_LIMIT) {
+      vscode.window.showInformationMessage(`DuckCSV: ${this.fileName} is too large (${this.formatSize(this.fileSize)}) to compare as text.`);
+      return;
+    }
+    const dir = await mkdtemp(join(tmpdir(), 'duckcsv-changes-'));
+    try {
+      await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: `Comparing ${this.fileName}` }, async () => {
+        // What Save would write, written to a copy and read as the file is
+        const copy = join(dir, this.fileName);
+        const encoding = this.json ? undefined : this.tableManager.getTableMeta(this.tableName)?.layout?.encoding;
+        let written: TextEncoding | undefined = encoding;
+        if (this.json) {
+          await this.json.saveCopy(copy);
+        } else {
+          try {
+            await this.tableExporter.exportTable(this.tableName, copy);
+          } catch (error: unknown) {
+            // Characters its encoding can't hold (Save asks to write it as UTF-8)
+            if (!(error instanceof UnencodableError)) { throw error; }
+            await this.tableExporter.exportTable(this.tableName, copy, { encoding: 'utf-8' });
+            written = 'utf-8';
+          }
+        }
+        const [saved, now] = await Promise.all([readText(this.currentUri.fsPath, encoding), readText(copy, written)]);
+        await compareTexts(this.currentUri.fsPath, saved, now);
+      });
+    } catch (error: unknown) {
+      this.postError(error);
+    } finally {
+      rm(dir, { recursive: true, force: true, maxRetries: 5 }).catch(() => { /* best effort */ });
+    }
   }
 
   private async handleUndo(): Promise<void> {
@@ -1261,7 +1319,7 @@ export class CsvPreviewPanel extends BasePanel {
         }
       }
       this.viewState.reset();
-      this.isDirty = false;
+      this.setDirty(false);
       // A query's result was of the old rows: shown, an edit through it went
       // to the reloaded row with that id (another one, if it held the same value)
       await this.inlineQuery.clear();
