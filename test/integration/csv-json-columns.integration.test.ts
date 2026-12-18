@@ -78,14 +78,23 @@ describe('CSV columns of JSON', () => {
     expect(panel.last('fileInfo').data.sections[0].rows).toContainEqual(['Columns of JSON', 'payload (query them as nested values: payload.key)']);
   });
 
-  it('saved byte for byte; a cell edited is saved as typed', async () => {
+  it('saved byte for byte; a cell edited: only what changed in it changes, its text as written', async () => {
     const { panel, path } = await open('o.csv', CSV);
     await panel.send({ type: 'editCell', rowid: 2, columnIndex: 2, value: 'z' });
     await panel.send({ type: 'save' });
     expect(readFileSync(path, 'utf8')).toBe(CSV.replace(',c\n', ',z\n'));
-    await panel.send({ type: 'editCell', rowid: 1, columnIndex: 1, value: '{"cliente": {"nome": "Luca"},   "totale": 13}' });
+    // As the inspector sends it: the whole value, without the spaces it was written with
+    await panel.send({ type: 'editCell', rowid: 0, columnIndex: 1, value: '{"cliente":{"nome":"Anna","citta":"Milano"},"righe":[{"p":"Tazza","q":2}],"totale":30.5}' });
+    expect(panel.last('cellEditConfirm').data.value).toBe(ROWS[0][1].replace('Roma', 'Milano'));
+    // Keys removed, one added: the rest as written
+    await panel.send({ type: 'editCell', rowid: 1, columnIndex: 1, value: '{"cliente":{"nome":"Luca"},"totale":13,"vip":true}' });
     await panel.send({ type: 'save' });
-    expect(readFileSync(path, 'utf8')).toBe(CSV.replace(',c\n', ',z\n').replace(quote(ROWS[1][1]), quote('{"cliente": {"nome": "Luca"},   "totale": 13}')));
+    expect(readFileSync(path, 'utf8')).toBe(
+      CSV.replace(',c\n', ',z\n').replace('Roma', 'Milano').replace(quote(ROWS[1][1]), quote('{"cliente": {"nome": "Luca"}, "totale": 13, "vip": true}'))
+    );
+    // Undone: the text it had
+    await panel.send({ type: 'undo' });
+    expect((await panel.fetchPage(0, 10))!.rows[1][1]).toBe(ROWS[1][1]);
   });
 
   it('a key the column hasn\'t got widens it: nothing typed is dropped', async () => {

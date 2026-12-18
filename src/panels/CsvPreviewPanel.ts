@@ -31,6 +31,7 @@ import { compareLimits, compareTexts, longestLine, readText } from './compareDoc
 import { ChangesPanel } from './ChangesPanel';
 import { JsonPreview } from './JsonPreview';
 import { JsonNode, JsonPath, pathText } from '../json/JsonDocument';
+import { patchJson } from '../json/patchJson';
 
 /** The editor DuckCSV is for Parquet files (see ParquetEditorProvider, package.json customEditors). */
 export const PARQUET_EDITOR = 'duckcsv.parquet';
@@ -834,6 +835,7 @@ export class CsvPreviewPanel extends BasePanel {
     let previousValue = '';
     try {
       previousValue = await this.tableManager.getCellText(this.tableName, rowid, columnIndex);
+      value = this.keptJsonText(this.tableName, columnIndex, previousValue, value);
       // (the command keeps the cell as it was, for undo)
       const cmd = new EditCellCommand(this.tableManager, this.tableName, rowid, columnIndex, value);
       await this.commandHistory.execute(cmd);
@@ -843,6 +845,17 @@ export class CsvPreviewPanel extends BasePanel {
     } catch (error: unknown) {
       this.rejectEdit(rowid, columnIndex, previousValue, error);
     }
+  }
+
+  /**
+   * A cell of a column of JSON (a CSV file's) changed from the inspector,
+   * which sends its whole value: the value put in the text the cell had, so
+   * only what changed changes (its spaces, line breaks, key order kept).
+   */
+  private keptJsonText(tableName: string, columnIndex: number, before: string, value: string): string {
+    const meta = this.tableManager.getTableMeta(tableName);
+    if (!meta || !this.tableManager.isJsonColumn(meta, columnIndex) || before.trim() === '' || value.trim() === '') { return value; }
+    return patchJson(before, value);
   }
 
   /**
@@ -874,6 +887,8 @@ export class CsvPreviewPanel extends BasePanel {
         throw new InlineEditError('The file changed since the query ran: this cell no longer holds the value shown. Run the query again.');
       }
 
+      const before = await this.tableManager.getCellText(target.baseTable, target.baseRowid, target.baseColumnIndex);
+      value = this.keptJsonText(target.baseTable, target.baseColumnIndex, before, value);
       const cmd = new EditCellCommand(this.tableManager, target.baseTable, target.baseRowid, target.baseColumnIndex, value);
       await this.commandHistory.execute(cmd);
       this.reportStaleColumns(await this.inlineQuery.syncRowsFromBase([target.baseRowid]));

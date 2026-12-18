@@ -14,6 +14,7 @@ import { tmpdir } from 'os';
 import { basename, join } from 'path';
 import { PieceText } from './PieceText';
 import { writeFileAtomic } from '../shared/atomicWrite';
+import { patchJson } from './patchJson';
 
 export type JsonKind = 'object' | 'array' | 'string' | 'number' | 'boolean' | 'null';
 /** Keys and indexes from the root; '*' (in writeList) stands for every item of a list. */
@@ -583,7 +584,12 @@ export class JsonDocument {
       const child = await this.findKey(ref, keys[i]);
       const last = i === keys.length - 1;
       if (child && (last || child.kind === 'object')) {
-        if (last) { return [await this.setValue([...at, keys[i]], json)]; }
+        if (last) {
+          // A list or object changed as a whole (the inspector sends the whole value): only what differs changes in its text
+          const nested = child.kind === 'object' || child.kind === 'array';
+          const text = nested ? patchJson((await this.read(child.start, child.end - child.start)).toString('utf8'), json) : json;
+          return [await this.setValue([...at, keys[i]], text)];
+        }
         at = [...at, keys[i]];
         continue;
       }

@@ -150,6 +150,15 @@ describe('JSON files', () => {
       );
     });
 
+    it('a nested value changed from the inspector (its whole value sent): only what changed in it changes in the file', async () => {
+      const nested = '[\n  {\n    "id": 1,\n    "client": {\n      "name": "Ann",\n      "tags": ["a", "b"],\n      "score": 1.50\n    }\n  }\n]\n';
+      const panel = await preview('nested.json', nested);
+      expect(page(panel).headers).toEqual(['id', 'client']);
+      await panel.send({ type: 'editCell', rowid: 0, columnIndex: 1, value: '{"name":"Anna","tags":["a","b","c"],"score":1.5}' });
+      expect(panel.last('error')).toBeUndefined();
+      expect(await saved(panel, 'nested.json')).toBe(nested.replace('"Ann"', '"Anna"').replace('["a", "b"]', '["a", "b", "c"]'));
+    });
+
     it('text in a column of numbers: a string in the file; its numbers stay numbers', async () => {
       const panel = await preview('people.json', list);
       await panel.send({ type: 'editCell', rowid: 0, columnIndex: 0, value: 'A-1' });
@@ -164,7 +173,8 @@ describe('JSON files', () => {
       expect(panel.last('cellEditRejected')).toBeDefined();
       expect(created[created.length - 1].title).toBe('nested.json');
       await panel.send({ type: 'editCell', rowid: 0, columnIndex: 0, value: '{"x": 2}' });
-      expect(await saved(panel, 'nested.json')).toBe('[{"o": {"x":2}}]');
+      // Written as the file writes it, not compacted
+      expect(await saved(panel, 'nested.json')).toBe('[{"o": {"x": 2}}]');
     });
 
     it('rows added and deleted: items added and removed at their places', async () => {
