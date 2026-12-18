@@ -93,6 +93,20 @@ describe('the tree', () => {
     expect(sent.at(-1)).toEqual({ type: 'jsonShowTable', path: ['orders', '*', 'lines'] });
   });
 
+  it('opened in the tree, its list\'s table not read yet: Table asks for it (and so does Alt+T)', () => {
+    post({ type: 'jsonView', root: ROOT, fileName: 'shop.json', table: ['orders'], view: 'tree', reset: false, tableLater: true });
+    expect(document.body.dataset.jsonView).toBe('tree');
+    click(document.getElementById('jsonTableBtn'));
+    expect(sent.at(-1)).toEqual({ type: 'jsonShowTable', path: ['orders'] });
+    // The table sent: Table shows it, nothing asked again
+    post({ type: 'jsonView', root: ROOT, fileName: 'shop.json', table: ['orders'], view: 'table', reset: false });
+    click(document.getElementById('jsonTreeBtn'));
+    const before = sent.length;
+    click(document.getElementById('jsonTableBtn'));
+    expect(document.body.dataset.jsonView).toBe('table');
+    expect(sent.slice(before).filter(m => m.type === 'jsonShowTable')).toEqual([]);
+  });
+
   it('▾ offers them with a table shown too, the one shown ticked', () => {
     post({ type: 'jsonView', root: ROOT, fileName: 'shop.json', table: ['orders'], view: 'table', reset: false });
     click(document.getElementById('jsonListsBtn'));

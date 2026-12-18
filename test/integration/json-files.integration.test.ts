@@ -55,10 +55,16 @@ describe('JSON files', () => {
     return path;
   };
 
-  async function preview(name: string, content: string): Promise<FakeWebviewPanel> {
+  /**
+   * A JSON file opened (in the tree), then its list shown as the table, as
+   * the Table button does — unless `tree`: left in the tree.
+   */
+  async function preview(name: string, content: string, { tree = false } = {}): Promise<FakeWebviewPanel> {
     CsvPreviewPanel.createOrShow(extUri, services, vscode.Uri.file(write(name, content)) as any, undefined);
     const panel = created[created.length - 1];
     await panel.send({ type: 'ready' });
+    const opened = panel.last('jsonView');
+    if (!tree && opened?.tableLater) { await panel.send({ type: 'jsonShowTable', path: opened.table }); }
     return panel;
   }
 
@@ -90,6 +96,18 @@ describe('JSON files', () => {
     expect(page(panel).rows).toEqual([['{"a":1}'], ['5'], ['"text"']]);
     await panel.send({ type: 'search', term: 'TEX' });
     expect(page(panel).rows).toEqual([['"text"']]);
+  });
+
+  it('opens in the tree, a list\'s table read only when asked for (the Table button)', async () => {
+    const panel = await preview('orders.json', '[{"id": 1}, {"id": 2}]', { tree: true });
+    expect(panel.last('jsonView')).toMatchObject({ view: 'tree', table: [], tableLater: true });
+    // Nothing read into DuckDB yet
+    expect(panel.last('dataPage')).toBeUndefined();
+    expect(created[created.length - 1].title).toBe('orders.json');
+    await panel.send({ type: 'jsonShowTable', path: [] });
+    expect(page(panel)).toMatchObject({ headers: ['id'], rows: [['1'], ['2']] });
+    expect(panel.last('jsonView')).toMatchObject({ view: 'table', table: [] });
+    expect(panel.last('jsonView').tableLater).toBeUndefined();
   });
 
   it('a single object: opens as a tree; its list as the table on request', async () => {
@@ -381,7 +399,7 @@ describe('JSON files', () => {
     ];
     const api = JSON.stringify({ status: 'ok', total: 3, results: orders }, null, 2);
 
-    it("an API's response opens on its list, the other keys in the tree", async () => {
+    it("an API's response: its list is the table, the other keys in the tree", async () => {
       const panel = await preview('api.json', api);
       expect(panel.last('jsonView')).toMatchObject({ view: 'table', table: ['results'] });
       expect(page(panel)).toMatchObject({ headers: ['id', 'customer', 'lines'], totalRows: 3 });
@@ -666,6 +684,9 @@ describe('JSON files', () => {
       registerPreviewCommands({ subscriptions: [], extensionUri: extUri } as any, services);
       await commands.get('duckcsv.preview')!(vscode.Uri.file(write('x.jsonl', '{"a": 1}')));
       await created[0].send({ type: 'ready' });
+      // Opened in the tree; its table when asked for
+      expect(created[0].last('jsonView')).toMatchObject({ view: 'tree', tableLater: true });
+      await created[0].send({ type: 'jsonShowTable', path: created[0].last('jsonView').table });
       expect(page(created[0]).rows).toEqual([['1']]);
 
       const dialog = vi.spyOn(vscode.window as any, 'showOpenDialog').mockResolvedValue(undefined);

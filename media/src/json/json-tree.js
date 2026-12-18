@@ -581,8 +581,8 @@ function onView(message) {
   tablePath = message.table;
   tableLists = message.tableLists ?? [];
   tableFlat = !!message.flat;
-  // A table sent (or the file read again): as the file is
-  tableStale = false;
+  // A table sent (or the file read again): as the file is; not read yet (the file opens in the tree): read when asked for
+  tableStale = !!message.tableLater;
   editing = null;
   if (message.reset || !root) {
     root = makeEntry(message.root, [], null);

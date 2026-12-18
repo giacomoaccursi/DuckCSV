@@ -88,6 +88,8 @@ describe('Paste', () => {
 
   it("a JSON file's table: the file changed too, undone with it", async () => {
     const { panel, path } = await open('p.json', '[\n  {"id": 1, "name": "Ann"},\n  {"id": 2, "name": "Bob"}\n]\n');
+    // Opened in the tree: its table, as the Table button shows it
+    await panel.send({ type: 'jsonShowTable', path: panel.last('jsonView').table });
     await panel.send({ type: 'pasteCells', startRow: 1, startCol: 1, rows: [['Robert'], ['Cy']] });
     expect(await rows(panel)).toEqual([['1', 'Ann'], ['2', 'Robert'], ['', 'Cy']]);
     await panel.send({ type: 'save' });

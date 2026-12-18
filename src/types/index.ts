@@ -155,7 +155,8 @@ export type ExtensionMessage =
   | { type: 'cellValue'; data: { rowid: number; columnIndex: number; text: string | null; json?: string } }
   | { type: 'selectionStatsResult'; data: SelectionStatsPayload }
   // A JSON file's tree (see JsonPreview)
-  | { type: 'jsonView'; root: JsonNode; fileName: string; fileSize?: number; table: JsonPath | null; tableLists?: JsonPath[]; flat?: boolean; view?: 'tree' | 'table'; reset: boolean }
+  // `tableLater`: the table of `table` is read when the Table view is asked for (a file opens in the tree)
+  | { type: 'jsonView'; root: JsonNode; fileName: string; fileSize?: number; table: JsonPath | null; tableLists?: JsonPath[]; flat?: boolean; view?: 'tree' | 'table'; reset: boolean; tableLater?: boolean }
   | { type: 'jsonChildren'; requestId: number; from: number; count: number; nodes: JsonNode[] }
   | { type: 'jsonRead'; requestId: number; results: ({ count: number; nodes: JsonNode[] } | { error: string })[] }
   | { type: 'jsonRevealed'; requestId: number; path: JsonPath; levels: { from: number; count: number; nodes: JsonNode[] }[] }

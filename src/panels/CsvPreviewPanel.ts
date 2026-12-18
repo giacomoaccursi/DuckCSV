@@ -575,14 +575,15 @@ export class CsvPreviewPanel extends BasePanel {
       }
     }
     const path = this.jsonTable ?? null;
-    const view = reason === 'open' ? (path ? 'table' : 'tree') : undefined;
-    if (path) {
+    // Opened in the tree: its list's table is read when asked for (Table); read again only if it was
+    const loaded = path !== null && reason !== 'open' && this.tableName !== '';
+    if (loaded) {
       await this.loadJsonTable(path, reason === 'changed');
-    } else {
+    } else if (path === null) {
       await this.dropJsonTable();
     }
-    await this.postJsonView(path, view, reason !== 'restart');
-    if (path) {
+    await this.postJsonView(path, reason === 'open' ? 'tree' : undefined, reason !== 'restart', loaded);
+    if (loaded) {
       await this.sendCurrentPage();
       this.compactAfterLoad();
     }
@@ -796,9 +797,13 @@ export class CsvPreviewPanel extends BasePanel {
   }
 
   /** The tree's root, the list shown as the table and the lists around it (to show one of them instead). */
-  private async postJsonView(table: JsonPath | null, view: 'tree' | 'table' | undefined, reset: boolean): Promise<void> {
+  /** `loaded`: the table of `table` is read (else it is when the Table view is asked for). */
+  private async postJsonView(table: JsonPath | null, view: 'tree' | 'table' | undefined, reset: boolean, loaded = true): Promise<void> {
     const tableLists = table ? await this.json!.listsAround(table) : [];
-    this.postMessage({ type: 'jsonView', root: this.jsonRoot!, fileName: this.fileName, fileSize: this.fileSize, table, tableLists, flat: this.jsonFlat, view, reset });
+    this.postMessage({
+      type: 'jsonView', root: this.jsonRoot!, fileName: this.fileName, fileSize: this.fileSize, table, tableLists, flat: this.jsonFlat, view, reset,
+      tableLater: table !== null && !loaded ? true : undefined,
+    });
   }
 
   /** Show the list at `path` as the table (asked from the tree). */
