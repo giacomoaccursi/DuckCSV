@@ -1,7 +1,7 @@
 {
     "name": "duckcsv",
     "displayName": "DuckCSV",
-    "description": "Open, edit and query CSV, TSV, Parquet and JSON files, Excel workbooks and SQLite or DuckDB databases right in VS Code",
+    "description": "Open, edit and query CSV, TSV, Parquet and JSON files, Excel workbooks and SQLite or DuckDB databases right in VS Code, even with millions of rows",
     "version": "1.1.1",
     "license": "Apache-2.0",
     "publisher": "giacomoaccursi",

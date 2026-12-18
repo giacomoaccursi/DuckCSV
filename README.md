@@ -1,17 +1,21 @@
 # DuckCSV
 
 Open, edit and query your data files right in VS Code: CSV, TSV, Parquet and
-JSON, plus Excel workbooks and SQLite or DuckDB databases.
+JSON, plus Excel workbooks and SQLite or DuckDB databases. Files with millions
+of rows are no problem: DuckCSV is built on DuckDB.
 
 <!-- IMMAGINE 1: Hero screenshot — la tabella aperta con dati, header colorati, row numbers visibili. Mostra il look & feel generale. -->
 ![DuckCSV Preview](https://raw.githubusercontent.com/giacomoaccursi/DuckCSV/main/media/screenshots/hero.png)
 
 ## Features
 
+### Built for big files
+- Open files with millions of rows and scroll through them smoothly
+- Sort, filter, search and query the whole file, not just what's on screen
+
 ### Open almost anything
 - CSV, TSV, Parquet and JSON files
 - Excel workbooks and SQLite or DuckDB databases, to browse and query
-- Millions of rows, with smooth scrolling
 
 ### Edit like a spreadsheet
 - Edit cells, paste from Excel, add or remove rows and columns
