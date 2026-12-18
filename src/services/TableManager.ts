@@ -27,14 +27,16 @@ import { attachDatabase, databaseKind, databaseTables } from './databaseSource';
 import { listTables, readTable } from './tableFileSource';
 import type { TableFileKind } from '../workers/table-reader';
 import { readJsonFile } from './jsonSource';
+import { NotObjects, eachObjectTexts } from '../json/objectTexts';
 import { detectEncoding, encodingLabel, TextEncoding, utf8Copy } from '../shared/textEncoding';
 import { mergeStructures, safeStructure } from '../shared/jsonStructure';
 import { FileFormat, fileFormat } from '../shared/fileFormat';
 import { OWN_CATALOGS } from '../shared/internalColumns';
 import { SortState, ColumnFilters, ColumnProfile, SelectionStatsPayload, NestedValues, FileInfo } from '../types';
 import * as vscode from 'vscode';
-import { basename, extname } from 'path';
-import { open, rm } from 'fs/promises';
+import { basename, extname, join } from 'path';
+import { mkdtemp, open, rm } from 'fs/promises';
+import { tmpdir } from 'os';
 import { needsSafeAlias, withSafeSourcePath } from '../shared/safeSourcePath';
 import { BLOCK_SIZE, CELL_TEXT_LIMIT, NESTED_JSON_LIMIT } from '../shared/constants';
 import { isInternalColumn, INTERNAL_PREFIX, ROW_ID_COLUMN, ROW_POS_COLUMN } from '../shared/internalColumns';
@@ -611,9 +613,71 @@ export class TableManager {
       }
       if (meta.textColumns) { LOADED_TABLE_BYTES.set(tableName, Math.max(0, (await this.memoryBytes()) - memoryBefore)); }
     }
+    // A JSON file's objects: each cell's own JSON (DuckDB's has every key of its column, null where none)
+    if (format === 'json' && await this.jsonUsable()) {
+      await this.keepJsonValues(meta, uri.fsPath);
+      if (meta.textColumns) { LOADED_TABLE_BYTES.set(tableName, Math.max(0, (await this.memoryBytes()) - memoryBefore)); }
+    }
     this.ownTable(meta);
     return meta;
   }
+
+  /**
+   * A JSON file's columns of objects (STRUCT): DuckDB gives every row every
+   * key found in any of them, null where an object hasn't got it — a key
+   * that isn't there can't be told from one that is null — and writes them
+   * its own way. Each cell's own text is kept (textColumns), exactly as the
+   * file has it: shown, inspected, searched, copied and saved as a CSV so.
+   * Read from the file's objects, in their order (the rows' ids).
+   */
+  private async keepJsonValues(meta: TableMeta, filePath: string): Promise<void> {
+    const columns = meta.headers.map((_, i) => i).filter(i => /STRUCT\(/.test(meta.columnTypes[i]));
+    if (columns.length === 0) { return; }
+    const keys = new Set(columns.map(i => meta.headers[i]));
+    const dir = await mkdtemp(join(tmpdir(), 'duckcsv-json-text-'));
+    const texts = join(dir, 'texts.ndjson');
+    const items = this.q(`${INTERNAL_PREFIX}items_${meta.name}`);
+    const literal = `'${texts.replace(/\\/g, '/').replace(/'/g, "''")}'`;
+    try {
+      // A line per object: its number, then the text of each of those columns' values
+      let largest = 0;
+      const out = await open(texts, 'w');
+      try {
+        let n = 0;
+        let pending: string[] = [];
+        await eachObjectTexts(filePath, keys, async found => {
+          const line = JSON.stringify({ n: n++, ...Object.fromEntries(columns.map((i, k) => [`v${k}`, found[meta.headers[i]] ?? null])) });
+          largest = Math.max(largest, line.length);
+          pending.push(line + '\n');
+          if (pending.length >= 1000) { await out.write(pending.join('')); pending = []; }
+        });
+        if (pending.length > 0) { await out.write(pending.join('')); }
+      } catch (error) {
+        // Not a list of objects only: DuckDB's form (kept nothing)
+        if (error instanceof NotObjects) { return; }
+        throw error;
+      } finally {
+        await out.close();
+      }
+      const types = ['n: \'BIGINT\'', ...columns.map((_, k) => `v${k}: 'VARCHAR'`)].join(', ');
+      await this.engine.query(
+        `CREATE OR REPLACE TEMP TABLE ${items} AS SELECT * FROM read_json(${literal}, format='newline_delimited', ` +
+        `columns={${types}}, maximum_object_size=${Math.max(16 << 20, largest * 4 + 1)})`
+      );
+      const kept = columns.map(i => this.keptTextColumn(i, meta));
+      for (const name of kept) { await this.engine.query(`ALTER TABLE ${this.q(meta.name)} ADD COLUMN ${this.q(name)} VARCHAR`); }
+      await this.engine.query(
+        `UPDATE ${this.q(meta.name)} SET ${kept.map((name, k) => `${this.q(name)} = i.v${k}`).join(', ')} ` +
+        `FROM ${items} i WHERE ${this.q(meta.name)}.${this.q(ROW_ID_COLUMN)} = i.n`
+      );
+      meta.textColumns = { ...meta.textColumns, ...Object.fromEntries(columns.map((i, k) => [i, kept[k]])) };
+    } finally {
+      await this.engine.query(`DROP TABLE IF EXISTS ${items}`).catch(() => undefined);
+      await this.engine.dropFile?.(texts).catch(() => undefined);
+      await rm(dir, { recursive: true, force: true, maxRetries: 5 }).catch(() => undefined);
+    }
+  }
+
 
   /**
    * The text shown of each column, for queries: the file's own text where it
@@ -2360,6 +2424,14 @@ export class TableManager {
     if (isNestedType(types[columnIndex])) {
       const where = meta?.format === 'json' ? 'add it in the tree' : meta?.format === 'parquet' ? 'a Parquet file keeps its columns\' types (Save As CSV to change them)' : undefined;
       await this.updateNestedCell(quoted, colName, idCol, rowid, value, types[columnIndex], headers[columnIndex], where);
+      // A JSON file's object: its own JSON as typed (or as DuckDB now has it), see keepJsonValues
+      const own = this.keptJsonOf(meta)(columnIndex);
+      if (own) {
+        let text = `CAST(to_json(${colName}) AS VARCHAR)`;
+        try { JSON.parse(value); text = `'${value.trim().replace(/'/g, "''")}'`; } catch { /* DuckDB's form */ }
+        if (value.trim() === '' || value.trim() === 'null') { text = 'NULL'; }
+        await this.engine.query(`UPDATE ${quoted} SET ${this.q(own)} = ${text} WHERE ${idCol} = ${rowid}`);
+      }
       if (movesRowsOnUpdate(types[columnIndex])) {
         // The row moved and changed rowid: read pages by position, rebuild the view
         if (meta) { meta.inOrder = false; }
@@ -2471,8 +2543,18 @@ export class TableManager {
    * null where a cell has none: the inspector showed (and wrote back) keys
    * that weren't there, and a key removed still there.
    */
+  /** A cell of this column keeps its JSON as written (a CSV's column of JSON, a JSON file's of objects). */
+  keepsJsonText(meta: TableMeta, index: number): boolean {
+    return this.keptJsonOf(meta)(index) !== undefined;
+  }
+
   private keptJsonOf(meta: TableMeta | undefined): (index: number) => string | undefined {
-    return index => (meta && this.isJsonColumn(meta, index) ? meta.textColumns?.[index] : undefined);
+    return index => {
+      if (!meta) { return undefined; }
+      // A CSV's column of JSON; a JSON file's column of objects (see keepJsonValues)
+      const own = this.isJsonColumn(meta, index) || (meta.format === 'json' && isNestedType(meta.columnTypes[index]));
+      return own ? meta.textColumns?.[index] : undefined;
+    };
   }
 
   /** JSON of one nested cell, for display ('' for NULL); undefined if it can't be made. */

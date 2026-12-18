@@ -719,6 +719,7 @@ export class CsvPreviewPanel extends BasePanel {
     let previous = '';
     try {
       previous = await this.tableManager.getCellText(this.tableName, rowid, columnIndex);
+      value = this.keptJsonText(this.tableName, columnIndex, previous, value);
       const path = this.jsonTablePath();
       const key = this.tableManager.getTableMeta(this.tableName)!.headers[columnIndex];
       const command = new EditCellCommand(this.tableManager, this.tableName, rowid, columnIndex, value);
@@ -865,13 +866,14 @@ export class CsvPreviewPanel extends BasePanel {
   }
 
   /**
-   * A cell of a column of JSON (a CSV file's) changed from the inspector,
-   * which sends its whole value: the value put in the text the cell had, so
-   * only what changed changes (its spaces, line breaks, key order kept).
+   * A cell of JSON (a CSV file's column of JSON, a JSON file's of objects)
+   * changed from the inspector, which sends its whole value: the value put
+   * in the text the cell had, so only what changed changes (its spaces,
+   * line breaks, key order kept).
    */
   private keptJsonText(tableName: string, columnIndex: number, before: string, value: string): string {
     const meta = this.tableManager.getTableMeta(tableName);
-    if (!meta || !this.tableManager.isJsonColumn(meta, columnIndex) || before.trim() === '' || value.trim() === '') { return value; }
+    if (!meta || !this.tableManager.keepsJsonText(meta, columnIndex) || before.trim() === '' || value.trim() === '') { return value; }
     return patchJson(before, value);
   }
 

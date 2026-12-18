@@ -166,13 +166,22 @@ describe('JSON files', () => {
       const text = '[\n  {"id": 1, "o": {"a": 1, "b": null}},\n  {"id": 2, "o": {"a": 2}}\n]\n';
       const panel = await preview('keys.json', text);
       expect(page(panel).nestedOnDemand).toBe(true);
+      // The grid: each object as the file has it, not with every key of its column (null where none)
+      expect(page(panel).rows.map((row: string[]) => row[1])).toEqual(['{"a": 1, "b": null}', '{"a": 2}']);
+      expect(page(panel).nested[1]).toEqual(['{"a": 1, "b": null}', '{"a": 2}']);
       await panel.send({ type: 'cellValue', rowid: 1, columnIndex: 1 });
       // Not DuckDB's {"a":2,"b":null}
       expect(panel.last('cellValue').data).toEqual({ rowid: 1, columnIndex: 1, text: '{"a": 2}', json: '{"a": 2}' });
       await panel.send({ type: 'editCell', rowid: 0, columnIndex: 1, value: '{"a":1}' });
       await panel.send({ type: 'editCell', rowid: 1, columnIndex: 1, value: '{"a":3}' });
       expect(panel.last('error')).toBeUndefined();
+      // As the file now has them (only what changed changed)
+      expect((await panel.fetchPage(0, 10))!.rows.map(row => row[1])).toEqual(['{"a": 1}', '{"a": 3}']);
       expect(await saved(panel, 'keys.json')).toBe('[\n  {"id": 1, "o": {"a": 1}},\n  {"id": 2, "o": {"a": 3}}\n]\n');
+      // Undone: as it was, in the grid and in the file
+      await panel.send({ type: 'undo' });
+      expect((await panel.fetchPage(0, 10))!.rows.map(row => row[1])).toEqual(['{"a": 1}', '{"a": 2}']);
+      expect(await saved(panel, 'keys.json')).toBe('[\n  {"id": 1, "o": {"a": 1}},\n  {"id": 2, "o": {"a": 2}}\n]\n');
     });
 
     it('text in a column of numbers: a string in the file; its numbers stay numbers', async () => {
@@ -292,7 +301,8 @@ describe('JSON files', () => {
 
     it('CSV', async () => {
       const path = await saveAs(await preview('s.json', content), 'csv', 's.csv');
-      expect(readFileSync(path, 'utf8')).toBe(`id,name,o\n1,Ann,"{'x': [1, 2]}"\n2,,\n`);
+      // An object as the file has it, not as DuckDB writes it: a CSV column of JSON when opened again
+      expect(readFileSync(path, 'utf8')).toBe(`id,name,o\n1,Ann,"{""x"": [1, 2]}"\n2,,\n`);
     });
 
     it('Parquet, with the nested types', async () => {
