@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { quoteCsvField, escapeHtml } from '../../src/shared/csvUtils';
+import { quoteCsvField, quotedFields, escapeHtml } from '../../src/shared/csvUtils';
 
 describe('quoteCsvField', () => {
   it('returns plain value unchanged', () => {
@@ -67,5 +67,26 @@ describe('escapeHtml', () => {
 
   it('handles empty string', () => {
     expect(escapeHtml('')).toBe('');
+  });
+});
+
+describe('quotedFields: quotes where none are needed', () => {
+  it('every field quoted: the header and every column (its empty fields too)', () => {
+    expect(quotedFields('"id","name"\r\n"1","Ann"\r\n"2",""\r\n', ',', '"', 2, true)).toEqual({ header: true, columns: ['values', 'all'] });
+  });
+
+  it('only the text columns; quotes needed (a comma, a quote) are not "where none are needed"', () => {
+    expect(quotedFields('id,name,note\n1,"Ann","a, b"\n2,"Bob","say ""hi"""\n', ',', '"', 3, true))
+      .toEqual({ header: false, columns: [undefined, 'values', undefined] });
+  });
+
+  it('none: undefined; a column quoted in some rows only: not quoted', () => {
+    expect(quotedFields('a,b\n1,2\n', ',', '"', 2, true)).toBeUndefined();
+    expect(quotedFields('a,b\n1,"x"\n2,y\n', ',', '"', 2, true)).toBeUndefined();
+  });
+
+  it('only whole records (the sample may be cut); lines before the table and comments left out; no quote character: none', () => {
+    expect(quotedFields('title\n# note\na,b\n"1","x"\n"2","y', ',', '"', 2, true, 1, '#')).toEqual({ header: false, columns: ['values', 'values'] });
+    expect(quotedFields('"a","b"\n"1","x"\n', ',', '', 2, true)).toBeUndefined();
   });
 });

@@ -83,9 +83,16 @@ export class TableExporter {
   }
 
   /** The header line we write ourselves (names as in the file), or '' when COPY writes it. */
-  private ownHeaderLine(delimiter: string, layout: CsvLayout): string {
-    if (!layout.header || !layout.headerNames) { return ''; }
-    return layout.headerNames.map(h => quoteCsvField(h, delimiter)).join(delimiter) + layout.newline;
+  /**
+   * The header line, when not as DuckDB writes it: other names than the
+   * table's, or quoted as the file had it (DuckDB quotes a name whose column
+   * it is told to quote).
+   */
+  private ownHeaderLine(delimiter: string, layout: CsvLayout, headers?: string[]): string {
+    if (!layout.header || (!layout.headerNames && !layout.quoted)) { return ''; }
+    const names = layout.headerNames ?? headers ?? [];
+    const force = !!layout.quoted?.header;
+    return names.map(h => quoteCsvField(h, delimiter, force)).join(delimiter) + layout.newline;
   }
 
   /**
@@ -113,18 +120,27 @@ export class TableExporter {
     // COPY writes an empty string as "" (to tell it from NULL): NULLIF keeps it an empty field
     // A cell whose file text was kept ("1.50") is written with it (see TableManager.keepOriginalText)
     const textOf = this.tableManager.shownTextOf(meta);
+    // A column quoted where it needn't be: forced (as text; its empty fields "" too, if they were)
+    const quoted = (i: number) => layout.quoted?.columns[i];
     const columns = meta.headers
-      .map((h, i) => (meta.columnTypes[i] === 'VARCHAR' ? `NULLIF(${q(h)}, '') AS ${q(h)}`
-        : meta.textColumns?.[i] && textOf ? `${textOf(i, '')} AS ${q(h)}` : q(h)))
+      .map((h, i) => {
+        const text = meta.textColumns?.[i] && textOf ? textOf(i, '') : meta.columnTypes[i] === 'VARCHAR' ? q(h) : `CAST(${q(h)} AS VARCHAR)`;
+        if (quoted(i) === 'all') { return `coalesce(${text}, '') AS ${q(h)}`; }
+        if (quoted(i) === 'values') { return `NULLIF(${text}, '') AS ${q(h)}`; }
+        return meta.columnTypes[i] === 'VARCHAR' ? `NULLIF(${q(h)}, '') AS ${q(h)}`
+          : meta.textColumns?.[i] && textOf ? `${textOf(i, '')} AS ${q(h)}` : q(h);
+      })
       .join(', ');
-    const headerLine = this.ownHeaderLine(delimiter, layout);
+    const forced = meta.headers.filter((_, i) => quoted(i));
+    const forceQuote = forced.length > 0 ? `, FORCE_QUOTE (${forced.map(q).join(', ')})` : '';
+    const headerLine = this.ownHeaderLine(delimiter, layout, meta.headers);
     const prefix = (layout.bom ? BOM : '') + headerLine;
     const copyHeader = layout.header && !headerLine;
     const newline = { '\n': '\\n', '\r\n': '\\r\\n', '\r': '\\r' }[layout.newline];
     const pieces = await this.inPositionOrder(meta, columns, CSV_IN_PIECES_FROM_BYTES);
     const copyTo = async (query: string, path: string, header: boolean) => this.engine.query(
       `COPY (${query}) TO ${literal(path.replace(/\\/g, '/'))} ` +
-      `(FORMAT CSV, HEADER ${header}, DELIMITER ${literal(delimiter)}, QUOTE '"', ESCAPE '"', NEW_LINE ${literal(newline)})`
+      `(FORMAT CSV, HEADER ${header}, DELIMITER ${literal(delimiter)}, QUOTE '"', ESCAPE '"', NEW_LINE ${literal(newline)}${forceQuote})`
     );
     if (!prefix && pieces.length === 1) { await copyTo(pieces[0], tmp, copyHeader); return; }
 
@@ -146,7 +162,7 @@ export class TableExporter {
   /** Reference writer: rows read as text in batches and quoted in JavaScript. */
   private async writeWithJs(meta: TableMeta, write: WriteChunk, delimiter: string, layout: CsvLayout): Promise<void> {
     const nl = layout.newline;
-    const header = !layout.header ? '' : this.ownHeaderLine(delimiter, layout)
+    const header = !layout.header ? '' : this.ownHeaderLine(delimiter, layout, meta.headers)
       || meta.headers.map(h => quoteCsvField(h, delimiter)).join(delimiter) + nl;
     // Each line break is written with what follows it: the last one only if the file had it
     let owed = '';
@@ -160,7 +176,12 @@ export class TableExporter {
       for (let offset = 0; ; offset += JS_WRITER_BATCH_SIZE) {
         const result = await this.engine.query(`SELECT ${columns} FROM ${source} LIMIT ${JS_WRITER_BATCH_SIZE} OFFSET ${offset}`);
         if (result.rows.length === 0) { break; }
-        await lines(result.rows.map(row => row.map(cell => quoteCsvField(cell, delimiter)).join(delimiter)).join(nl) + nl);
+        // A column quoted where it needn't be: quoted (its empty fields too, if they were)
+        const quote = (cell: string, i: number) => {
+          const style = layout.quoted?.columns[i];
+          return quoteCsvField(cell, delimiter, style === 'all' || (style === 'values' && cell !== ''));
+        };
+        await lines(result.rows.map(row => row.map(quote).join(delimiter)).join(nl) + nl);
         if (result.rows.length < JS_WRITER_BATCH_SIZE) { break; }
       }
     } finally {

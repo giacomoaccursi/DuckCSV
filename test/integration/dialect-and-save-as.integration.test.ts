@@ -221,6 +221,29 @@ describe('Save As and CSV dialect', () => {
       await same('crlf-hash.csv', 'id,name\r\n1,#Ann\r\n2,Bob\r\n');
     });
 
+    it('fields quoted where they needn\'t be (every field, or the text columns) stay quoted, with both writers', async () => {
+      await same('quoted-all.csv', '"id","name","city"\r\n"1","Ann","Rome"\r\n"2","Bob",""\r\n');
+      await same('quoted-all-hash.csv', '"id","name","city"\n"1","#Ann","Rome"\n"2","Bob",""\n');
+      await same('quoted-text.csv', 'id,name,city,score\n1,"Ann","Rome",1.50\n2,"Bob","",\n3,"Cy","Bari",2\n');
+      await same('quoted-text-hash.csv', 'id,name,city\n1,"#Ann","Rome"\n2,"Bob",\n');
+    });
+
+    it('a column added to a file quoting every field is quoted too; moved or deleted and put back, its quotes follow it', async () => {
+      const path = join(tmp, 'quoted-columns.csv');
+      writeFileSync(path, '"id","name"\n"1","Ann"\n"2","Bob"\n');
+      const p = await open(path);
+      vi.spyOn(vscode.window as any, 'showInputBox').mockResolvedValueOnce('note');
+      await p.send({ type: 'columnAction', action: 'insertRight', columnIndex: 1 });
+      await edit(p, 0, 2, 'vip');
+      await p.send({ type: 'columnAction', action: 'moveLeft', columnIndex: 2 });
+      await p.send({ type: 'save' });
+      expect(readFileSync(path, 'utf8')).toBe('"id","note","name"\n"1","vip","Ann"\n"2","","Bob"\n');
+      await p.send({ type: 'columnAction', action: 'delete', columnIndex: 0 });
+      await p.send({ type: 'undo' });
+      await p.send({ type: 'save' });
+      expect(readFileSync(path, 'utf8')).toBe('"id","note","name"\n"1","vip","Ann"\n"2","","Bob"\n');
+    });
+
     it('a line break inside a quoted value stays as it was', async () => {
       await same('crlf-inside.csv', 'id,note\r\n1,"two\nlines"\r\n2,x\r\n');
     });
@@ -389,7 +412,8 @@ describe('Save As and CSV dialect', () => {
       expect(p.last('dataPage').data.headers).toEqual(['a,b,c', 'd']);
       await edit(p, 0, 1, '9');
       await p.send({ type: 'save' });
-      expect(readFileSync(path, 'utf8')).toBe('a,b,c;d\n1;9\n3;4\n');
+      // Its header quoted as it was
+      expect(readFileSync(path, 'utf8')).toBe('"a,b,c";"d"\n1;9\n3;4\n');
     });
 
     it('tab-separated files keep tabs', async () => {

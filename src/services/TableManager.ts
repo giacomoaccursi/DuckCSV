@@ -41,7 +41,7 @@ import { needsSafeAlias, withSafeSourcePath } from '../shared/safeSourcePath';
 import { BLOCK_SIZE, CELL_TEXT_LIMIT, NESTED_JSON_LIMIT } from '../shared/constants';
 import { isInternalColumn, INTERNAL_PREFIX, ROW_ID_COLUMN, ROW_POS_COLUMN } from '../shared/internalColumns';
 import { log } from '../shared/log';
-import { quoteCsvField } from '../shared/csvUtils';
+import { QuotedColumn, quoteCsvField, quotedFields } from '../shared/csvUtils';
 
 /** Where a database's table comes from, and whether the grid can show it yet (see openDatabaseTable). */
 export interface DatabaseTableSource {
@@ -163,6 +163,11 @@ export interface CsvLayout {
   empty?: boolean;
   /** The last line has no line break after it (written back the same way). */
   noFinalNewline?: boolean;
+  /**
+   * Fields written between quotes though they needn't be ("Ann"): the
+   * header's names, and by column (see quotedFields). Written back so.
+   */
+  quoted?: { header: boolean; columns: QuotedColumn[] };
 }
 
 /** How a Parquet file was written: saving writes it the same way. */
@@ -315,6 +320,8 @@ export interface ColumnStash {
   originalType: string;
   headerName?: string;
   kept?: string;
+  /** How its fields were quoted (see CsvLayout.quoted). */
+  quoted?: QuotedColumn;
 }
 
 /** Where a column at `index` is after the one at `from` moved to `to`. */
@@ -953,6 +960,9 @@ export class TableManager {
     meta.originalTypes.splice(index, 0, 'VARCHAR');
     meta.columnIds!.splice(index, 0, columnId);
     meta.layout?.headerNames?.splice(index, 0, name);
+    // In a file quoting every field, quoted too (its empty fields "" as well)
+    const quoted = meta.layout?.quoted?.columns;
+    quoted?.splice(index, 0, quoted.every(style => style) ? 'all' : undefined);
     this.columnsChanged(meta, old => (old >= index ? old + 1 : old));
     await this.settleJsonTables();
     return columnId;
@@ -980,6 +990,7 @@ export class TableManager {
     move(meta.originalTypes);
     move(meta.columnIds);
     move(meta.layout?.headerNames);
+    move(meta.layout?.quoted?.columns);
     this.columnsChanged(meta, old => movedIndex(old, from, to));
   }
 
@@ -998,10 +1009,11 @@ export class TableManager {
     if (kept) { await this.engine.query(`ALTER TABLE ${quoted} DROP COLUMN ${this.q(kept)}`); }
     const removed: ColumnStash = {
       table: stash, name, id: meta.columnIds![index], type: meta.columnTypes[index], originalType: meta.originalTypes[index],
-      headerName: meta.layout?.headerNames?.[index], kept,
+      headerName: meta.layout?.headerNames?.[index], kept, quoted: meta.layout?.quoted?.columns[index],
     };
     for (const list of [meta.headers, meta.columnTypes, meta.originalTypes, meta.columnIds!]) { list.splice(index, 1); }
     meta.layout?.headerNames?.splice(index, 1);
+    meta.layout?.quoted?.columns.splice(index, 1);
     this.columnsChanged(meta, old => (old === index ? undefined : old > index ? old - 1 : old));
     await this.settleJsonTables();
     return removed;
@@ -1022,6 +1034,7 @@ export class TableManager {
     meta.originalTypes.splice(index, 0, stash.originalType);
     meta.columnIds!.splice(index, 0, stash.id);
     if (meta.layout?.headerNames) { meta.layout.headerNames.splice(index, 0, stash.headerName ?? stash.name); }
+    meta.layout?.quoted?.columns.splice(index, 0, stash.quoted);
     this.columnsChanged(meta, old => (old >= index ? old + 1 : old));
     if (stash.kept) { meta.textColumns = { ...meta.textColumns, [index]: stash.kept }; }
     await this.settleJsonTables();
@@ -1338,6 +1351,10 @@ export class TableManager {
       ?? (lf > 0 && text[lf - 1] === '\r' ? '\r\n' : lf < 0 && text.includes('\r') ? '\r' : '\n');
     const layout: CsvLayout = { newline, bom, header: dialect?.header ?? true, empty: size === 0 || undefined };
     if (size > 0 && last !== 0x0a && last !== 0x0d) { layout.noFinalNewline = true; }
+    // Quotes where none are needed ("1","Ann"): kept (the whole file, if it is all in the sample)
+    const sample = start.length === size ? text + (layout.noFinalNewline ? '\n' : '') : text;
+    const quoted = dialect && quotedFields(sample, dialect.delimiter, dialect.quote, headers.length, layout.header, dialect.skipRows, dialect.comment);
+    if (quoted) { layout.quoted = quoted; }
     if (!layout.header || layout.empty || !dialect) { return layout; }
 
     // The first record as written (quotes resolved): DuckDB renames duplicate and empty names
