@@ -2353,7 +2353,8 @@ export class TableManager {
     // Lists, structs and maps keep their type (a Parquet file would lose its
     // structure): the value is read as DuckDB writes it or as JSON, or refused
     if (isNestedType(types[columnIndex])) {
-      await this.updateNestedCell(quoted, colName, idCol, rowid, value, types[columnIndex], headers[columnIndex]);
+      const where = meta?.format === 'json' ? 'add it in the tree' : meta?.format === 'parquet' ? 'a Parquet file keeps its columns\' types (Save As CSV to change them)' : undefined;
+      await this.updateNestedCell(quoted, colName, idCol, rowid, value, types[columnIndex], headers[columnIndex], where);
       if (movesRowsOnUpdate(types[columnIndex])) {
         // The row moved and changed rowid: read pages by position, rebuild the view
         if (meta) { meta.inOrder = false; }
@@ -2415,8 +2416,9 @@ export class TableManager {
    * {'name': 'Ann'}, {a=1} for a map) or as JSON ({"name": "Ann"}). A value that
    * is neither is refused: the column never turns into text.
    */
+  /** `whereElse`: where a key the column hasn't got can be added instead. */
   private async updateNestedCell(
-    table: string, col: string, idCol: string, rowid: number, value: string, type: string, name: string
+    table: string, col: string, idCol: string, rowid: number, value: string, type: string, name: string, whereElse?: string
   ): Promise<void> {
     if (value === '') {
       await this.engine.query(`UPDATE ${table} SET ${col} = NULL WHERE ${idCol} = ${rowid}`);
@@ -2429,6 +2431,8 @@ export class TableManager {
     for (const reading of readings) {
       const fits = await this.engine.query(`SELECT ${reading} IS NOT NULL`).then(r => r.rows[0][0] === 'true', () => false);
       if (fits) {
+        // Read as JSON, keys the column hasn't got are dropped: refused instead of lost
+        if (json) { await this.refuseLostKeys(value, reading, type, name, whereElse); }
         await this.engine.query(`UPDATE ${table} SET ${col} = ${reading} WHERE ${idCol} = ${rowid}`);
         return;
       }
@@ -2438,6 +2442,21 @@ export class TableManager {
     throw new Error(
       `"${value.length > 60 ? value.slice(0, 60) + '…' : value}" is not a ${kind} that fits column "${name}" (${type}). ` +
       `Write it like ${example}${json ? ', or as JSON' : ''}.`
+    );
+  }
+
+  /** A value typed as JSON whose keys `reading` (into column `name` of `type`) would drop: refused, saying which. */
+  private async refuseLostKeys(value: string, reading: string, type: string, name: string, whereElse?: string): Promise<void> {
+    let typed: unknown;
+    try { typed = JSON.parse(value); } catch { return; }
+    const stored = (await this.engine.query(`SELECT CAST(to_json(${reading}) AS VARCHAR)`)).rows[0]?.[0];
+    if (stored === undefined) { return; }
+    const lost = lostKeys(typed, JSON.parse(stored));
+    if (lost.length === 0) { return; }
+    const keys = lost.slice(0, 5).map(key => `"${key}"`).join(', ') + (lost.length > 5 ? '…' : '');
+    throw new Error(
+      `Column "${name}" has no ${lost.length === 1 ? 'key' : 'keys'} ${keys} (its type is ${type.length > 120 ? type.slice(0, 120) + '…' : type}): ` +
+      `${lost.length === 1 ? 'it' : 'they'} would be lost. ${whereElse ? `To add ${lost.length === 1 ? 'it' : 'them'}, ${whereElse}.` : ''}`.trimEnd()
     );
   }
 
@@ -3348,4 +3367,24 @@ function runsOf(ids: number[]): number {
     if (i === 0 || sorted[i] !== sorted[i - 1] + 1) { runs++; }
   }
   return runs;
+}
+
+/**
+ * The keys of `typed` (a value typed as JSON) not in `stored` (the same
+ * value as its column kept it): dropped, as paths (client.vip, rows[0].x).
+ * Keys are matched ignoring case, as DuckDB matches them.
+ */
+export function lostKeys(typed: unknown, stored: unknown, path = ''): string[] {
+  if (Array.isArray(typed)) {
+    if (!Array.isArray(stored)) { return []; }
+    return typed.flatMap((item, i) => i < stored.length ? lostKeys(item, stored[i], `${path}[${i}]`) : []);
+  }
+  if (!typed || typeof typed !== 'object') { return []; }
+  if (!stored || typeof stored !== 'object' || Array.isArray(stored)) { return []; }
+  const kept = new Map(Object.keys(stored).map(key => [key.toLowerCase(), key]));
+  return Object.entries(typed as Record<string, unknown>).flatMap(([key, value]) => {
+    const at = path ? `${path}.${key}` : key;
+    const match = kept.get(key.toLowerCase());
+    return match === undefined ? [at] : lostKeys(value, (stored as Record<string, unknown>)[match], at);
+  });
 }

@@ -156,6 +156,9 @@ describe('JSON files', () => {
       expect(page(panel).headers).toEqual(['id', 'client']);
       await panel.send({ type: 'editCell', rowid: 0, columnIndex: 1, value: '{"name":"Anna","tags":["a","b","c"],"score":1.5}' });
       expect(panel.last('error')).toBeUndefined();
+      // A key its column hasn't got: refused, not dropped
+      await panel.send({ type: 'editCell', rowid: 0, columnIndex: 1, value: '{"name":"Anna","tags":["a"],"score":1.5,"vip":true}' });
+      expect(panel.last('error').message).toMatch(/^Column "client" has no key "vip" \(its type is STRUCT\(.*\)\): it would be lost\. To add it, add it in the tree\.$/);
       expect(await saved(panel, 'nested.json')).toBe(nested.replace('"Ann"', '"Anna"').replace('["a", "b"]', '["a", "b", "c"]'));
     });
 

@@ -96,6 +96,15 @@ describe('Parquet files', () => {
     expect((await engine.query(`SELECT id FROM read_parquet('${sqlPath(path)}') LIMIT 2`)).rows).toEqual([['0'], ['42']]);
   });
 
+  it('a nested value with a key its column hasn\'t got is refused, not saved without it', async () => {
+    const path = join(tmp, 'nested.parquet');
+    await engine.query(`COPY (SELECT 1 AS id, {'name': 'Ann', 'tags': ['a']} AS client) TO '${sqlPath(path)}' (FORMAT PARQUET)`);
+    const p = await open(path);
+    expect(await edit(p, 0, 1, '{"name":"Anna","tags":["a"],"extra":{"x":1}}'))
+      .toMatch(/^Column "client" has no key "extra" .*: it would be lost\. To add it, a Parquet file keeps its columns' types \(Save As CSV to change them\)\.$/);
+    expect(await edit(p, 0, 1, '{"name":"Anna","tags":["a","b"]}')).toBeUndefined();
+  });
+
   it('Save keeps the compression, the row groups and the key-value metadata', async () => {
     const path = await parquet();
     const before = await fileMeta(path);
