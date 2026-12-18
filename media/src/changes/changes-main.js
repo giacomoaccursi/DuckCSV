@@ -1,9 +1,11 @@
 /**
- * The changes view of a large text file (see ChangesPanel): the file on
- * disk next to what Save would write. Only the rows in sight are drawn,
- * and only their lines' texts asked for: a file of millions of lines, or
- * of a few very long ones, opens at once. F7 / Shift+F7 go from change to
- * change; a folded run of lines the same opens with a click.
+ * The changes view (see ChangesPanel): the file on disk next to what Save
+ * would write — a large text file's lines, a Parquet file's rows of cells.
+ * Only the rows in sight are drawn (a table's: only its columns in sight),
+ * and only what they show asked for: a file of millions of lines, of a few
+ * very long ones, or of hundreds of columns opens at once. F7 / Shift+F7
+ * go from change to change (and to what changed in it, far across); a
+ * folded run of lines the same opens with a click.
  */
 
 import {
@@ -112,13 +114,17 @@ function show(diff) {
   const stats = [];
   if (lines) { stats.push(`${diff.table ? 'Rows' : 'Lines'}: ${lines}`); }
   if (diff.table) {
-    const before = new Set(diff.table.columns.a.map(c => c.name));
-    const after = new Set(diff.table.columns.b.map(c => c.name));
+    const { a, b } = diff.table.columns;
+    const before = new Map(a.map(c => [c.name, c.type]));
+    const after = new Set(b.map(c => c.name));
     const columns = counted({
-      added: diff.table.columns.b.filter(c => !before.has(c.name)).length,
-      removed: diff.table.columns.a.filter(c => !after.has(c.name)).length,
+      added: b.filter(c => !before.has(c.name)).length,
+      removed: a.filter(c => !after.has(c.name)).length,
+      'with a new type': b.filter(c => before.has(c.name) && before.get(c.name) !== c.type).length,
     });
-    if (columns) { stats.push(`Columns: ${columns}`); }
+    // Only their order changed: Save writes them so
+    const moved = !columns && !sameColumns(diff.table);
+    if (columns || moved) { stats.push(`Columns: ${columns || 'moved'}`); }
   }
   el.stats.textContent = stats.length === 0 ? 'No differences' : stats.join(' · ');
   el.only.classList.toggle('hidden', !diff.table);

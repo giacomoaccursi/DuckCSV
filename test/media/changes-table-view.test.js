@@ -83,4 +83,15 @@ describe('The changes view of a Parquet file', () => {
     expect(state).toEqual({ onlyChanged: true });
     expect([...document.querySelectorAll('.cv-pane[data-side=b] .cv-col')].map(c => c.firstChild.textContent.trim())).toEqual(['c0', 'c1']);
   });
+
+  it('what happened to the columns, in the counts: added, removed, a new type; only moved', () => {
+    const before = [{ name: 'id', type: 'BIGINT' }, { name: 'age', type: 'INTEGER' }, { name: 'old', type: 'VARCHAR' }];
+    const after = [{ name: 'id', type: 'BIGINT' }, { name: 'age', type: 'VARCHAR' }, { name: 'note', type: 'VARCHAR' }, { name: 'more', type: 'VARCHAR' }];
+    post({ ...diff, changes: [], table: { columns: { a: before, b: after }, changedColumns: [], changedIn: {} } });
+    expect(document.getElementById('cvStats').textContent).toBe('Columns: 2 added, 1 removed, 1 with a new type');
+    post({ ...diff, changes: [], table: { columns: { a: before, b: [before[1], before[0], before[2]] }, changedColumns: [], changedIn: {} } });
+    expect(document.getElementById('cvStats').textContent).toBe('Columns: moved');
+    post({ ...diff, changes: [], table: { columns: { a: before, b: before }, changedColumns: [], changedIn: {} } });
+    expect(document.getElementById('cvStats').textContent).toBe('No differences');
+  });
 });
