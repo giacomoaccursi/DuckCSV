@@ -97,6 +97,20 @@ describe('CSV columns of JSON', () => {
     expect((await panel.fetchPage(0, 10))!.rows[1][1]).toBe(ROWS[1][1]);
   });
 
+  it('the inspector gets each cell\'s own JSON: no key it hasn\'t got; a key removed (null) is gone', async () => {
+    const { panel, path } = await open('n.csv', 'id,o\n1,"{""a"": 1, ""b"": null}"\n2,"{""a"": 2}"\n');
+    const data = panel.last('dataPage').data;
+    expect(data.columnTypes[1]).toMatch(/^STRUCT\(a UBIGINT, b JSON\)$/);
+    // Not DuckDB's {"a":2,"b":null}: the second row has no "b"
+    expect(data.nested[1]).toEqual(['{"a": 1, "b": null}', '{"a": 2}']);
+    await panel.send({ type: 'cellValue', rowid: 1, columnIndex: 1 });
+    expect(panel.last('cellValue').data.json).toBe('{"a": 2}');
+    await panel.send({ type: 'editCell', rowid: 0, columnIndex: 1, value: '{"a":1}' });
+    expect(panel.last('cellEditConfirm').data.nested).toBe('{"a": 1}');
+    await panel.send({ type: 'save' });
+    expect(readFileSync(path, 'utf8')).toBe('id,o\n1,"{""a"": 1}"\n2,"{""a"": 2}"\n');
+  });
+
   it('a key the column hasn\'t got widens it: nothing typed is dropped', async () => {
     const { panel, path } = await open('o.csv', CSV);
     await panel.send({ type: 'editCell', rowid: 2, columnIndex: 1, value: '{"cliente": {"nome": "Sara", "eta": 41}, "vip": true}' });

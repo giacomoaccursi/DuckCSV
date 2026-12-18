@@ -388,6 +388,11 @@ export class JsonPreview {
     this.onChange(this.dirty);
   }
 
+  /** The JSON text of the value at `path` as the file has it (undefined: none there, or too large to edit). */
+  valueAt(path: JsonPath): Promise<string | undefined> {
+    return this.inTurn(() => this.document().valueText(path, EDIT_MAX)).catch(() => undefined);
+  }
+
   /** Write the file with its changes to `target` (a copy: the changes stay to save in the file). */
   saveCopy(target: string): Promise<void> {
     return this.inTurn(() => this.document().save(target));

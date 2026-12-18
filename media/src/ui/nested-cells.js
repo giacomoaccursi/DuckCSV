@@ -36,7 +36,8 @@ export function inspectCell(td, { canEdit }) {
   const columnIndex = parseInt(td.dataset.columnIndex, 10);
   const rowid = parseInt(td.dataset.rowid, 10);
   const open = (value) => showValue({ rowIndex, columnIndex, rowid, canEdit, ...value });
-  const parsed = td.dataset.truncated ? undefined : parseNested(getDataWindow()?.getNested?.(rowIndex, columnIndex));
+  // A JSON file's table: its value as the file has it (the page's has every key of its column)
+  const parsed = td.dataset.truncated || state.nestedOnDemand ? undefined : parseNested(getDataWindow()?.getNested?.(rowIndex, columnIndex));
   if (parsed) {
     open({ json: JSON.stringify(parsed.value) });
   } else {

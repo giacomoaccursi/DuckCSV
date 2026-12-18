@@ -180,6 +180,8 @@ export class CsvPreviewPanel extends BasePanel {
       searchTerm: this.viewState.searchTerm,
       isDirty: this.isDirty,
       tableName: this.tableName,
+      // A JSON file: a nested value is read from the file when inspected (see 'cellValue')
+      nestedOnDemand: this.json ? true : undefined,
     };
   }
 
@@ -238,6 +240,16 @@ export class CsvPreviewPanel extends BasePanel {
         case 'columnAction':
           this.postError(new Error("The columns of a JSON file's table are its keys: rename or remove them in the tree."));
           return true;
+        case 'cellValue': {
+          // A nested value of the file's table, as the file has it: DuckDB's has every key
+          // of its column, null where an item has none (shown, then written back, as null)
+          const types = this.tableManager.getTableMeta(this.tableName)?.columnTypes ?? [];
+          if (!this.jsonTable || this.inlineQuery.isActive() || !isNestedType(types[message.columnIndex])) { break; }
+          const text = await this.rowPath(message.rowid, message.columnIndex).then(path => json.valueAt(path), () => undefined);
+          if (text === undefined) { break; }
+          this.postMessage({ type: 'cellValue', data: { rowid: message.rowid, columnIndex: message.columnIndex, text, json: text } });
+          return true;
+        }
         case 'jsonShowRow':
           try {
             this.postMessage({ type: 'jsonRevealPath', path: await this.rowPath(message.rowid, message.columnIndex) });
@@ -679,6 +691,11 @@ export class CsvPreviewPanel extends BasePanel {
     const meta = this.tableManager.getTableMeta(this.tableName)!;
     const type = (meta.columnTypes[columnIndex] ?? '').toUpperCase();
     if (isNestedType(type)) {
+      // As typed, if JSON (the inspector's): what DuckDB keeps has every key of its column, null where none was
+      try {
+        JSON.parse(typed);
+        return typed.trim();
+      } catch { /* DuckDB's own way of writing it: as DuckDB read it */ }
       const json = await this.tableManager.getCellJson(this.tableName, rowid, columnIndex);
       return json ? json : 'null';
     }

@@ -113,6 +113,7 @@ export function applyDataPage(data, { setOriginalHeaders = false, trackDirty = t
   state.filters = data.filters;
   state.searchTerm = data.searchTerm;
   state.isDirty = trackDirty ? data.isDirty : false;
+  state.nestedOnDemand = !!data.nestedOnDemand;
 
   // Enable/disable save button based on dirty state
   const saveBtn = document.getElementById('saveBtn');

@@ -137,6 +137,15 @@ describe('Long values in the grid', () => {
     expect(document.querySelector('.nested-inspector')).not.toBeNull();
   });
 
+  it("a JSON file's table: even a small nested value is asked for (the page's is DuckDB's, with keys its item hasn't got)", () => {
+    show({ nestedOnDemand: true });
+    mods.cells.inspectCell(cell(11, 2), { canEdit: true });
+    expect(sent.at(-1)).toEqual({ type: 'cellValue', rowid: 11, columnIndex: 2 });
+    expect(document.querySelector('.nested-inspector')).toBeNull();
+    mods.cells.onCellValue({ rowid: 11, columnIndex: 2, text: '{"k": "v"}', json: '{"k": "v"}' });
+    expect(document.querySelector('.nested-inspector')).not.toBeNull();
+  });
+
   it('an answer nobody asked for (or a second one) opens nothing', () => {
     show();
     mods.cells.onCellValue({ rowid: 10, columnIndex: 1, text: 'x' });

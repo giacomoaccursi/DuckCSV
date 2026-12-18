@@ -162,6 +162,19 @@ describe('JSON files', () => {
       expect(await saved(panel, 'nested.json')).toBe(nested.replace('"Ann"', '"Anna"').replace('["a", "b"]', '["a", "b", "c"]'));
     });
 
+    it('a nested value inspected as the file has it (no key its item hasn\'t got); a key removed (null) is gone from the file', async () => {
+      const text = '[\n  {"id": 1, "o": {"a": 1, "b": null}},\n  {"id": 2, "o": {"a": 2}}\n]\n';
+      const panel = await preview('keys.json', text);
+      expect(page(panel).nestedOnDemand).toBe(true);
+      await panel.send({ type: 'cellValue', rowid: 1, columnIndex: 1 });
+      // Not DuckDB's {"a":2,"b":null}
+      expect(panel.last('cellValue').data).toEqual({ rowid: 1, columnIndex: 1, text: '{"a": 2}', json: '{"a": 2}' });
+      await panel.send({ type: 'editCell', rowid: 0, columnIndex: 1, value: '{"a":1}' });
+      await panel.send({ type: 'editCell', rowid: 1, columnIndex: 1, value: '{"a":3}' });
+      expect(panel.last('error')).toBeUndefined();
+      expect(await saved(panel, 'keys.json')).toBe('[\n  {"id": 1, "o": {"a": 1}},\n  {"id": 2, "o": {"a": 3}}\n]\n');
+    });
+
     it('text in a column of numbers: a string in the file; its numbers stay numbers', async () => {
       const panel = await preview('people.json', list);
       await panel.send({ type: 'editCell', rowid: 0, columnIndex: 0, value: 'A-1' });

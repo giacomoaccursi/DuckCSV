@@ -1980,7 +1980,7 @@ export class TableManager {
       const count = Math.min(chunk, limit - from);
       let result: { rows: string[][]; nestedColumns: number[] };
       try {
-        result = await this.queryPageRows(columns, json => build(json, from, count));
+        result = await this.queryPageRows(columns, json => build(json, from, count), this.keptJsonOf(this.tables.get(tableName)));
       } catch (err: unknown) {
         const first = err instanceof Error ? err.message.split('\n')[0] : '';
         if (!/out of memory/i.test(first) || count === 1) { throw err; }
@@ -1997,14 +1997,19 @@ export class TableManager {
   }
 
   private async queryPageRows(
-    nestedColumns: number[], build: (json: (headers: string[], qualifier: string) => string) => string
+    nestedColumns: number[], build: (json: (headers: string[], qualifier: string) => string) => string,
+    keptJson: (index: number) => string | undefined = () => undefined
   ): Promise<{ rows: string[][]; nestedColumns: number[] }> {
     const json = (columns: number[]) => (headers: string[], qualifier: string) =>
       columns.map(i => {
+        const at = qualifier ? qualifier + '.' : '';
+        // A CSV's column of JSON: each cell's own JSON, as written
+        const kept = keptJson(i);
+        if (kept) { return `, CASE WHEN length(${at}${this.q(kept)}) <= ${NESTED_JSON_LIMIT} THEN NULLIF(trim(${at}${this.q(kept)}), '') END`; }
         // Only small values: a large one is read on demand (getCellValue). Its
         // text length decides — to_json of a large value takes GBs (a page of
         // whole API payloads ran DuckDB out of memory), its text doesn't
-        const column = `${qualifier ? qualifier + '.' : ''}${this.q(headers[i])}`;
+        const column = `${at}${this.q(headers[i])}`;
         return `, CASE WHEN length(CAST(${column} AS VARCHAR)) <= ${NESTED_JSON_LIMIT} THEN CAST(to_json(${column}) AS VARCHAR) END`;
       }).join('');
     if (nestedColumns.length === 0) { return { rows: (await this.engine.query(build(json([])))).rows, nestedColumns }; }
@@ -2460,13 +2465,25 @@ export class TableManager {
     );
   }
 
+  /**
+   * The hidden column with the text of a CSV's column of JSON (by index):
+   * its cells' JSON as written. DuckDB's own has every key of the column,
+   * null where a cell has none: the inspector showed (and wrote back) keys
+   * that weren't there, and a key removed still there.
+   */
+  private keptJsonOf(meta: TableMeta | undefined): (index: number) => string | undefined {
+    return index => (meta && this.isJsonColumn(meta, index) ? meta.textColumns?.[index] : undefined);
+  }
+
   /** JSON of one nested cell, for display ('' for NULL); undefined if it can't be made. */
   async getCellJson(tableName: string, rowid: number, columnIndex: number): Promise<string | undefined> {
     const meta = this.tables.get(tableName);
     const headers = meta ? meta.headers : await this.getHeaders(tableName);
     if (columnIndex < 0 || columnIndex >= headers.length || !(await this.jsonUsable())) { return undefined; }
+    const kept = this.keptJsonOf(meta)(columnIndex);
+    const value = kept ? `NULLIF(trim(${this.q(kept)}), '')` : `CAST(to_json(${this.q(headers[columnIndex])}) AS VARCHAR)`;
     const r = await this.engine.query(
-      `SELECT CAST(to_json(${this.q(headers[columnIndex])}) AS VARCHAR) FROM ${this.q(tableName)} WHERE ${this.idColumn(meta)} = ${rowid}`
+      `SELECT ${value} FROM ${this.q(tableName)} WHERE ${this.idColumn(meta)} = ${rowid}`
     );
     return r.rows[0]?.[0] ?? undefined;
   }
@@ -2483,7 +2500,9 @@ export class TableManager {
     const types = meta ? meta.columnTypes : await this.getColumnTypes(tableName);
     const col = this.q(headers[columnIndex]);
     const withJson = isNestedType(types[columnIndex]) && await this.jsonUsable();
-    const values = `${this.cellTextSql(meta, headers, columnIndex)}, ${col} IS NULL${withJson ? `, CAST(to_json(${col}) AS VARCHAR)` : ''}`;
+    const kept = this.keptJsonOf(meta)(columnIndex);
+    const jsonOf = kept ? `NULLIF(trim(${this.q(kept)}), '')` : `CAST(to_json(${col}) AS VARCHAR)`;
+    const values = `${this.cellTextSql(meta, headers, columnIndex)}, ${col} IS NULL${withJson ? `, ${jsonOf}` : ''}`;
     const row = `${this.q(tableName)} WHERE ${this.ridExpr(meta)} = ${rowid}`;
     // A row picked by id stays tied to its block of 2048 rows: the JSON of a
     // nested value went through the whole block's (0.4–1 s for a cell of the

@@ -74,6 +74,8 @@ export interface DataPagePayload {
   searchTerm: string;
   isDirty: boolean;
   isQueryResult?: boolean;
+  /** Nested values are read when inspected (a JSON file's: the page's are DuckDB's, see CsvPreviewPanel) */
+  nestedOnDemand?: boolean;
   /** Inline query results: per column, whether its cells can be edited (undefined = table mode). */
   editableColumns?: boolean[];
   tableName?: string;

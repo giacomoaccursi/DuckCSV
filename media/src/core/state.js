@@ -34,6 +34,8 @@ export const state = {
   filters: {},
   searchTerm: '',
   isDirty: false,
+  /** Nested values are asked for when inspected (a JSON file's table: the page's are DuckDB's). */
+  nestedOnDemand: false,
   columnValues: null,
   colorColumnsEnabled: false,
   // Column widths by scope (widthScope), then column name: see ui/column-widths.js
