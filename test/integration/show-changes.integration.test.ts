@@ -1,9 +1,9 @@
 /**
  * Integration tests: the Changes button — shown while a file has changes not
- * saved, and VS Code's diff of the file on disk next to what Save would
- * write (a CSV file's in its own encoding, a JSON file's from its tree);
- * past what VS Code's diff can show (a file too large, a line too long),
- * our own view of the lines changed, which reads only the lines asked for.
+ * saved — and the Changes view: the file on disk next to what Save would
+ * write (a CSV file's in its own encoding, a JSON file's from its tree, a
+ * Parquet file's row by row), only the lines asked for read; its changes
+ * put back one by one, or all of them discarded.
  *
  * Real CsvPreviewPanel (fake webview) + real DuckDB.
  */
@@ -19,7 +19,6 @@ import { FakeWebviewPanel, fakeMemento, installFakePanels } from '../helpers/fak
 import { DuckDbEngine } from '../../src/services/DuckDbEngine';
 import { QueryHistoryService } from '../../src/services/QueryHistoryService';
 import { CsvPreviewPanel } from '../../src/panels/CsvPreviewPanel';
-import { compareLimits, comparedText } from '../../src/panels/compareDocuments';
 import { encodeCp1252 } from '../../src/shared/textEncoding';
 
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
@@ -63,15 +62,9 @@ describe('Changes', () => {
     return panel;
   }
 
-  /** The texts of the last diff opened: on disk, not saved; and its title. */
-  function lastDiff(): { saved: string | undefined; now: string | undefined; title: string; left: vscode.Uri; right: vscode.Uri } {
-    const [left, right, title] = diffs[diffs.length - 1] as [vscode.Uri, vscode.Uri, string];
-    return { saved: comparedText(left), now: comparedText(right), title, left, right };
-  }
-
   const CSV = 'id,name,city\n1,Ann,Rome\n2,Bob,Bari\n';
 
-  /** A CSV file's (or a large file's) changes view. */
+  /** The changes view. */
   const ownView = () => created.find(p => p.viewType === 'duckcsvChanges')!;
   const ready = new WeakSet<FakeWebviewPanel>();
   /** What the changes view shows: its two texts (every line read) and its diff. */
@@ -95,7 +88,7 @@ describe('Changes', () => {
     // Said once, not for each change
     expect(panel.ofType('dirty')).toHaveLength(1);
 
-    // In our own view, at any size (its changes can be put back there one by one)
+    // In our own view (never VS Code's diff: its changes can be put back there one by one)
     await panel.send({ type: 'showChanges' });
     expect(panel.last('error')).toBeUndefined();
     expect(diffs).toHaveLength(0);
@@ -152,8 +145,12 @@ describe('Changes', () => {
     expect(panel.last('dirty')).toEqual({ type: 'dirty', dirty: true, comparable: true });
 
     await panel.send({ type: 'showChanges' });
-    expect(lastDiff().saved).toBe(pretty);
-    expect(lastDiff().now).toBe(pretty.replace('"qty": 2', '"qty": 20'));
+    expect(diffs).toHaveLength(0);
+    const shown = await viewed();
+    expect(shown.diff).toMatchObject({ revertable: true, changes: [[3, 4, 3, 4]] });
+    expect(shown.diff.header).toBeUndefined();
+    expect(shown.saved).toBe(pretty);
+    expect(shown.now).toBe(pretty.replace('"qty": 2', '"qty": 20'));
 
     await panel.send({ type: 'undo' });
     expect(panel.last('dirty')).toEqual({ type: 'dirty', dirty: false, comparable: true });
@@ -221,14 +218,10 @@ describe('Changes', () => {
     });
   });
 
-  describe('past what VS Code can show: our own view', () => {
-    const limits = { ...compareLimits };
-    afterEach(() => { Object.assign(compareLimits, limits); });
-
+  describe('only the lines asked for read; a long line in part', () => {
     const changesView = () => created.find(p => p.viewType === 'duckcsvChanges');
 
-    it('a large CSV file: its lines changed, the first line kept in sight, only the lines asked for read', async () => {
-      compareLimits.size = 0;
+    it('a CSV file: its lines changed, the first line kept in sight, only the lines asked for read', async () => {
       const { panel } = await open('people.csv', CSV);
       await panel.send({ type: 'editCell', rowid: 1, columnIndex: 1, value: 'Robert' });
       await panel.send({ type: 'showChanges' });
@@ -265,7 +258,6 @@ describe('Changes', () => {
     });
 
     it('compared again: its old copy removed; closed: its copy removed', async () => {
-      compareLimits.size = 0;
       const made: string[] = [];
       const { panel } = await open('people.csv', CSV);
       await panel.send({ type: 'editCell', rowid: 1, columnIndex: 1, value: 'Robert' });
@@ -286,7 +278,6 @@ describe('Changes', () => {
     });
 
     it('a JSON file with a line too long (minified): the piece of it around what changed', async () => {
-      compareLimits.line = 100;
       const items = Array.from({ length: 2000 }, (_, i) => `{"id":${i},"qty":${i % 7}}`);
       const minified = `[${items.join(',')}]`;
       const { panel } = await open('orders.json', minified);
@@ -342,23 +333,17 @@ describe('Changes', () => {
     });
 
     it('from the Changes view: its preview asks, discards, and the view closes', async () => {
-      const limits = { ...compareLimits };
-      compareLimits.size = 0;
-      try {
-        const { panel } = await open('people.csv', CSV);
-        await panel.send({ type: 'editCell', rowid: 1, columnIndex: 1, value: 'Robert' });
-        await panel.send({ type: 'showChanges' });
-        const view = created.find(p => p.viewType === 'duckcsvChanges')!;
-        await view.send({ type: 'ready' });
-        asked().mockResolvedValueOnce('Discard Changes');
-        await view.send({ type: 'discard' });
-        await vi.waitFor(() => expect(view.disposed).toBe(true));
-        // Read again from disk (the view closed first: nothing left to compare)
-        await vi.waitFor(() => expect(panel.last('dirty')).toEqual({ type: 'dirty', dirty: false, comparable: true }));
-        await vi.waitFor(async () => expect((await panel.fetchPage(0, 10))!.rows.map(r => r[1])).toEqual(['Ann', 'Bob']));
-      } finally {
-        Object.assign(compareLimits, limits);
-      }
+      const { panel } = await open('people.csv', CSV);
+      await panel.send({ type: 'editCell', rowid: 1, columnIndex: 1, value: 'Robert' });
+      await panel.send({ type: 'showChanges' });
+      const view = created.find(p => p.viewType === 'duckcsvChanges')!;
+      await view.send({ type: 'ready' });
+      asked().mockResolvedValueOnce('Discard Changes');
+      await view.send({ type: 'discard' });
+      await vi.waitFor(() => expect(view.disposed).toBe(true));
+      // Read again from disk (the view closed first: nothing left to compare)
+      await vi.waitFor(() => expect(panel.last('dirty')).toEqual({ type: 'dirty', dirty: false, comparable: true }));
+      await vi.waitFor(async () => expect((await panel.fetchPage(0, 10))!.rows.map(r => r[1])).toEqual(['Ann', 'Bob']));
     });
   });
 
@@ -441,19 +426,60 @@ describe('Changes', () => {
       expect(saved[2][2]).toBe("{'x': 2, 'tags': [a, b]}");
     });
 
-    it("a JSON file's changes: not one by one (yet)", async () => {
-      const limits = { ...compareLimits };
-      compareLimits.size = 0;
-      try {
-        const { panel } = await open('shop.json', '{"a": 1}');
-        await panel.send({ type: 'jsonEdit', requestId: 1, op: 'set', path: ['a'], value: '2' });
-        await panel.send({ type: 'showChanges' });
-        const view = ownView();
-        await view.send({ type: 'ready' });
-        expect(view.last('diff').revertable).toBeUndefined();
-      } finally {
-        Object.assign(compareLimits, limits);
+    /** The values of a JSON file's root object, as its tree reads them now. */
+    async function tree(panel: FakeWebviewPanel): Promise<Record<string, string | undefined>> {
+      await panel.send({ type: 'jsonRead', requestId: 77, reads: [{ path: [], from: 0, limit: 50 }] });
+      const nodes: any[] = panel.last('jsonRead').results[0].nodes;
+      return Object.fromEntries(nodes.map(n => [n.key, n.value ?? `${n.kind}:${n.count}`]));
+    }
+
+    it('a JSON file: a value, an item removed, a key added, each put back as the file has it; one undo step each', async () => {
+      const text = '{\n  "name": "shop",\n  "port": 8080,\n  "tags": [\n    "a",\n    "b",\n    "c"\n  ],\n  "owner": {\n    "age": 41\n  },\n  "rate": 1.50\n}\n';
+      const { panel, path } = await open('shop.json', text);
+      await panel.send({ type: 'jsonEdit', requestId: 1, op: 'set', path: ['port'], value: '9090' });
+      await panel.send({ type: 'jsonEdit', requestId: 2, op: 'remove', path: ['tags', 1] });
+      await panel.send({ type: 'jsonEdit', requestId: 3, op: 'insert', path: ['owner'], key: 'city', value: '"Rome"' });
+      await panel.send({ type: 'jsonEdit', requestId: 4, op: 'set', path: ['rate'], value: '2' });
+      await panel.send({ type: 'showChanges' });
+      const shown = await viewed();
+      expect(shown.diff).toMatchObject({ revertable: true });
+      expect(shown.diff.changes).toHaveLength(4);
+
+      let diff = await revert(0);
+      expect(diff.changes).toHaveLength(3);
+      expect(await tree(panel)).toMatchObject({ port: '8080', tags: 'array:2' });
+      diff = await revert(0);
+      expect(await tree(panel)).toMatchObject({ tags: 'array:3' });
+      diff = await revert(0);
+      expect(await tree(panel)).toMatchObject({ owner: 'object:1' });
+      // The number as the file writes it (1.50)
+      diff = await revert(0);
+      expect(diff.changes).toEqual([]);
+      await panel.send({ type: 'save' });
+      expect(readFileSync(path, 'utf8')).toBe(text);
+
+      // Each a step to undo: the last one undone, the rate changed again
+      await panel.send({ type: 'undo' });
+      expect(await tree(panel)).toMatchObject({ rate: '2', owner: 'object:1' });
+    });
+
+    it('a JSON file: a change that would leave the file not JSON alone, refused; nothing changed', async () => {
+      const text = '{\n  "a": 1,\n  "b": 2\n}\n';
+      const { panel } = await open('ab.json', text);
+      await panel.send({ type: 'jsonEdit', requestId: 1, op: 'set', path: ['a'], value: '{\n  "a": 1,\n  "b": 2\n}' });
+      await panel.send({ type: 'showChanges' });
+      const shown = await viewed();
+      expect(shown.now).toBe('{\n  "a": {\n  "a": 1,\n  "b": 2\n},\n  "b": 2\n}\n');
+      // The line "a": 1, matched: the value's opening and closing, two changes
+      expect(shown.diff.changes).toEqual([[1, 1, 1, 2], [2, 2, 3, 5]]);
+      for (const k of [0, 1]) {
+        expect((await revert(k)).message).toBe('Put back alone, this change would leave the file not JSON (it goes with another): undo, or discard all changes.');
       }
+      expect(await tree(panel)).toMatchObject({ a: 'object:2', b: '2' });
+      // Its undo still the change made in the tree
+      await panel.send({ type: 'undo' });
+      expect(await tree(panel)).toMatchObject({ a: '1', b: '2' });
+      expect(panel.last('dirty')).toEqual({ type: 'dirty', dirty: false, comparable: true });
     });
   });
 });

@@ -1,10 +1,11 @@
 /**
- * A file's changes not saved, in a view of their own, where VS Code's diff
- * editor can't show them: a text file too large for it (or with a line too
- * long), compared line by line (see changes/lineDiff), and a Parquet file,
- * compared row by row and cell by cell (see changes/tableDiff). The view
- * reads only the lines (or rows) in sight (changes-main.js). One view per
- * file: asked again, it shows the file's changes as they are now.
+ * A file's changes not saved, in a view of their own: a text file (CSV,
+ * JSON…) compared line by line (see changes/lineDiff), of any size and with
+ * lines of any length, and a Parquet file row by row and cell by cell (see
+ * changes/tableDiff). The view reads only the lines (or rows) in sight
+ * (changes-main.js); each change can be put back alone (see
+ * changes/revertPlans), or all of them discarded. One view per file: asked
+ * again, it shows the file's changes as they are now.
  */
 
 import * as vscode from 'vscode';
@@ -16,7 +17,7 @@ import { indexLines } from '../changes/lineIndex';
 import { diffLines, LineChange } from '../changes/lineDiff';
 import { LineTexts, LineText, Side } from '../changes/lineTexts';
 import { TableColumn, compareTables, describeParquet, tableRows } from '../changes/tableDiff';
-import { CannotRevert, CsvDialectOf, CsvReverts, RevertPlan, tablePlan } from '../changes/revertPlans';
+import { CannotRevert, CsvDialectOf, CsvReverts, RevertPlan, tablePlan, textPlan } from '../changes/revertPlans';
 import { TextEncoding } from '../shared/textEncoding';
 import { IQueryEngine } from '../services/IQueryEngine';
 
@@ -41,6 +42,8 @@ export type ChangesSource = {
     header: boolean;
     /** A CSV file's dialect: its changes can be put back one by one (by its records). */
     csv?: CsvDialectOf;
+    /** A JSON file: its changes are put back one by one by its text. */
+    json?: boolean;
   }
   /** A Parquet file, read by DuckDB */
   | { kind: 'table'; engine: IQueryEngine }
@@ -251,19 +254,21 @@ async function compareTextFiles(source: Extract<ChangesSource, { kind: 'text' }>
     const header = source.header && a.count > 0 && b.count > 0
       ? { a: (await texts.lines('a', 0, 1))[0], b: (await texts.lines('b', 0, 1))[0] }
       : undefined;
-    // A CSV file's changes put back by its records
+    // A CSV file's changes put back by its records, a JSON file's by its text
     const reverts = source.csv && source.revert ? new CsvReverts(texts, { a: saved, b: source.copyPath }, { a, b }, changes, source.csv) : undefined;
+    const plan = reverts ? (k: number) => reverts.plan(k) as Promise<RevertPlan>
+      : source.json && source.revert ? (k: number) => textPlan(texts, { a, b }, changes[k]) as Promise<RevertPlan> : undefined;
     return {
       shown: {
         type: 'diff', fileName: basename(source.filePath), time: Date.now(), lines: { a: a.count, b: b.count }, changes, header,
-        revertable: reverts ? true : undefined,
+        revertable: plan ? true : undefined,
       },
       read: async (want) => {
         const got: Got[] = [];
         for (const [side, from, to] of want) { got.push([side, from, await texts.lines(side, from, to)]); }
         return got;
       },
-      plan: reverts && ((k: number) => reverts.plan(k)),
+      plan,
       close: () => texts.close(),
     };
   } catch (error: unknown) {

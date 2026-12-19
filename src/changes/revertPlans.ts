@@ -1,6 +1,7 @@
 /**
- * What putting one change of a file back takes (see ChangesPanel): the rows
- * of the table it replaced, and the file's rows to put in their place. Its
+ * What putting one change of a file back takes (see ChangesPanel): a
+ * table's, the rows it replaced and the file's rows to put in their place;
+ * a JSON file's, the bytes of its text to make the file's again. Its
  * preview applies it (CsvPreviewPanel.revertChange) as one step to undo.
  */
 
@@ -11,7 +12,18 @@ import { parseRecords, recordOfLines } from './csvRecords';
 import { IQueryEngine } from '../services/IQueryEngine';
 import { TableFile } from './tableDiff';
 
-export interface RevertPlan {
+export type RevertPlan = RowsPlan | TextPlan;
+
+/** A JSON file's: bytes [start, end) of its text (as Save would write it) made `bytes` again, the file's. */
+export interface TextPlan {
+  kind: 'text';
+  start: number;
+  end: number;
+  bytes: Buffer;
+}
+
+export interface RowsPlan {
+  kind: 'rows';
   /** Rows [at, at + remove) of the table, in its order (as Save writes them), are replaced by `rows`. */
   at: number;
   remove: number;
@@ -54,7 +66,7 @@ export class CsvReverts {
     private readonly dialect: CsvDialectOf,
   ) {}
 
-  async plan(k: number): Promise<RevertPlan> {
+  async plan(k: number): Promise<RowsPlan> {
     const change = this.changes[k];
     if (!change) { throw new CannotRevert('This change is no longer there: compare again.'); }
     this.records ??= {
@@ -94,7 +106,7 @@ export class CsvReverts {
     const removed = recordAt('b', b1) - first.b;
     const rows = parseRecords(await this.texts.text('a', a0, a1), this.dialect.delimiter, this.dialect.quote);
     if (rows.length > MOST_ROWS || removed > MOST_ROWS) { throw this.tooLarge(); }
-    return { at: first.b - header, remove: removed, rows, columns: header ? await this.columns() : undefined };
+    return { kind: 'rows', at: first.b - header, remove: removed, rows, columns: header ? await this.columns() : undefined };
   }
 
   /** The file's column names (its first record). */
@@ -119,7 +131,7 @@ export class CsvReverts {
  * copy), compared row by row: the file's rows read whole, each cell as text
  * to type (a nested value as JSON), and as the table shows it.
  */
-export async function tablePlan(engine: IQueryEngine, a: TableFile, change: LineChange | undefined): Promise<RevertPlan> {
+export async function tablePlan(engine: IQueryEngine, a: TableFile, change: LineChange | undefined): Promise<RowsPlan> {
   if (!change) { throw new CannotRevert('This change is no longer there: compare again.'); }
   const [a0, a1, b0, b1] = change;
   if (a1 - a0 > MOST_ROWS || b1 - b0 > MOST_ROWS) {
@@ -142,5 +154,24 @@ export async function tablePlan(engine: IQueryEngine, a: TableFile, change: Line
       shown.push(row.slice(a.columns.length));
     }
   }
-  return { at: b0, remove: b1 - b0, rows, shown, columns: a.columns.map(c => c.name) };
+  return { kind: 'rows', at: b0, remove: b1 - b0, rows, shown, columns: a.columns.map(c => c.name) };
+}
+
+/** Most bytes of a JSON file's text a change put back has. */
+const MOST_BYTES = 16 << 20;
+
+/**
+ * Put back change `k` of two JSON texts (`a`: the file on disk, `b`: what
+ * Save would write, the file's text now): its lines' bytes in `b` made
+ * those of `a` again.
+ */
+export async function textPlan(texts: LineTexts, indexes: { a: LineIndex; b: LineIndex }, change: LineChange | undefined): Promise<TextPlan> {
+  if (!change) { throw new CannotRevert('This change is no longer there: compare again.'); }
+  const [a0, a1, b0, b1] = change;
+  const start = indexes.b.starts[b0];
+  const end = indexes.b.starts[b1];
+  if (end - start > MOST_BYTES || indexes.a.starts[a1] - indexes.a.starts[a0] > MOST_BYTES) {
+    throw new CannotRevert('This change is too large to put back alone: undo, or discard all changes.');
+  }
+  return { kind: 'text', start, end, bytes: await texts.bytes('a', a0, a1) };
 }

@@ -59,8 +59,6 @@ export const workspace = {
       return { mtime: stats.mtimeMs, size: stats.size };
     },
   },
-  registerTextDocumentContentProvider: (_scheme: string, _provider: unknown) => ({ dispose: () => {} }),
-  onDidCloseTextDocument: (_listener: unknown) => ({ dispose: () => {} }),
 };
 
 export const window = {

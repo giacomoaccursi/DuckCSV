@@ -382,6 +382,48 @@ describe('a key in every item of a list', () => {
   }, 60_000);
 });
 
+describe('replaceText: bytes of the file put back as they were', () => {
+  it('JSON then: replaced, read again from its root; undone and redone', async () => {
+    const doc = await docOf(pretty);
+    await doc.setValue(['port'], '9090');
+    await doc.remove(['tags', 1]);
+    const now = await textOf(doc);
+    // The lines of "tags" made the file's again
+    const start = Buffer.byteLength(now.slice(0, now.indexOf('  "tags"')));
+    const end = Buffer.byteLength(now.slice(0, now.indexOf('  "owner"')));
+    const from = pretty.indexOf('  "tags"');
+    const edit = await doc.replaceText(start, end, Buffer.from(pretty.slice(from, pretty.indexOf('  "owner"'))));
+    expect(edit).toMatchObject({ root: true });
+    expect(await textOf(doc)).toBe(pretty.replace('8080', '9090'));
+    expect((await doc.children(['tags'], 0, 5)).nodes.map(n => n.value)).toEqual(['a', 'b', 'c']);
+    await doc.undo(edit!);
+    expect(await textOf(doc)).toBe(now);
+    expect((await doc.children(['tags'], 0, 5)).count).toBe(2);
+    await doc.redo(edit!);
+    expect(await textOf(doc)).toBe(pretty.replace('8080', '9090'));
+  });
+
+  it('not JSON then: refused, nothing changed, the tree read as before', async () => {
+    const doc = await docOf(pretty);
+    await doc.children(['owner'], 0, 5);
+    const at = pretty.indexOf('"empty"');
+    expect(await doc.replaceText(at, at + 1, Buffer.from('{'))).toBeUndefined();
+    expect(await textOf(doc)).toBe(pretty);
+    expect((await doc.children(['owner'], 0, 5)).nodes.map(n => n.value)).toEqual(['Anna', '41']);
+    expect(await doc.rootNode()).toMatchObject({ kind: 'object', count: 6 });
+  });
+
+  it('a file of one value per line, and one with a byte order mark', async () => {
+    const lines = await docOf('{"a": 1}\n{"a": 2}\n', 'data.ndjson');
+    expect(await lines.replaceText(9, 18, Buffer.from('{"a": 3}\n{"a": 4}\n'))).toBeDefined();
+    expect((await lines.children([], 0, 5)).count).toBe(3);
+    expect(await lines.replaceText(9, 18, Buffer.from('{"a": \n'))).toBeUndefined();
+    const bom = await docOf('\uFEFF{"a": 1}');
+    expect(await bom.replaceText(3, 11, Buffer.from('[1, 2]'))).toBeDefined();
+    expect(await bom.rootNode()).toMatchObject({ kind: 'array', count: 2 });
+  });
+});
+
 describe('compactJson', () => {
   it('drops spaces outside strings, keeps numbers as written', () => {
     expect(compactJson('{ "a b" : [ 1.50 , "x\\" y" ],\n "n": 12345678901234567890 }')).toBe('{"a b":[1.50,"x\\" y"],"n":12345678901234567890}');

@@ -15,6 +15,7 @@ import { basename, join } from 'path';
 import { PieceText } from './PieceText';
 import { writeFileAtomic } from '../shared/atomicWrite';
 import { patchJson } from './patchJson';
+import { isJson } from './jsonCheck';
 
 export type JsonKind = 'object' | 'array' | 'string' | 'number' | 'boolean' | 'null';
 /** Keys and indexes from the root; '*' (in writeList) stands for every item of a list. */
@@ -695,6 +696,21 @@ export class JsonDocument {
     const last = parts[parts.length - 1].end;
     const delta = parts.reduce((sum, p) => sum + p.bytes.length - (p.end - p.start), 0);
     await this.afterChange(first, last, last - first + delta, parent, false);
+  }
+
+  /**
+   * Bytes [start, end) of the text made `inserted` (a change of the file put
+   * back), if the text is JSON then — read through once, never held whole —
+   * and read again from its root. Not JSON: nothing changed, undefined.
+   */
+  async replaceText(start: number, end: number, inserted: Buffer): Promise<JsonEdit | undefined> {
+    const removed = await this.text.replace(start, end, inserted);
+    if (!(await isJson(this.text.chunks(), this.lines || this.root.kind === 'lines'))) {
+      await this.text.replace(start, start + inserted.length, removed);
+      return undefined;
+    }
+    await this.afterChange(start, end, inserted.length, undefined, true);
+    return { start, removed, inserted, parent: undefined, root: true };
   }
 
   async undo(edit: JsonEdit): Promise<void> {

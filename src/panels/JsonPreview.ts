@@ -388,6 +388,19 @@ export class JsonPreview {
     this.onChange(this.dirty);
   }
 
+  /**
+   * Bytes [start, end) of the file's text made `bytes` again (a change of
+   * the file put back, see ChangesPanel): one change to undo. Refused
+   * (nothing changed) when the file would not be JSON then.
+   */
+  revertText(start: number, end: number, bytes: Buffer): Promise<void> {
+    return this.changing(async () => {
+      const edit = await this.document().replaceText(start, end, bytes);
+      if (!edit) { throw new Error('Put back alone, this change would leave the file not JSON (it goes with another): undo, or discard all changes.'); }
+      await this.record({ edits: [edit], refresh: [], reset: true, select: [] });
+    });
+  }
+
   /** The JSON text of the value at `path` as the file has it (undefined: none there, or too large to edit). */
   valueAt(path: JsonPath): Promise<string | undefined> {
     return this.inTurn(() => this.document().valueText(path, EDIT_MAX)).catch(() => undefined);

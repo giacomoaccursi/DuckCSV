@@ -24,6 +24,7 @@ of rows are no problem: DuckCSV is built on DuckDB.
 
 ### Review before saving
 - The **Changes** button shows exactly what Save will change, side by side
+- Put back any single change, or discard them all
 
 ### Work with JSON
 - Browse a file as a tree or as nested tables, or turn any list into a table

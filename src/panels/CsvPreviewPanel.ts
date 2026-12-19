@@ -5,7 +5,7 @@
 
 import * as vscode from 'vscode';
 import { basename, extname, join } from 'path';
-import { mkdtemp, open, rm, stat } from 'fs/promises';
+import { mkdtemp, open, rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import { samePath } from '../shared/samePath';
 import { rejectedRowsSavePrompt } from '../shared/rejectedRows';
@@ -27,7 +27,6 @@ import { BasePanel } from './BasePanel';
 import { log } from '../shared/log';
 import { fileFormat } from '../shared/fileFormat';
 import { TextEncoding, UnencodableError } from '../shared/textEncoding';
-import { compareLimits, compareTexts, longestLine, readText } from './compareDocuments';
 import { ChangesPanel } from './ChangesPanel';
 import { RevertPlan } from '../changes/revertPlans';
 import { JsonPreview } from './JsonPreview';
@@ -39,6 +38,8 @@ export const PARQUET_EDITOR = 'duckcsv.parquet';
 
 const RELOAD_FROM_DISK = 'Reload from Disk';
 const DISCARD_CHANGES = 'Discard Changes';
+/** Files larger than this (bytes) are compared with their progress in a notification. */
+const LARGE_COMPARE = 30 * 1024 * 1024;
 const KEEP_MY_CHANGES = 'Keep My Changes';
 const OVERWRITE = 'Overwrite';
 const SAVE_ANYWAY = 'Save Anyway';
@@ -1213,9 +1214,9 @@ export class CsvPreviewPanel extends BasePanel {
   /**
    * The changes not saved, next to the file on disk: what Save would write
    * to it — exactly that, a CSV file's quoting or a dropped unreadable row
-   * too. A text file's in VS Code's diff editor, or past what it can show
-   * (a file too large, a line too long) in a view of our own (ChangesPanel);
-   * a Parquet file's row by row and cell by cell, in that view.
+   * too — in a view of our own (ChangesPanel), where they can be put back
+   * one by one: a text file's line by line, a Parquet file's row by row and
+   * cell by cell.
    */
   private async showChanges(): Promise<void> {
     if (!this.comparable()) { return; }
@@ -1225,13 +1226,13 @@ export class CsvPreviewPanel extends BasePanel {
     }
     const filePath = this.currentUri.fsPath;
     const parquet = fileFormat(filePath) === 'parquet';
-    const large = parquet || this.fileSize > compareLimits.size;
+    const large = parquet || this.fileSize > LARGE_COMPARE;
     const dir = await mkdtemp(join(tmpdir(), 'duckcsv-changes-'));
     let handedOver = false;
     const refresh = () => { this.serialize(() => this.showChanges()).catch(error => this.postError(error)); };
     const discard = () => { this.serialize(() => this.discardChanges()).catch(error => this.postError(error)); };
-    // A table's changes (a CSV or Parquet file's, not a JSON file's) put back one by one
-    const revert = this.json ? undefined : (plan: RevertPlan) => this.serialize(() => this.revertChange(plan));
+    // Its changes put back one by one
+    const revert = (plan: RevertPlan) => this.serialize(() => this.revertChange(plan));
     try {
       const location = large ? vscode.ProgressLocation.Notification : vscode.ProgressLocation.Window;
       await vscode.window.withProgress({ location, title: `Comparing ${this.fileName}` }, async () => {
@@ -1261,19 +1262,12 @@ export class CsvPreviewPanel extends BasePanel {
             written = 'utf-8';
           }
         }
-        const ownView = () => {
-          handedOver = true;
-          return ChangesPanel.show(this.extensionUri, {
-            kind: 'text', filePath, copyPath: copy, copyDir: dir, savedEncoding: encoding, nowEncoding: written,
-            header: !!layout?.header, refresh, discard, revert,
-            csv: layout && meta ? { delimiter: meta.delimiterChar, quote: layout.quote ?? '"', header: layout.header, skip: layout.skipRows ?? 0 } : undefined,
-          });
-        };
-        // A CSV file's changes in our own view at any size: they can be put back one by one there
-        if (!this.json || large || (await stat(copy)).size > compareLimits.size) { await ownView(); return; }
-        const [saved, now] = await Promise.all([readText(filePath, encoding), readText(copy, written)]);
-        if (Math.max(longestLine(saved), longestLine(now)) > compareLimits.line) { await ownView(); return; }
-        await compareTexts(filePath, saved, now);
+        handedOver = true;
+        await ChangesPanel.show(this.extensionUri, {
+          kind: 'text', filePath, copyPath: copy, copyDir: dir, savedEncoding: encoding, nowEncoding: written,
+          header: !!layout?.header, refresh, discard, revert, json: !!this.json,
+          csv: layout && meta ? { delimiter: meta.delimiterChar, quote: layout.quote ?? '"', header: layout.header, skip: layout.skipRows ?? 0 } : undefined,
+        });
       });
     } catch (error: unknown) {
       this.postError(error);
@@ -1283,10 +1277,17 @@ export class CsvPreviewPanel extends BasePanel {
   }
 
   /**
-   * Put one change of the file back (from the Changes view): its rows made
-   * the file's again, one step to undo. Its columns must be the file's.
+   * Put one change of the file back (from the Changes view), one step to
+   * undo: a table's rows made the file's again (its columns must be the
+   * file's), a JSON file's text.
    */
   private async revertChange(plan: RevertPlan): Promise<void> {
+    // A JSON file's: its text (one change in its history)
+    if (plan.kind === 'text') {
+      if (!this.json) { throw new Error('Not a JSON file.'); }
+      await this.json.revertText(plan.start, plan.end, plan.bytes);
+      return;
+    }
     const meta = this.tableManager.getTableMeta(this.tableName);
     if (!meta) { throw new Error('No table to put the change back in.'); }
     const names = meta.layout?.headerNames ?? meta.headers;
