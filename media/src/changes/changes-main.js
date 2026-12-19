@@ -102,7 +102,9 @@ window.addEventListener('message', (event) => {
     case 'revertFailed':
       view.reverting = false;
       notice('revert', message.message);
+      // Its » buttons back
       showCurrent();
+      draw();
       break;
   }
 });

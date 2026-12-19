@@ -118,6 +118,7 @@ describe('The changes view', () => {
     post({ type: 'revertFailed', message: 'This change has more than 5,000 rows: undo, or discard all changes.' });
     expect(document.getElementById('cvNotice').textContent).toMatch(/^Could not revert the change: This change has more than 5,000 rows/);
     expect(document.getElementById('cvRevert').disabled).toBe(false);
+    expect([...document.querySelectorAll('.cv-pane[data-side=b] .cv-revert')].map(button => button.disabled)).toEqual([false, false]);
     // Out of date: not until compared again
     post({ type: 'stale', reason: 'changed' });
     expect(document.getElementById('cvRevert').disabled).toBe(true);

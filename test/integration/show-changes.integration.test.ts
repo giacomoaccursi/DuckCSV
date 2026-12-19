@@ -404,6 +404,70 @@ describe('Changes', () => {
       expect((await revert(0)).message).toMatch(/column names changed|columns changed/);
     });
 
+    it('a CSV file escaping quotes with a backslash: its values put back as they are', async () => {
+      const text = 'id,txt\n1,"say \\"hi, you\\""\n2,"two\nlines \\" here"\n3,z\n';
+      const { panel } = await open('esc.csv', text);
+      const before = await rows(panel);
+      expect(before[0][1]).toBe('say "hi, you"');
+      await panel.send({ type: 'editCell', rowid: 0, columnIndex: 1, value: 'x' });
+      await panel.send({ type: 'editCell', rowid: 1, columnIndex: 1, value: 'y' });
+      await panel.send({ type: 'showChanges' });
+      await viewed();
+      await revert(0);
+      expect(await rows(panel)).toEqual(before);
+      // Save writes the quote doubled, not escaped: nothing more to put back there
+      expect((await revert(0)).message).toBe('Nothing to put back: the table has these rows as the file does (Save writes them differently).');
+    });
+
+    it('not a row the file was read without (it could not be): refused, the table untouched', async () => {
+      const { panel } = await open('short.csv', 'id,name,note\n1,Ann\n2,Bob,x\n');
+      expect(await rows(panel)).toEqual([['2', 'Bob', 'x']]);
+      await panel.send({ type: 'editCell', rowid: 0, columnIndex: 2, value: 'z' });
+      await panel.send({ type: 'showChanges' });
+      expect((await viewed()).diff.changes).toEqual([[1, 3, 1, 2]]);
+      expect((await revert(0)).message).toBe('A row of this change has 2 values, the table 3 columns: undo, or discard all changes.');
+      expect(await rows(panel)).toEqual([['2', 'Bob', 'z']]);
+    });
+
+    it('nothing to put back (the rows as the file has them, written differently): refused, no step to undo', async () => {
+      const { panel } = await open('empty.csv', 'id,name,note\n1,Ann,""\n2,Bob,x\n');
+      await panel.send({ type: 'editCell', rowid: 0, columnIndex: 1, value: 'Anna' });
+      await panel.send({ type: 'editCell', rowid: 0, columnIndex: 1, value: 'Ann' });
+      await panel.send({ type: 'showChanges' });
+      expect((await viewed()).diff.changes).toHaveLength(1);
+      expect((await revert(0)).message).toBe('Nothing to put back: the table has these rows as the file does (Save writes them differently).');
+      // The last step to undo still the last edit
+      await panel.send({ type: 'undo' });
+      expect((await rows(panel))[0][1]).toBe('Anna');
+    });
+
+    it('an edit made while a change is being put back: the change not put back', async () => {
+      const { panel } = await open('people.csv', CSV);
+      await panel.send({ type: 'editCell', rowid: 1, columnIndex: 1, value: 'Robert' });
+      await panel.send({ type: 'showChanges' });
+      await viewed();
+      const view = ownView();
+      // Its plan read from the files first: the edit queued before it is applied
+      const reverting = view.send({ type: 'revert', change: 0 });
+      await panel.send({ type: 'deleteRow', rowid: 0 });
+      await reverting;
+      expect(view.last('revertFailed').message).toBe('Changed since: compare again first.');
+      expect(await rows(panel)).toEqual([['2', 'Robert', 'Bari']]);
+    });
+
+    it('a query result shown: brought up to date, rows put back included', async () => {
+      const { panel } = await open('people.csv', CSV);
+      const table = panel.last('dataPage').data.tableName;
+      await panel.send({ type: 'deleteRow', rowid: 0 });
+      await panel.send({ type: 'editCell', rowid: 1, columnIndex: 2, value: 'Lecce' });
+      await panel.send({ type: 'executeQuery', sql: `SELECT name, city FROM "${table}" ORDER BY name`, mode: 'inline' });
+      expect((await panel.fetchPage())!.rows).toEqual([['Bob', 'Lecce']]);
+      await panel.send({ type: 'showChanges' });
+      expect((await viewed()).diff.changes).toEqual([[1, 3, 1, 2]]);
+      await revert(0);
+      expect((await panel.fetchPage())!.rows).toEqual([['Ann', 'Rome'], ['Bob', 'Bari']]);
+    });
+
     it('a Parquet file: a cell, a row deleted, a nested value, each put back as it was', async () => {
       const path = join(tmp, 'data.parquet');
       await engine.query(

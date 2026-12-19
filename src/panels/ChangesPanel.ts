@@ -31,8 +31,11 @@ export type ChangesSource = {
   refresh: () => void;
   /** Discard every change (its preview asks first). */
   discard: () => void;
-  /** Put one change back (its preview applies it, one step to undo); none: changes can't be put back one by one. */
-  revert?: (plan: RevertPlan) => Promise<void>;
+  /**
+   * Put one change back (its preview applies it, one step to undo), if the
+   * comparison is still `current` then; none: changes can't be put back one by one.
+   */
+  revert?: (plan: RevertPlan, current: () => boolean) => Promise<void>;
 } & (
   | {
     kind: 'text';
@@ -206,7 +209,9 @@ export class ChangesPanel {
         if (!this.previewOpen || !comparison?.plan || !source?.revert) { return; }
         try {
           if (this.stale) { throw new CannotRevert('Changed since: compare again first.'); }
-          await source.revert(await comparison.plan(message.change));
+          const plan = await comparison.plan(message.change);
+          // Checked again in turn with the preview's edits: one made meanwhile moved the rows
+          await source.revert(plan, () => !this.stale && this.comparison === comparison);
           // Shown as it is now
           source.refresh();
         } catch (error: unknown) {
@@ -256,8 +261,8 @@ async function compareTextFiles(source: Extract<ChangesSource, { kind: 'text' }>
       : undefined;
     // A CSV file's changes put back by its records, a JSON file's by its text
     const reverts = source.csv && source.revert ? new CsvReverts(texts, { a: saved, b: source.copyPath }, { a, b }, changes, source.csv) : undefined;
-    const plan = reverts ? (k: number) => reverts.plan(k) as Promise<RevertPlan>
-      : source.json && source.revert ? (k: number) => textPlan(texts, { a, b }, changes[k]) as Promise<RevertPlan> : undefined;
+    const plan: ((k: number) => Promise<RevertPlan>) | undefined = reverts ? k => reverts.plan(k)
+      : source.json && source.revert ? k => textPlan(texts, { a, b }, changes[k]) : undefined;
     return {
       shown: {
         type: 'diff', fileName: basename(source.filePath), time: Date.now(), lines: { a: a.count, b: b.count }, changes, header,

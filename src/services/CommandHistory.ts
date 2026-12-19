@@ -277,6 +277,11 @@ export class RevertChangeCommand implements Command {
 
   get rowids(): number[] { return (this.done ?? []).flatMap(c => c.rowids); }
 
+  /** Rows were added or removed by it (not only cells changed). */
+  get movesRows(): boolean {
+    return (this.done ?? []).some(c => c instanceof InsertRowCommand || c instanceof DeleteRowsCommand);
+  }
+
   async execute(): Promise<void> {
     if (this.done) {
       for (const command of this.done) { await command.execute(); }
@@ -312,6 +317,8 @@ export class RevertChangeCommand implements Command {
       for (const command of done.reverse()) { await command.undo(); }
       throw error;
     }
+    // Not a step to undo that does nothing
+    if (done.length === 0) { throw new Error('Nothing to put back: the table has these rows as the file does (Save writes them differently).'); }
     this.done = done;
   }
 

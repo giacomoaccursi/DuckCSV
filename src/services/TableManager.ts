@@ -170,6 +170,8 @@ export interface CsvLayout {
   quoted?: { header: boolean; columns: QuotedColumn[] };
   /** Its quote character, when not ": none ('') when it was read without quotes. */
   quote?: string;
+  /** Its escape character inside quotes, when not the quote doubled (\"). */
+  escape?: string;
   /** Lines before the table (a title, notes), not read. */
   skipRows?: number;
 }
@@ -1360,6 +1362,7 @@ export class TableManager {
     const quoted = dialect && quotedFields(sample, dialect.delimiter, dialect.quote, headers.length, layout.header, dialect.skipRows, dialect.comment);
     if (quoted) { layout.quoted = quoted; }
     if (dialect && dialect.quote !== '"') { layout.quote = dialect.quote; }
+    if (dialect?.quote && dialect.escape && dialect.escape !== dialect.quote) { layout.escape = dialect.escape; }
     if (dialect?.skipRows) { layout.skipRows = dialect.skipRows; }
     if (!layout.header || layout.empty || !dialect) { return layout; }
 

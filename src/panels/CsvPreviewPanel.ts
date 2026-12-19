@@ -1231,8 +1231,8 @@ export class CsvPreviewPanel extends BasePanel {
     let handedOver = false;
     const refresh = () => { this.serialize(() => this.showChanges()).catch(error => this.postError(error)); };
     const discard = () => { this.serialize(() => this.discardChanges()).catch(error => this.postError(error)); };
-    // Its changes put back one by one
-    const revert = (plan: RevertPlan) => this.serialize(() => this.revertChange(plan));
+    // Its changes put back one by one (in turn with the edits: none made since it compared)
+    const revert = (plan: RevertPlan, current: () => boolean) => this.serialize(() => this.revertChange(plan, current));
     try {
       const location = large ? vscode.ProgressLocation.Notification : vscode.ProgressLocation.Window;
       await vscode.window.withProgress({ location, title: `Comparing ${this.fileName}` }, async () => {
@@ -1266,7 +1266,9 @@ export class CsvPreviewPanel extends BasePanel {
         await ChangesPanel.show(this.extensionUri, {
           kind: 'text', filePath, copyPath: copy, copyDir: dir, savedEncoding: encoding, nowEncoding: written,
           header: !!layout?.header, refresh, discard, revert, json: !!this.json,
-          csv: layout && meta ? { delimiter: meta.delimiterChar, quote: layout.quote ?? '"', header: layout.header, skip: layout.skipRows ?? 0 } : undefined,
+          csv: layout && meta
+            ? { delimiter: meta.delimiterChar, quote: layout.quote ?? '"', escape: layout.escape, header: layout.header, skip: layout.skipRows ?? 0 }
+            : undefined,
         });
       });
     } catch (error: unknown) {
@@ -1279,9 +1281,11 @@ export class CsvPreviewPanel extends BasePanel {
   /**
    * Put one change of the file back (from the Changes view), one step to
    * undo: a table's rows made the file's again (its columns must be the
-   * file's), a JSON file's text.
+   * file's), a JSON file's text. Not if the file changed since it was
+   * compared (`current`: it hasn't).
    */
-  private async revertChange(plan: RevertPlan): Promise<void> {
+  private async revertChange(plan: RevertPlan, current: () => boolean): Promise<void> {
+    if (!current()) { throw new Error('Changed since: compare again first.'); }
     // A JSON file's: its text (one change in its history)
     if (plan.kind === 'text') {
       if (!this.json) { throw new Error('Not a JSON file.'); }
@@ -1291,13 +1295,18 @@ export class CsvPreviewPanel extends BasePanel {
     const meta = this.tableManager.getTableMeta(this.tableName);
     if (!meta) { throw new Error('No table to put the change back in.'); }
     const names = meta.layout?.headerNames ?? meta.headers;
-    const same = plan.columns
-      ? plan.columns.length === names.length && plan.columns.every((name, i) => name === names[i])
-      : plan.rows.every(row => row.length === names.length);
-    if (!same) { throw new Error('Its columns changed since it was saved: undo the column changes, or discard all changes.'); }
-    await this.commandHistory.execute(new RevertChangeCommand(this.tableManager, this.tableName, plan));
-    this.markDirty();
-    await this.sendCurrentPage();
+    if (plan.columns && !(plan.columns.length === names.length && plan.columns.every((name, i) => name === names[i]))) {
+      throw new Error('Its columns changed since it was saved: undo the column changes, or discard all changes.');
+    }
+    // A row of another length: one the file was read without (it couldn't be), or columns added or removed
+    const odd = plan.rows.find(row => row.length !== names.length);
+    if (odd) {
+      throw new Error(`A row of this change has ${odd.length} values, the table ${names.length} columns: undo, or discard all changes.`);
+    }
+    const command = new RevertChangeCommand(this.tableManager, this.tableName, plan);
+    await this.commandHistory.execute(command);
+    // Shown as after an undo (a query result shown brought up to date too)
+    await this.showUndoRedo(command);
   }
 
   /**
@@ -1381,7 +1390,7 @@ export class CsvPreviewPanel extends BasePanel {
    */
   private async followRowsInResult(cmd: Command | null): Promise<void> {
     if (!cmd || !this.inlineQuery.isActive()) { return; }
-    const rowsChanged = cmd instanceof InsertRowCommand || cmd instanceof DeleteRowsCommand;
+    const rowsChanged = cmd instanceof InsertRowCommand || cmd instanceof DeleteRowsCommand || (cmd instanceof RevertChangeCommand && cmd.movesRows);
     if (!rowsChanged) {
       this.reportStaleColumns(await this.inlineQuery.syncRowsFromBase(cmd.rowids));
       if (!this.inlineQuery.lastSyncMovedRows) { return; }

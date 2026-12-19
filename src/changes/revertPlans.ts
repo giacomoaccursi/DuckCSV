@@ -45,6 +45,8 @@ const MOST_ROWS = 5000;
 export interface CsvDialectOf {
   delimiter: string;
   quote: string;
+  /** Its escape character inside quotes, when not the quote doubled. */
+  escape?: string;
   header: boolean;
   /** Lines before the table (not records). */
   skip: number;
@@ -70,7 +72,8 @@ export class CsvReverts {
     const change = this.changes[k];
     if (!change) { throw new CannotRevert('This change is no longer there: compare again.'); }
     this.records ??= {
-      a: await recordOfLines(this.paths.a, this.indexes.a, this.dialect.quote, this.dialect.skip),
+      // What Save would write has the quote doubled (DuckDB's COPY writes it so)
+      a: await recordOfLines(this.paths.a, this.indexes.a, this.dialect.quote, this.dialect.skip, this.dialect.escape),
       b: await recordOfLines(this.paths.b, this.indexes.b, this.dialect.quote, 0),
     };
     const records = this.records;
@@ -104,7 +107,7 @@ export class CsvReverts {
       throw new CannotRevert('The column names changed: undo the column changes, or discard all changes.');
     }
     const removed = recordAt('b', b1) - first.b;
-    const rows = parseRecords(await this.texts.text('a', a0, a1), this.dialect.delimiter, this.dialect.quote);
+    const rows = parseRecords(await this.texts.text('a', a0, a1), this.dialect.delimiter, this.dialect.quote, this.dialect.escape);
     if (rows.length > MOST_ROWS || removed > MOST_ROWS) { throw this.tooLarge(); }
     return { kind: 'rows', at: first.b - header, remove: removed, rows, columns: header ? await this.columns() : undefined };
   }
@@ -114,7 +117,7 @@ export class CsvReverts {
     const records = this.records!.a;
     let end = this.dialect.skip;
     while (end < records.length && records[end] <= 0) { end++; }
-    return parseRecords(await this.texts.text('a', this.dialect.skip, end), this.dialect.delimiter, this.dialect.quote)[0] ?? [];
+    return parseRecords(await this.texts.text('a', this.dialect.skip, end), this.dialect.delimiter, this.dialect.quote, this.dialect.escape)[0] ?? [];
   }
 
   private together(): CannotRevert {
