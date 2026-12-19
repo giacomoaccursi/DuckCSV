@@ -168,6 +168,10 @@ export interface CsvLayout {
    * header's names, and by column (see quotedFields). Written back so.
    */
   quoted?: { header: boolean; columns: QuotedColumn[] };
+  /** Its quote character, when not ": none ('') when it was read without quotes. */
+  quote?: string;
+  /** Lines before the table (a title, notes), not read. */
+  skipRows?: number;
 }
 
 /** How a Parquet file was written: saving writes it the same way. */
@@ -1355,6 +1359,8 @@ export class TableManager {
     const sample = start.length === size ? text + (layout.noFinalNewline ? '\n' : '') : text;
     const quoted = dialect && quotedFields(sample, dialect.delimiter, dialect.quote, headers.length, layout.header, dialect.skipRows, dialect.comment);
     if (quoted) { layout.quoted = quoted; }
+    if (dialect && dialect.quote !== '"') { layout.quote = dialect.quote; }
+    if (dialect?.skipRows) { layout.skipRows = dialect.skipRows; }
     if (!layout.header || layout.empty || !dialect) { return layout; }
 
     // The first record as written (quotes resolved): DuckDB renames duplicate and empty names
@@ -2677,6 +2683,20 @@ export class TableManager {
    * Where rows are among all the table's rows, in its own order (0: the
    * first), by id: a row of a JSON file's list is its item at that place.
    */
+  /** The ids of the rows at places [from, to) of the table (in its order, as Save writes them). */
+  async rowidsAt(tableName: string, from: number, to: number): Promise<number[]> {
+    const meta = this.tables.get(tableName);
+    if (!meta) { throw new Error(`Table "${tableName}" not found`); }
+    if (to <= from) { return []; }
+    const id = this.idColumn(meta);
+    const order = meta.rowPosColumn ? `${this.q(meta.rowPosColumn)}, ${id}` : id;
+    const result = await this.engine.query(
+      `SELECT id FROM (SELECT ${id} AS id, row_number() OVER (ORDER BY ${order}) - 1 AS place FROM ${this.q(tableName)}) ` +
+      `WHERE place >= ${from} AND place < ${to} ORDER BY place`
+    );
+    return result.rows.map(row => Number(row[0]));
+  }
+
   async rowPlaces(tableName: string, rowids: number[]): Promise<Map<number, number>> {
     const meta = this.tables.get(tableName);
     if (!meta) { throw new Error(`Table "${tableName}" not found`); }

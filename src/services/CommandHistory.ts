@@ -260,6 +260,71 @@ export class BatchCommand implements Command {
 }
 
 /**
+ * A change of the file put back (see ChangesPanel): rows [at, at + remove)
+ * of the table made the file's `rows` again — cells set as the file has
+ * them, rows it had put back where they were, rows it hadn't deleted. Each
+ * done with the commands above, one step to undo; a redo does them again.
+ */
+export class RevertChangeCommand implements Command {
+  readonly description = 'Revert a change';
+  private done: Command[] | null = null;
+
+  constructor(
+    private readonly tableManager: TableManager,
+    private readonly tableName: string,
+    private readonly plan: { at: number; remove: number; rows: string[][]; shown?: string[][] }
+  ) {}
+
+  get rowids(): number[] { return (this.done ?? []).flatMap(c => c.rowids); }
+
+  async execute(): Promise<void> {
+    if (this.done) {
+      for (const command of this.done) { await command.execute(); }
+      return;
+    }
+    const { tableManager: tm, tableName: table, plan } = this;
+    const done: Command[] = [];
+    const run = async (command: Command) => { await command.execute(); done.push(command); };
+    try {
+      const ids = await tm.rowidsAt(table, plan.at, plan.at + plan.remove);
+      const paired = Math.min(ids.length, plan.rows.length);
+      for (let i = 0; i < paired; i++) {
+        const shown = (plan.shown ?? plan.rows)[i];
+        for (let c = 0; c < plan.rows[i].length; c++) {
+          if (await tm.getCellText(table, ids[i], c) !== shown[c]) { await run(new EditCellCommand(tm, table, ids[i], c, plan.rows[i][c])); }
+        }
+      }
+      // Rows the file had: put back where they were (above the row after the change, or at the end)
+      if (plan.rows.length > paired) {
+        const [next] = await tm.rowidsAt(table, plan.at + plan.remove, plan.at + plan.remove + 1);
+        for (const row of plan.rows.slice(paired)) {
+          const insert = new InsertRowCommand(tm, table, next !== undefined ? { rowid: next, position: 'above' } : undefined);
+          await run(insert);
+          const [id] = insert.rowids;
+          for (let c = 0; c < row.length; c++) {
+            if (row[c] !== '') { await run(new EditCellCommand(tm, table, id, c, row[c])); }
+          }
+        }
+      }
+      // Rows it hadn't
+      if (ids.length > paired) { await run(new DeleteRowsCommand(tm, table, ids.slice(paired))); }
+    } catch (error) {
+      for (const command of done.reverse()) { await command.undo(); }
+      throw error;
+    }
+    this.done = done;
+  }
+
+  async undo(): Promise<void> {
+    for (const command of [...(this.done ?? [])].reverse()) { await command.undo(); }
+  }
+
+  async dispose(): Promise<void> {
+    for (const command of this.done ?? []) { await command.dispose?.(); }
+  }
+}
+
+/**
  * CommandHistory — maintains undo/redo stacks.
  */
 export class CommandHistory {

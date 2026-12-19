@@ -9,7 +9,7 @@
  */
 
 import {
-  buildSegments, rowStarts, rowAt, changeRow, changeAtOrAfter, countLines, differences,
+  buildSegments, rowStarts, rowAt, segmentAt, changeRow, changeAtOrAfter, countLines, differences,
 } from './changes-layout.js';
 import { tableColumns, sameColumns, headerCells, rowCells, changedCells, offsetsOf, columnRange } from './changes-table.js';
 
@@ -50,6 +50,8 @@ const view = {
   noticeMessage: undefined,
   /** Its preview is open: it can compare again. */
   previewOpen: true,
+  /** A change being put back (until compared again). */
+  reverting: false,
 };
 
 const el = {
@@ -62,6 +64,7 @@ const el = {
   unified: document.getElementById('cvUnified'),
   refresh: document.getElementById('cvRefresh'),
   discard: document.getElementById('cvDiscard'),
+  revert: document.getElementById('cvRevert'),
   only: document.getElementById('cvOnly'),
   notice: document.getElementById('cvNotice'),
   body: document.getElementById('cvBody'),
@@ -77,17 +80,29 @@ window.addEventListener('message', (event) => {
   switch (message.type) {
     case 'diff': show(message); break;
     case 'lines': received(message); break;
-    case 'stale': notice(message.reason); break;
+    case 'stale':
+      notice(message.reason);
+      // Nothing put back until compared again
+      showCurrent();
+      draw();
+      break;
     case 'previewClosed':
       view.previewOpen = false;
       el.refresh.disabled = true;
       el.discard.disabled = true;
       // Said what is out of date: said again, without comparing again
       notice(message.unsaved ? 'closed' : view.notice);
+      showCurrent();
+      draw();
       break;
     case 'failed':
       el.loading.classList.add('hidden');
       notice('failed', message.message);
+      break;
+    case 'revertFailed':
+      view.reverting = false;
+      notice('revert', message.message);
+      showCurrent();
       break;
   }
 });
@@ -107,6 +122,7 @@ function show(diff) {
   el.loading.classList.add('hidden');
   el.body.classList.remove('hidden');
   view.previewOpen = true;
+  view.reverting = false;
   el.refresh.disabled = false;
   el.discard.disabled = false;
   notice(undefined);
@@ -189,6 +205,8 @@ function layout() {
   el.view.className = `cv-view cv-${view.mode}${diff.table ? ' cv-table' : ''}`;
   view.columns = diff.table ? tableColumns(diff.table, view.mode, view.onlyChanged) : undefined;
   el.only.classList.toggle('active', view.onlyChanged);
+  el.view.classList.toggle('cv-revertable', !!diff.revertable);
+  el.revert.classList.toggle('hidden', !diff.revertable);
   el.only.setAttribute('aria-pressed', String(view.onlyChanged));
   // Line numbers as wide as the largest
   el.view.style.setProperty('--num', `${Math.max(diff.lines.a, diff.lines.b, 1).toLocaleString('en-US').length}ch`);
@@ -265,7 +283,7 @@ function drawNow() {
   if (view.diff.table) { drawTable(first, last, shift); return; }
   const wanted = [];
   const rows = [];
-  for (let r = first; r < last; r++) { rows.push(rowAt(view.segments, view.starts, view.mode, r)); }
+  for (let r = first; r < last; r++) { rows.push(rowOf(r)); }
   // Read ahead a screen each way
   const ahead = rowsInSight();
   for (let r = Math.max(0, first - ahead); r < Math.min(total, last + ahead); r++) {
@@ -323,7 +341,7 @@ function drawTable(first, last, shift) {
     }
   }
   const rows = [];
-  for (let r = first; r < last; r++) { rows.push(rowAt(view.segments, view.starts, view.mode, r)); }
+  for (let r = first; r < last; r++) { rows.push(rowOf(r)); }
   for (const pane of panes) {
     const side = pane.dataset.side;
     pane.querySelector('.cv-head').innerHTML = header(side || 'b', false);
@@ -493,6 +511,20 @@ function foldRow(row) {
 
 const number = (line) => `<span class="cv-num">${line === undefined ? '' : (line + 1).toLocaleString('en-US')}</span>`;
 
+/** Row `r`, and whether it is the first of its change (where its » is). */
+function rowOf(r) {
+  const row = rowAt(view.segments, view.starts, view.mode, r);
+  return { ...row, first: view.starts[segmentAt(view.starts, r)] === r };
+}
+
+/** The line number of a change's row; on its first row (on the side of what Save would write), the » putting it back. */
+function changeNumber(line, row, side) {
+  const revert = view.diff.revertable && row.first && side !== 'a'
+    ? `<button class="cv-revert" data-revert="${row.index}" tabindex="-1" title="Revert this change: put it back as it is on disk"${canRevert() ? '' : ' disabled'}>»</button>`
+    : '';
+  return `<span class="cv-num">${revert}${line === undefined ? '' : (line + 1).toLocaleString('en-US')}</span>`;
+}
+
 function splitRow(row, side, wanted) {
   if (row.kind === 'fold') { return foldRow(row); }
   if (view.diff.table) { return splitTableRow(row, side, wanted); }
@@ -501,14 +533,14 @@ function splitRow(row, side, wanted) {
     return `<div class="cv-row">${number(side === 'a' ? row.a : row.b)}${lineHtml(value, [])}</div>`;
   }
   const line = side === 'a' ? row.a : row.b;
-  if (line === undefined) { return `<div class="cv-row cv-change cv-empty" data-change="${row.index}"><span class="cv-num"></span><span class="cv-text"></span></div>`; }
+  if (line === undefined) { return `<div class="cv-row cv-change cv-empty" data-change="${row.index}">${changeNumber(undefined, row, side)}<span class="cv-text"></span></div>`; }
   const value = text(side, line, wanted);
   const other = side === 'a' ? row.b : row.a;
   const otherValue = other === undefined ? undefined : text(side === 'a' ? 'b' : 'a', other, wanted);
   const marks = other === undefined || value === undefined || otherValue === undefined
     ? [] : marksOf(side === 'a' ? [line, other, value, otherValue] : [other, line, otherValue, value])[side];
   const kind = side === 'a' ? 'cv-removed' : 'cv-added';
-  return `<div class="cv-row cv-change ${kind}" data-change="${row.index}">${number(line)}${lineHtml(value, other === undefined ? null : marks)}</div>`;
+  return `<div class="cv-row cv-change ${kind}" data-change="${row.index}">${changeNumber(line, row, side)}${lineHtml(value, other === undefined ? null : marks)}</div>`;
 }
 
 /** A table's row side by side: its cells, those changed from the row facing it marked. */
@@ -523,12 +555,12 @@ function splitTableRow(row, side, wanted) {
     return `<div class="cv-row">${number(line)}${rowCells(columns, read, own, null, range)}</div>`;
   }
   const line = side === 'a' ? row.a : row.b;
-  if (line === undefined) { return `<div class="cv-row cv-change cv-empty" data-change="${row.index}"><span class="cv-num"></span></div>`; }
+  if (line === undefined) { return `<div class="cv-row cv-change cv-empty" data-change="${row.index}">${changeNumber(undefined, row, side)}</div>`; }
   const value = text(side, line, wanted);
   const other = side === 'a' ? row.b : row.a;
   const otherValue = other === undefined ? undefined : text(side === 'a' ? 'b' : 'a', other, wanted);
   const marks = value && otherValue ? changedCells(value, own, otherValue, table.columns[side === 'a' ? 'b' : 'a']) : null;
-  return `<div class="cv-row cv-change ${side === 'a' ? 'cv-removed' : 'cv-added'}" data-change="${row.index}">${number(line)}${rowCells(columns, value, own, marks, range)}</div>`;
+  return `<div class="cv-row cv-change ${side === 'a' ? 'cv-removed' : 'cv-added'}" data-change="${row.index}">${changeNumber(line, row, side)}${rowCells(columns, value, own, marks, range)}</div>`;
 }
 
 /** A table's row unified: under all the columns, a row removed then the one added for it. */
@@ -547,7 +579,7 @@ function unifiedTableRow(row, wanted) {
   const otherValue = row.pair === undefined ? undefined : text(removed ? 'b' : 'a', row.pair, wanted);
   const marks = value && otherValue ? changedCells(value, table.columns[side], otherValue, table.columns[removed ? 'b' : 'a']) : null;
   return `<div class="cv-row cv-change ${removed ? 'cv-removed' : 'cv-added'}" data-change="${row.index}">` +
-    `${number(removed ? line : undefined)}${number(removed ? undefined : line)}<span class="cv-sign">${removed ? '−' : '+'}</span>` +
+    `${changeNumber(removed ? line : undefined, row)}${number(removed ? undefined : line)}<span class="cv-sign">${removed ? '−' : '+'}</span>` +
     `${rowCells(columns, value, table.columns[side], marks, range)}</div>`;
 }
 
@@ -565,7 +597,7 @@ function unifiedRow(row, wanted) {
   const marks = row.pair === undefined || value === undefined || otherValue === undefined
     ? [] : marksOf(removed ? [line, row.pair, value, otherValue] : [row.pair, line, otherValue, value])[side];
   return `<div class="cv-row cv-change ${removed ? 'cv-removed' : 'cv-added'}" data-change="${row.index}">` +
-    `${number(removed ? line : undefined)}${number(removed ? undefined : line)}<span class="cv-sign">${removed ? '−' : '+'}</span>` +
+    `${changeNumber(removed ? line : undefined, row)}${number(removed ? undefined : line)}<span class="cv-sign">${removed ? '−' : '+'}</span>` +
     `${lineHtml(value, row.pair === undefined ? null : marks)}</div>`;
 }
 
@@ -672,9 +704,28 @@ function showCurrent() {
   el.at.textContent = count === 0 ? '' : view.current < 0 ? `${count.toLocaleString('en-US')} changes` : `${(view.current + 1).toLocaleString('en-US')} of ${count.toLocaleString('en-US')}`;
   el.prev.disabled = count === 0;
   el.next.disabled = count === 0;
+  el.revert.disabled = view.current < 0 || !canRevert();
   for (const node of el.view.querySelectorAll('.cv-change')) {
     node.classList.toggle('cv-current', Number(node.dataset.change) === view.current);
   }
+}
+
+// ─── Putting a change back ───────────────────────────────────────────────────
+
+/** A change can be put back now: its preview open, nothing changed since it compared, none being put back. */
+function canRevert() {
+  return !!view.diff && !!view.diff.revertable && view.previewOpen && !view.reverting &&
+    view.notice !== 'changed' && view.notice !== 'saved' && view.notice !== 'closed';
+}
+
+/** Put change `index` back (its preview does, then compares again). */
+function revert(index) {
+  if (!canRevert() || index < 0) { return; }
+  view.reverting = true;
+  view.current = index;
+  showCurrent();
+  for (const button of el.view.querySelectorAll('.cv-revert')) { button.disabled = true; }
+  vscode.postMessage({ type: 'revert', change: index });
 }
 
 // ─── Notices ─────────────────────────────────────────────────────────────────
@@ -689,7 +740,8 @@ function notice(reason, message = view.noticeMessage) {
   view.notice = reason;
   view.noticeMessage = message;
   if (!reason) { el.notice.classList.add('hidden'); return; }
-  el.notice.textContent = reason === 'failed' ? `Could not compare: ${message}` : NOTICES[reason];
+  el.notice.textContent = reason === 'failed' ? `Could not compare: ${message}`
+    : reason === 'revert' ? `Could not revert the change: ${message}` : NOTICES[reason];
   if (view.previewOpen) {
     const again = document.createElement('button');
     again.className = 'btn btn-small';
@@ -731,7 +783,16 @@ el.only.addEventListener('click', () => {
   layout();
   scrollToRow(row);
 });
+el.revert.addEventListener('click', () => revert(view.current));
 el.view.addEventListener('click', (event) => {
+  const back = event.target.closest('.cv-revert');
+  if (back) { revert(Number(back.dataset.revert)); return; }
+  // A change clicked: the one gone to (Revert puts it back)
+  const change = event.target.closest('.cv-change');
+  if (change && !event.target.closest('.cv-fold')) {
+    view.current = Number(change.dataset.change);
+    showCurrent();
+  }
   const fold = event.target.closest('.cv-fold');
   if (!fold) { return; }
   // Opened in place: the rows above stay where they are

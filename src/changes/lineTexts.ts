@@ -68,6 +68,17 @@ export class LineTexts {
     return texts;
   }
 
+  /** Lines [from, to) of a side exactly as written, their line breaks included (none cut short). */
+  async text(side: Side, from: number, to: number): Promise<string> {
+    const index = this.indexes[side];
+    from = Math.max(0, from);
+    to = Math.min(index.count, to);
+    if (to <= from) { return ''; }
+    const bytes = Buffer.allocUnsafe(index.starts[to] - index.starts[from]);
+    await readFully(await this.file(side), bytes, index.starts[from]);
+    return decode(bytes, index.encoding);
+  }
+
   async close(): Promise<void> {
     this.closed = true;
     const files = [this.files.a, this.files.b];

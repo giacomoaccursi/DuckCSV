@@ -2309,14 +2309,14 @@ body[data-json-view="grid"] #stats {
     position: sticky;
     left: 0;
     flex: 0 0 auto;
-    width: calc(var(--num, 5ch) + 16px);
+    width: calc(var(--num, 5ch) + 16px + var(--revert, 0px));
     padding: 0 8px;
     text-align: right;
     color: var(--vscode-editorLineNumber-foreground, var(--fg-secondary));
     user-select: none;
 }
-.cv-unified .cv-num + .cv-num { left: calc(var(--num, 5ch) + 16px); }
-.cv-sign { position: sticky; left: calc(2 * var(--num, 5ch) + 32px); flex: 0 0 16px; text-align: center; user-select: none; }
+.cv-unified .cv-num + .cv-num { left: calc(var(--num, 5ch) + 16px + var(--revert, 0px)); }
+.cv-sign { position: sticky; left: calc(2 * var(--num, 5ch) + 32px + var(--revert, 0px)); flex: 0 0 16px; text-align: center; user-select: none; }
 /* Over the text scrolled under them: the row's color on the editor's */
 .cv-num, .cv-sign { background: linear-gradient(var(--row), var(--row)), var(--bg-primary, Canvas); }
 .cv-text { padding: 0 8px 0 4px; }
@@ -2376,3 +2376,23 @@ body[data-json-view="grid"] #stats {
 }
 .cv-cell.cv-waiting::after { content: '…'; color: var(--fg-secondary); }
 .cv-spacer { flex: 0 0 auto; }
+
+/* A change put back from its first row (») or from the toolbar */
+.cv-revertable { --revert: 18px; }
+.cv-revert {
+    float: left;
+    width: 16px;
+    height: 18px;
+    margin: 1px 0 0 -6px;
+    padding: 0;
+    border: none;
+    border-radius: 2px;
+    background: transparent;
+    color: var(--vscode-gitDecoration-modifiedResourceForeground, #e2c08d);
+    font-weight: 700;
+    line-height: 18px;
+    cursor: pointer;
+}
+.cv-revert:hover:not(:disabled) { background-color: var(--hover-bg); }
+.cv-revert:disabled { opacity: 0.4; cursor: default; }
+#cvRevert { font-size: 12px; padding: 4px 10px; }

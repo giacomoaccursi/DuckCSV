@@ -16,6 +16,7 @@ import { indexLines } from '../changes/lineIndex';
 import { diffLines, LineChange } from '../changes/lineDiff';
 import { LineTexts, LineText, Side } from '../changes/lineTexts';
 import { TableColumn, compareTables, describeParquet, tableRows } from '../changes/tableDiff';
+import { CannotRevert, CsvDialectOf, CsvReverts, RevertPlan, tablePlan } from '../changes/revertPlans';
 import { TextEncoding } from '../shared/textEncoding';
 import { IQueryEngine } from '../services/IQueryEngine';
 
@@ -29,6 +30,8 @@ export type ChangesSource = {
   refresh: () => void;
   /** Discard every change (its preview asks first). */
   discard: () => void;
+  /** Put one change back (its preview applies it, one step to undo); none: changes can't be put back one by one. */
+  revert?: (plan: RevertPlan) => Promise<void>;
 } & (
   | {
     kind: 'text';
@@ -36,6 +39,8 @@ export type ChangesSource = {
     nowEncoding?: TextEncoding;
     /** Its first line names the columns (a CSV file's): kept in sight. */
     header: boolean;
+    /** A CSV file's dialect: its changes can be put back one by one (by its records). */
+    csv?: CsvDialectOf;
   }
   /** A Parquet file, read by DuckDB */
   | { kind: 'table'; engine: IQueryEngine }
@@ -57,12 +62,16 @@ export type ChangesViewMessage =
      * undefined: too many changes)
      */
     table?: { columns: { a: TableColumn[]; b: TableColumn[] }; changedColumns?: string[]; changedIn?: Record<number, string[]> };
+    /** Its changes can be put back one by one */
+    revertable?: boolean;
   }
   | { type: 'lines'; requestId: number; got: Got[] }
   | { type: 'stale'; reason: StaleReason }
   /** Its preview closed: not compared again; `unsaved`: with the changes shown */
   | { type: 'previewClosed'; unsaved: boolean }
-  | { type: 'failed'; message: string };
+  | { type: 'failed'; message: string }
+  /** A change could not be put back, and why */
+  | { type: 'revertFailed'; message: string };
 
 /** Lines (or rows) [from, to) of a side; a table's: only the cells of these columns (indexes in its file's). */
 export type Want = [side: Side, from: number, to: number, columns?: number[]];
@@ -73,12 +82,16 @@ export type ChangesViewRequest =
   | { type: 'ready' }
   | { type: 'lines'; requestId: number; want: Want[] }
   | { type: 'refresh' }
-  | { type: 'discard' };
+  | { type: 'discard' }
+  /** Put change `change` (its index in the diff) back */
+  | { type: 'revert'; change: number };
 
 /** Two files compared: what the view is told, and their lines (or rows) read on demand. */
 interface Comparison {
   readonly shown: Extract<ChangesViewMessage, { type: 'diff' }>;
   read(want: Want[]): Promise<Got[]>;
+  /** What putting change `k` back takes (none: changes can't be put back one by one). */
+  plan?(k: number): Promise<RevertPlan>;
   close(): Promise<void>;
 }
 
@@ -92,6 +105,8 @@ export class ChangesPanel {
   private disposed = false;
   /** The preview it compares for is open (to compare again). */
   private previewOpen = true;
+  /** Changed since it compared: no change put back until compared again (its rows may have moved). */
+  private stale = false;
   private readonly disposables: vscode.Disposable[] = [];
 
   /** Compare `source` in its file's view (made, or shown again). */
@@ -112,7 +127,10 @@ export class ChangesPanel {
 
   /** What the view of `filePath` shows is out of date (if one is open). */
   static outOfDate(filePath: string, reason: StaleReason): void {
-    ChangesPanel.panels.get(filePath)?.post({ type: 'stale', reason });
+    const view = ChangesPanel.panels.get(filePath);
+    if (!view) { return; }
+    view.stale = true;
+    view.post({ type: 'stale', reason });
   }
 
   /** The view of `filePath` closed (if one is open): its changes were discarded. */
@@ -138,6 +156,7 @@ export class ChangesPanel {
     const previous = { source: this.source, comparison: this.comparison };
     this.source = source;
     this.previewOpen = true;
+    this.stale = false;
     this.comparison = undefined;
     this.shown = undefined;
     await previous.comparison?.close();
@@ -150,7 +169,7 @@ export class ChangesPanel {
       await mkdir(join(source.copyDir, 'on disk'));
       await copyFile(source.filePath, saved, constants.COPYFILE_FICLONE);
       const comparison = source.kind === 'table'
-        ? await compareTableFiles(source.engine, saved, source.copyPath, basename(source.filePath))
+        ? await compareTableFiles(source.engine, saved, source.copyPath, basename(source.filePath), !!source.revert)
         : await compareTextFiles(source, saved);
       // Compared again meanwhile, or closed: this one is not shown
       if (this.source !== source || this.disposed) { await comparison.close(); return; }
@@ -179,6 +198,19 @@ export class ChangesPanel {
       case 'discard':
         if (this.previewOpen) { this.source?.discard(); }
         return;
+      case 'revert': {
+        const { comparison, source } = this;
+        if (!this.previewOpen || !comparison?.plan || !source?.revert) { return; }
+        try {
+          if (this.stale) { throw new CannotRevert('Changed since: compare again first.'); }
+          await source.revert(await comparison.plan(message.change));
+          // Shown as it is now
+          source.refresh();
+        } catch (error: unknown) {
+          this.post({ type: 'revertFailed', message: error instanceof Error ? error.message : String(error) });
+        }
+        return;
+      }
       case 'lines': {
         const comparison = this.comparison;
         if (!comparison) { return; }
@@ -219,13 +251,19 @@ async function compareTextFiles(source: Extract<ChangesSource, { kind: 'text' }>
     const header = source.header && a.count > 0 && b.count > 0
       ? { a: (await texts.lines('a', 0, 1))[0], b: (await texts.lines('b', 0, 1))[0] }
       : undefined;
+    // A CSV file's changes put back by its records
+    const reverts = source.csv && source.revert ? new CsvReverts(texts, { a: saved, b: source.copyPath }, { a, b }, changes, source.csv) : undefined;
     return {
-      shown: { type: 'diff', fileName: basename(source.filePath), time: Date.now(), lines: { a: a.count, b: b.count }, changes, header },
+      shown: {
+        type: 'diff', fileName: basename(source.filePath), time: Date.now(), lines: { a: a.count, b: b.count }, changes, header,
+        revertable: reverts ? true : undefined,
+      },
       read: async (want) => {
         const got: Got[] = [];
         for (const [side, from, to] of want) { got.push([side, from, await texts.lines(side, from, to)]); }
         return got;
       },
+      plan: reverts && ((k: number) => reverts.plan(k)),
       close: () => texts.close(),
     };
   } catch (error: unknown) {
@@ -235,7 +273,7 @@ async function compareTextFiles(source: Extract<ChangesSource, { kind: 'text' }>
 }
 
 /** Two Parquet files, row by row (read by DuckDB). */
-async function compareTableFiles(engine: IQueryEngine, saved: string, copy: string, fileName: string): Promise<Comparison> {
+async function compareTableFiles(engine: IQueryEngine, saved: string, copy: string, fileName: string, revertable: boolean): Promise<Comparison> {
   const close = async () => {
     // DuckDB forgets them (DuckDB-WASM keeps what it read of a file)
     for (const path of [saved, copy]) { await engine.dropFile?.(path).catch(() => { /* best effort */ }); }
@@ -248,7 +286,9 @@ async function compareTableFiles(engine: IQueryEngine, saved: string, copy: stri
       shown: {
         type: 'diff', fileName, time: Date.now(), lines: { a: a.rows, b: b.rows }, changes,
         table: { columns: { a: a.columns, b: b.columns }, changedColumns, changedIn },
+        revertable: revertable || undefined,
       },
+      plan: revertable ? (k: number) => tablePlan(engine, a, changes[k]) : undefined,
       // Rows of a side with the same columns: read at once
       read: async (want) => {
         const groups = new Map<string, Want[]>();
@@ -300,6 +340,7 @@ export function changesHtml(webview: vscode.Webview, extensionUri: vscode.Uri): 
         <button id="cvPrev" class="btn" data-tooltip="Previous change (Shift+F7)" aria-label="Previous change">▲</button>
         <span id="cvAt" class="cv-at" aria-live="polite"></span>
         <button id="cvNext" class="btn" data-tooltip="Next change (F7)" aria-label="Next change">▼</button>
+        <button id="cvRevert" class="btn hidden" data-tooltip="Revert the change gone to: put it back as it is on disk">Revert</button>
         <button id="cvOnly" class="btn hidden" aria-pressed="false">Only changed columns</button>
         <div class="cv-mode" role="group" aria-label="View">
           <button id="cvSplit" class="btn" aria-pressed="true">Side by side</button>

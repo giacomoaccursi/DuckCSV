@@ -18,7 +18,7 @@ import { Services } from '../services/Services';
 import { defaultSidePanelOpener } from './SidePanelOpener';
 import {
   CommandHistory, Command, EditCellCommand, InsertRowCommand, DeleteRowsCommand, BatchCommand,
-  InsertColumnCommand, RenameColumnCommand, MoveColumnCommand, DeleteColumnCommand,
+  InsertColumnCommand, RenameColumnCommand, MoveColumnCommand, DeleteColumnCommand, RevertChangeCommand,
 } from '../services/CommandHistory';
 import { pickFormatAndSave } from '../shared/formatPicker';
 import { WebviewMessage, DataPagePayload, RowMutationPayload } from '../types';
@@ -29,6 +29,7 @@ import { fileFormat } from '../shared/fileFormat';
 import { TextEncoding, UnencodableError } from '../shared/textEncoding';
 import { compareLimits, compareTexts, longestLine, readText } from './compareDocuments';
 import { ChangesPanel } from './ChangesPanel';
+import { RevertPlan } from '../changes/revertPlans';
 import { JsonPreview } from './JsonPreview';
 import { JsonNode, JsonPath, pathText } from '../json/JsonDocument';
 import { patchJson } from '../json/patchJson';
@@ -1227,8 +1228,10 @@ export class CsvPreviewPanel extends BasePanel {
     const large = parquet || this.fileSize > compareLimits.size;
     const dir = await mkdtemp(join(tmpdir(), 'duckcsv-changes-'));
     let handedOver = false;
-    const refresh = () => { void this.serialize(() => this.showChanges()); };
-    const discard = () => { void this.serialize(() => this.discardChanges()); };
+    const refresh = () => { this.serialize(() => this.showChanges()).catch(error => this.postError(error)); };
+    const discard = () => { this.serialize(() => this.discardChanges()).catch(error => this.postError(error)); };
+    // A table's changes (a CSV or Parquet file's, not a JSON file's) put back one by one
+    const revert = this.json ? undefined : (plan: RevertPlan) => this.serialize(() => this.revertChange(plan));
     try {
       const location = large ? vscode.ProgressLocation.Notification : vscode.ProgressLocation.Window;
       await vscode.window.withProgress({ location, title: `Comparing ${this.fileName}` }, async () => {
@@ -1237,12 +1240,13 @@ export class CsvPreviewPanel extends BasePanel {
           const copy = join(dir, 'not-saved.parquet');
           await this.tableExporter.exportAuto(this.tableName, copy);
           handedOver = true;
-          await ChangesPanel.show(this.extensionUri, { kind: 'table', filePath, copyPath: copy, copyDir: dir, engine: this.engine, refresh, discard });
+          await ChangesPanel.show(this.extensionUri, { kind: 'table', filePath, copyPath: copy, copyDir: dir, engine: this.engine, refresh, discard, revert });
           return;
         }
         // What Save would write, written to a copy and read as the file is
         const copy = join(dir, this.fileName);
-        const layout = this.json ? undefined : this.tableManager.getTableMeta(this.tableName)?.layout;
+        const meta = this.json ? undefined : this.tableManager.getTableMeta(this.tableName);
+        const layout = meta?.layout;
         const encoding = layout?.encoding;
         let written: TextEncoding | undefined = encoding;
         if (this.json) {
@@ -1261,10 +1265,12 @@ export class CsvPreviewPanel extends BasePanel {
           handedOver = true;
           return ChangesPanel.show(this.extensionUri, {
             kind: 'text', filePath, copyPath: copy, copyDir: dir, savedEncoding: encoding, nowEncoding: written,
-            header: !!layout?.header, refresh, discard,
+            header: !!layout?.header, refresh, discard, revert,
+            csv: layout && meta ? { delimiter: meta.delimiterChar, quote: layout.quote ?? '"', header: layout.header, skip: layout.skipRows ?? 0 } : undefined,
           });
         };
-        if (large || (await stat(copy)).size > compareLimits.size) { await ownView(); return; }
+        // A CSV file's changes in our own view at any size: they can be put back one by one there
+        if (!this.json || large || (await stat(copy)).size > compareLimits.size) { await ownView(); return; }
         const [saved, now] = await Promise.all([readText(filePath, encoding), readText(copy, written)]);
         if (Math.max(longestLine(saved), longestLine(now)) > compareLimits.line) { await ownView(); return; }
         await compareTexts(filePath, saved, now);
@@ -1274,6 +1280,23 @@ export class CsvPreviewPanel extends BasePanel {
     } finally {
       if (!handedOver) { rm(dir, { recursive: true, force: true, maxRetries: 5 }).catch(() => { /* best effort */ }); }
     }
+  }
+
+  /**
+   * Put one change of the file back (from the Changes view): its rows made
+   * the file's again, one step to undo. Its columns must be the file's.
+   */
+  private async revertChange(plan: RevertPlan): Promise<void> {
+    const meta = this.tableManager.getTableMeta(this.tableName);
+    if (!meta) { throw new Error('No table to put the change back in.'); }
+    const names = meta.layout?.headerNames ?? meta.headers;
+    const same = plan.columns
+      ? plan.columns.length === names.length && plan.columns.every((name, i) => name === names[i])
+      : plan.rows.every(row => row.length === names.length);
+    if (!same) { throw new Error('Its columns changed since it was saved: undo the column changes, or discard all changes.'); }
+    await this.commandHistory.execute(new RevertChangeCommand(this.tableManager, this.tableName, plan));
+    this.markDirty();
+    await this.sendCurrentPage();
   }
 
   /**
