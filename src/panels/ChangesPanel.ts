@@ -27,6 +27,8 @@ export type ChangesSource = {
   copyDir: string;
   /** Compare again (its preview makes a new copy). */
   refresh: () => void;
+  /** Discard every change (its preview asks first). */
+  discard: () => void;
 } & (
   | {
     kind: 'text';
@@ -70,7 +72,8 @@ export type Got = [side: Side, from: number, lines: LineText[] | TableRow[], col
 export type ChangesViewRequest =
   | { type: 'ready' }
   | { type: 'lines'; requestId: number; want: Want[] }
-  | { type: 'refresh' };
+  | { type: 'refresh' }
+  | { type: 'discard' };
 
 /** Two files compared: what the view is told, and their lines (or rows) read on demand. */
 interface Comparison {
@@ -110,6 +113,11 @@ export class ChangesPanel {
   /** What the view of `filePath` shows is out of date (if one is open). */
   static outOfDate(filePath: string, reason: StaleReason): void {
     ChangesPanel.panels.get(filePath)?.post({ type: 'stale', reason });
+  }
+
+  /** The view of `filePath` closed (if one is open): its changes were discarded. */
+  static close(filePath: string): void {
+    ChangesPanel.panels.get(filePath)?.panel.dispose();
   }
 
   /** The preview of `filePath` closed (`unsaved`: with changes not saved): its view can't compare again. */
@@ -167,6 +175,9 @@ export class ChangesPanel {
         return;
       case 'refresh':
         if (this.previewOpen) { this.source?.refresh(); }
+        return;
+      case 'discard':
+        if (this.previewOpen) { this.source?.discard(); }
         return;
       case 'lines': {
         const comparison = this.comparison;
@@ -295,6 +306,7 @@ export function changesHtml(webview: vscode.Webview, extensionUri: vscode.Uri): 
           <button id="cvUnified" class="btn" aria-pressed="false">Unified</button>
         </div>
         <button id="cvRefresh" class="btn" data-tooltip="Compare again" aria-label="Compare again">↻</button>
+        <button id="cvDiscard" class="btn" data-tooltip="Discard all changes: read the file again from disk">Discard all</button>
       </div>
     </div>
     <div id="cvNotice" class="cv-notice hidden" role="status"></div>

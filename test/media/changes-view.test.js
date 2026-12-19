@@ -101,6 +101,12 @@ describe('The changes view', () => {
     expect(rows()[0][0]).toBe('4847,name 47,city');
   });
 
+  it('Discard all: asked of its preview', () => {
+    post(diff);
+    document.getElementById('cvDiscard').click();
+    expect(sent).toContainEqual({ type: 'discard' });
+  });
+
   it('out of date after a change: said, compared again on demand', () => {
     post(diff);
     post({ type: 'stale', reason: 'changed' });
@@ -122,6 +128,7 @@ describe('The changes view', () => {
     expect(notice.textContent).toMatch(/^Saved since/);
     expect(notice.querySelector('button')).toBeNull();
     expect(document.getElementById('cvRefresh').disabled).toBe(true);
+    expect(document.getElementById('cvDiscard').disabled).toBe(true);
     post({ type: 'previewClosed', unsaved: true });
     expect(notice.textContent).toBe('Its preview was closed: these changes were not saved.');
   });

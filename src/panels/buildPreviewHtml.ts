@@ -37,7 +37,8 @@ export function buildPreviewHtml(webview: vscode.Webview, extensionUri: vscode.U
         </button>
         <button id="changesBtn" class="btn changes-btn hidden" data-tooltip="Compare with the file on disk: what Save would change">
           <span class="changes-dot" aria-hidden="true">●</span> Changes
-        </button>`;
+        </button>
+        <button id="discardBtn" class="btn hidden" data-tooltip="Discard all changes: read the file again from disk">Discard</button>`;
   const toolbarHtml = /* html */ `
     <div class="toolbar">
       <div class="toolbar-left">

@@ -61,6 +61,7 @@ const el = {
   split: document.getElementById('cvSplit'),
   unified: document.getElementById('cvUnified'),
   refresh: document.getElementById('cvRefresh'),
+  discard: document.getElementById('cvDiscard'),
   only: document.getElementById('cvOnly'),
   notice: document.getElementById('cvNotice'),
   body: document.getElementById('cvBody'),
@@ -80,6 +81,7 @@ window.addEventListener('message', (event) => {
     case 'previewClosed':
       view.previewOpen = false;
       el.refresh.disabled = true;
+      el.discard.disabled = true;
       // Said what is out of date: said again, without comparing again
       notice(message.unsaved ? 'closed' : view.notice);
       break;
@@ -106,6 +108,7 @@ function show(diff) {
   el.body.classList.remove('hidden');
   view.previewOpen = true;
   el.refresh.disabled = false;
+  el.discard.disabled = false;
   notice(undefined);
   el.file.textContent = diff.fileName;
   el.file.title = `As of ${new Date(diff.time).toLocaleTimeString()}`;
@@ -708,6 +711,8 @@ new ResizeObserver(() => { if (view.diff) { sizeRows(); } }).observe(el.body);
 el.prev.addEventListener('click', () => step(-1));
 el.next.addEventListener('click', () => step(1));
 el.refresh.addEventListener('click', refresh);
+// Its preview asks first
+el.discard.addEventListener('click', () => vscode.postMessage({ type: 'discard' }));
 for (const [button, mode] of [[el.split, 'split'], [el.unified, 'unified']]) {
   button.addEventListener('click', () => {
     if (view.mode === mode || !view.diff) { return; }

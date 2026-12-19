@@ -43,6 +43,17 @@ describe('The Changes button', () => {
     expect(shown()).toBe(false);
   });
 
+  it('Discard: shown while there are changes to save; a click asks for it', () => {
+    const discard = document.getElementById('discardBtn');
+    expect(discard.classList.contains('hidden')).toBe(true);
+    post({ type: 'dirty', dirty: true, comparable: true });
+    expect(discard.classList.contains('hidden')).toBe(false);
+    discard.click();
+    expect(sent).toContainEqual({ type: 'discardChanges' });
+    post({ type: 'dirty', dirty: false, comparable: true });
+    expect(discard.classList.contains('hidden')).toBe(true);
+  });
+
   it('changes not to be compared as text (a Parquet file): not shown', () => {
     post({ type: 'dirty', dirty: true, comparable: false });
     expect(shown()).toBe(false);
@@ -57,5 +68,6 @@ describe('A page to look at only', () => {
   it('has no Changes button', async () => {
     await page(true);
     expect(document.getElementById('changesBtn')).toBeNull();
+    expect(document.getElementById('discardBtn')).toBeNull();
   });
 });

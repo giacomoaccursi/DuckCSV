@@ -71,8 +71,13 @@ export function clearSavedStatus() {
   if (el && el.classList.contains('save-status-saved')) { show('none', '', ''); }
 }
 
-/** The Changes button (what Save would change, next to the file on disk): shown while there are changes to save. */
-export function showChangesButton(shown) {
+/**
+ * The Changes button (what Save would change, next to the file on disk) and
+ * the Discard one: shown while there are changes to save (`dirty`).
+ */
+export function showChangesButton(shown, dirty = shown) {
   const button = document.getElementById('changesBtn');
   if (button) { button.classList.toggle('hidden', !shown); }
+  const discard = document.getElementById('discardBtn');
+  if (discard) { discard.classList.toggle('hidden', !dirty); }
 }

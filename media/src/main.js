@@ -58,7 +58,7 @@ function handleExtensionMessage(message) {
     case 'saveFailed':
       onSaveMessage(message);
       break;
-    case 'dirty': showChangesButton(message.dirty && message.comparable); break;
+    case 'dirty': showChangesButton(message.dirty && message.comparable, message.dirty); break;
     case 'error': showError(message.message); clearSortingLock(); break;
     case 'queryError':
       setQueryRunning(false);
@@ -126,6 +126,8 @@ function bindEvents() {
   if (saveAsBtn) { saveAsBtn.addEventListener('click', () => sendMessage({ type: 'saveAs' })); }
   const changesBtn = document.getElementById('changesBtn');
   if (changesBtn) { changesBtn.addEventListener('click', () => sendMessage({ type: 'showChanges' })); }
+  const discardBtn = document.getElementById('discardBtn');
+  if (discardBtn) { discardBtn.addEventListener('click', () => sendMessage({ type: 'discardChanges' })); }
   const fileInfoBtn = document.getElementById('fileInfoBtn');
   if (fileInfoBtn) { fileInfoBtn.addEventListener('click', () => sendMessage({ type: 'fileInfo' })); }
 

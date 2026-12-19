@@ -200,6 +200,8 @@ export type WebviewMessage =
   | { type: 'saveAs' }
   /** The changes not saved, next to the file on disk */
   | { type: 'showChanges' }
+  /** Discard every change not saved (after asking): the file read again from disk */
+  | { type: 'discardChanges' }
   | { type: 'undo' }
   | { type: 'redo' }
   | { type: 'addTable'; filePath: string }

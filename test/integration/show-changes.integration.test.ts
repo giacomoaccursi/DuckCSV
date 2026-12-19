@@ -289,4 +289,60 @@ describe('Changes', () => {
       expect(shown(b).length).toBeLessThan(1000);
     });
   });
+
+  describe('Discard all changes', () => {
+    const asked = () => vi.spyOn(vscode.window as any, 'showWarningMessage');
+
+    it('a CSV file: asked first; cancelled, nothing changes; confirmed, the file read again from disk', async () => {
+      const { panel, path } = await open('people.csv', CSV);
+      await panel.send({ type: 'editCell', rowid: 1, columnIndex: 1, value: 'Robert' });
+      const ask = asked().mockResolvedValueOnce(undefined);
+      await panel.send({ type: 'discardChanges' });
+      expect(ask.mock.calls[0][0]).toBe("Discard all changes to people.csv? It is read again from disk; this can't be undone.");
+      expect((await panel.fetchPage(0, 10))!.rows[1][1]).toBe('Robert');
+      asked().mockResolvedValueOnce('Discard Changes');
+      await panel.send({ type: 'discardChanges' });
+      expect((await panel.fetchPage(0, 10))!.rows.map(r => r[1])).toEqual(['Ann', 'Bob']);
+      expect(panel.last('dirty')).toEqual({ type: 'dirty', dirty: false, comparable: true });
+      expect(created[created.length - 1].title).toBe('people.csv');
+      expect(readFileSync(path, 'utf8')).toBe(CSV);
+      // Nothing to undo: the changes are gone
+      await panel.send({ type: 'undo' });
+      expect((await panel.fetchPage(0, 10))!.rows.map(r => r[1])).toEqual(['Ann', 'Bob']);
+    });
+
+    it('a JSON file: its tree as the file has it', async () => {
+      const text = '{\n  "name": "shop",\n  "port": 80\n}\n';
+      const { panel, path } = await open('shop.json', text);
+      await panel.send({ type: 'jsonEdit', requestId: 1, op: 'set', path: ['port'], value: '9090' });
+      asked().mockResolvedValueOnce('Discard Changes');
+      panel.clearMessages();
+      await panel.send({ type: 'discardChanges' });
+      expect(panel.last('jsonView')).toMatchObject({ reset: true, root: { kind: 'object', count: 2 } });
+      expect(panel.last('dirty')).toEqual({ type: 'dirty', dirty: false, comparable: true });
+      await panel.send({ type: 'jsonRead', requestId: 2, reads: [{ path: [], from: 0, count: 10 }] });
+      expect(JSON.stringify(panel.last('jsonRead'))).toContain('80');
+      expect(readFileSync(path, 'utf8')).toBe(text);
+    });
+
+    it('from the Changes view: its preview asks, discards, and the view closes', async () => {
+      const limits = { ...compareLimits };
+      compareLimits.size = 0;
+      try {
+        const { panel } = await open('people.csv', CSV);
+        await panel.send({ type: 'editCell', rowid: 1, columnIndex: 1, value: 'Robert' });
+        await panel.send({ type: 'showChanges' });
+        const view = created.find(p => p.viewType === 'duckcsvChanges')!;
+        await view.send({ type: 'ready' });
+        asked().mockResolvedValueOnce('Discard Changes');
+        await view.send({ type: 'discard' });
+        await vi.waitFor(() => expect(view.disposed).toBe(true));
+        // Read again from disk (the view closed first: nothing left to compare)
+        await vi.waitFor(() => expect(panel.last('dirty')).toEqual({ type: 'dirty', dirty: false, comparable: true }));
+        await vi.waitFor(async () => expect((await panel.fetchPage(0, 10))!.rows.map(r => r[1])).toEqual(['Ann', 'Bob']));
+      } finally {
+        Object.assign(compareLimits, limits);
+      }
+    });
+  });
 });

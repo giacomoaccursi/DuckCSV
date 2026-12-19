@@ -37,6 +37,7 @@ import { patchJson } from '../json/patchJson';
 export const PARQUET_EDITOR = 'duckcsv.parquet';
 
 const RELOAD_FROM_DISK = 'Reload from Disk';
+const DISCARD_CHANGES = 'Discard Changes';
 const KEEP_MY_CHANGES = 'Keep My Changes';
 const OVERWRITE = 'Overwrite';
 const SAVE_ANYWAY = 'Save Anyway';
@@ -303,6 +304,9 @@ export class CsvPreviewPanel extends BasePanel {
       case 'showChanges':
         // After the changes asked for before it
         await this.serialize(() => this.showChanges());
+        return true;
+      case 'discardChanges':
+        await this.serialize(() => this.discardChanges());
         return true;
       case 'cancelQuery':
         // Restarts the shared engine; every panel (this one included) reloads
@@ -1224,6 +1228,7 @@ export class CsvPreviewPanel extends BasePanel {
     const dir = await mkdtemp(join(tmpdir(), 'duckcsv-changes-'));
     let handedOver = false;
     const refresh = () => { void this.serialize(() => this.showChanges()); };
+    const discard = () => { void this.serialize(() => this.discardChanges()); };
     try {
       const location = large ? vscode.ProgressLocation.Notification : vscode.ProgressLocation.Window;
       await vscode.window.withProgress({ location, title: `Comparing ${this.fileName}` }, async () => {
@@ -1232,7 +1237,7 @@ export class CsvPreviewPanel extends BasePanel {
           const copy = join(dir, 'not-saved.parquet');
           await this.tableExporter.exportAuto(this.tableName, copy);
           handedOver = true;
-          await ChangesPanel.show(this.extensionUri, { kind: 'table', filePath, copyPath: copy, copyDir: dir, engine: this.engine, refresh });
+          await ChangesPanel.show(this.extensionUri, { kind: 'table', filePath, copyPath: copy, copyDir: dir, engine: this.engine, refresh, discard });
           return;
         }
         // What Save would write, written to a copy and read as the file is
@@ -1256,7 +1261,7 @@ export class CsvPreviewPanel extends BasePanel {
           handedOver = true;
           return ChangesPanel.show(this.extensionUri, {
             kind: 'text', filePath, copyPath: copy, copyDir: dir, savedEncoding: encoding, nowEncoding: written,
-            header: !!layout?.header, refresh,
+            header: !!layout?.header, refresh, discard,
           });
         };
         if (large || (await stat(copy)).size > compareLimits.size) { await ownView(); return; }
@@ -1269,6 +1274,27 @@ export class CsvPreviewPanel extends BasePanel {
     } finally {
       if (!handedOver) { rm(dir, { recursive: true, force: true, maxRetries: 5 }).catch(() => { /* best effort */ }); }
     }
+  }
+
+  /**
+   * Discard every change not saved: the file read again from disk, as it
+   * is there (after asking: it can't be undone).
+   */
+  private async discardChanges(): Promise<void> {
+    if (!this.isDirty || this.readOnlyOf) { return; }
+    const choice = await vscode.window.showWarningMessage(
+      `Discard all changes to ${this.fileName}? It is read again from disk; this can't be undone.`,
+      { modal: true }, DISCARD_CHANGES
+    );
+    if (choice !== DISCARD_CHANGES) { return; }
+    this.viewState.reset();
+    // A query's result was of the rows discarded
+    await this.inlineQuery.clear();
+    this.commandHistory.clear();
+    this.setDirty(false);
+    // Nothing left to compare
+    ChangesPanel.close(this.currentUri.fsPath);
+    await this.loadDocument('changed');
   }
 
   private async handleUndo(): Promise<void> {
