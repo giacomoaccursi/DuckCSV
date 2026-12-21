@@ -31,6 +31,8 @@ export type ChangesSource = {
   refresh: () => void;
   /** Discard every change (its preview asks first). */
   discard: () => void;
+  /** Compared: nothing differs from the file (its preview has nothing left to save, if it hasn't changed since). */
+  identical?: () => void;
   /**
    * Put one change back (its preview applies it, one step to undo), if the
    * comparison is still `current` then; none: changes can't be put back one by one.
@@ -182,6 +184,7 @@ export class ChangesPanel {
       this.comparison = comparison;
       this.shown = comparison.shown;
       if (this.ready) { this.post(this.shown); }
+      if (comparison.shown.type === 'diff' && comparison.shown.changes.length === 0) { source.identical?.(); }
     } catch (error: unknown) {
       // Compared again meanwhile, or closed (its copy removed)
       if (this.source !== source || this.disposed) { return; }

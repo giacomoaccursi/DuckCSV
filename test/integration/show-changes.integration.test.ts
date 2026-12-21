@@ -390,6 +390,36 @@ describe('Changes', () => {
       expect(await rows(panel)).toHaveLength(7);
     });
 
+    it('everything put back: nothing left to save; a new edit, or an undo, brings the changes back', async () => {
+      const { panel } = await open('people.csv', CSV);
+      await panel.send({ type: 'editCell', rowid: 1, columnIndex: 1, value: 'Robert' });
+      expect(panel.last('dirty')).toMatchObject({ dirty: true });
+      await panel.send({ type: 'showChanges' });
+      await viewed();
+      expect((await revert(0)).changes).toEqual([]);
+      await vi.waitFor(() => expect(panel.last('dirty')).toMatchObject({ dirty: false }));
+      expect(panel.last('dirty')).toMatchObject({ comparable: true });
+      // Undone: the change is back
+      await panel.send({ type: 'undo' });
+      expect(panel.last('dirty')).toMatchObject({ dirty: true });
+      expect((await rows(panel))[1][1]).toBe('Robert');
+      // An edit made while it compared: not cleared
+      await panel.send({ type: 'redo' });
+      await panel.send({ type: 'showChanges' });
+      await viewed();
+      await panel.send({ type: 'editCell', rowid: 0, columnIndex: 1, value: 'Anna' });
+      expect(panel.last('dirty')).toMatchObject({ dirty: true });
+    });
+
+    it('a JSON file put back: nothing left to save', async () => {
+      const { panel } = await open('shop.json', '{\n  "a": 1,\n  "b": 2\n}\n');
+      await panel.send({ type: 'jsonEdit', requestId: 1, op: 'set', path: ['b'], value: '3' });
+      await panel.send({ type: 'showChanges' });
+      await viewed();
+      expect((await revert(0)).changes).toEqual([]);
+      await vi.waitFor(() => expect(panel.last('dirty')).toMatchObject({ dirty: false }));
+    });
+
     it('not when changed since it compared, nor when its columns changed', async () => {
       const { panel } = await open('people.csv', CSV);
       await panel.send({ type: 'editCell', rowid: 1, columnIndex: 1, value: 'Robert' });

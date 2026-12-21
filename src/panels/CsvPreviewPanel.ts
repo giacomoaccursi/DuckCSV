@@ -597,6 +597,7 @@ export class CsvPreviewPanel extends BasePanel {
 
   /** After a change in the tree (or its undo): the tab's title says whether there is something to save. */
   private jsonChanged(dirty: boolean): void {
+    this.edits++;
     this.setDirty(dirty);
     ChangesPanel.outOfDate(this.currentUri.fsPath, 'changed');
   }
@@ -1193,7 +1194,11 @@ export class CsvPreviewPanel extends BasePanel {
 
   // ─── Helpers ─────────────────────────────────────────────────────────────
 
+  /** Changes made so far (see showChanges: what was compared is what there is now). */
+  private edits = 0;
+
   private markDirty(): void {
+    this.edits++;
     this.setDirty(true);
     ChangesPanel.outOfDate(this.currentUri.fsPath, 'changed');
   }
@@ -1231,6 +1236,9 @@ export class CsvPreviewPanel extends BasePanel {
     let handedOver = false;
     const refresh = () => { this.serialize(() => this.showChanges()).catch(error => this.postError(error)); };
     const discard = () => { this.serialize(() => this.discardChanges()).catch(error => this.postError(error)); };
+    // Compared, and it holds what the file does (the changes put back, an edit undone by hand): nothing to save
+    const edits = this.edits;
+    const identical = () => { if (this.edits === edits) { this.setDirty(false); } };
     // Its changes put back one by one (in turn with the edits: none made since it compared)
     const revert = (plan: RevertPlan, current: () => boolean) => this.serialize(() => this.revertChange(plan, current));
     try {
@@ -1241,7 +1249,7 @@ export class CsvPreviewPanel extends BasePanel {
           const copy = join(dir, 'not-saved.parquet');
           await this.tableExporter.exportAuto(this.tableName, copy);
           handedOver = true;
-          await ChangesPanel.show(this.extensionUri, { kind: 'table', filePath, copyPath: copy, copyDir: dir, engine: this.engine, refresh, discard, revert });
+          await ChangesPanel.show(this.extensionUri, { kind: 'table', filePath, copyPath: copy, copyDir: dir, engine: this.engine, refresh, discard, revert, identical });
           return;
         }
         // What Save would write, written to a copy and read as the file is
@@ -1265,7 +1273,7 @@ export class CsvPreviewPanel extends BasePanel {
         handedOver = true;
         await ChangesPanel.show(this.extensionUri, {
           kind: 'text', filePath, copyPath: copy, copyDir: dir, savedEncoding: encoding, nowEncoding: written,
-          header: !!layout?.header, refresh, discard, revert, json: !!this.json,
+          header: !!layout?.header, refresh, discard, revert, identical, json: !!this.json,
           csv: layout && meta
             ? { delimiter: meta.delimiterChar, quote: layout.quote ?? '"', escape: layout.escape, header: layout.header, skip: layout.skipRows ?? 0 }
             : undefined,
