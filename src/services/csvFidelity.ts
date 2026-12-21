@@ -42,29 +42,37 @@ const CHUNK = 4 << 20;
 const NL = 0x0a;
 const CR = 0x0d;
 
-/** Whether the file has a quote or a blank line at all, by memory-speed searches (carrying a byte between chunks). */
-async function mayDiffer(path: string, quote: number): Promise<boolean> {
+/**
+ * `length` bytes of the file from `position`, into `buffer` at `offset`: the file is open only while it is read
+ * (a long scan must not keep it from being replaced, on Windows, or listed as open).
+ */
+async function readChunk(path: string, buffer: Buffer, offset: number, length: number, position: number): Promise<number> {
   const file = await open(path, 'r');
   try {
-    const buffer = Buffer.allocUnsafe(CHUNK + 1);
-    let carry = -1;
-    let first = true;
-    for (let position = 0; ;) {
-      const offset = carry >= 0 ? 1 : 0;
-      if (offset) { buffer[0] = carry; }
-      const { bytesRead } = await file.read(buffer, offset, CHUNK, position);
-      if (bytesRead === 0) { return false; }
-      const view = buffer.subarray(0, offset + bytesRead);
-      if (quote >= 0 && view.includes(quote)) { return true; }
-      // A blank line: two line breaks in a row (\n\n, \n\r of \n\r\n, \r\r); or the file's first byte one
-      if (view.includes('\n\n') || view.includes('\n\r') || view.includes('\r\r')) { return true; }
-      if (first && (view[0] === NL || view[0] === CR)) { return true; }
-      first = false;
-      carry = view[view.length - 1];
-      position += bytesRead;
-    }
+    return (await file.read(buffer, offset, length, position)).bytesRead;
   } finally {
     await file.close();
+  }
+}
+
+/** Whether the file has a quote or a blank line at all, by memory-speed searches (carrying a byte between chunks). */
+async function mayDiffer(path: string, quote: number): Promise<boolean> {
+  const buffer = Buffer.allocUnsafe(CHUNK + 1);
+  let carry = -1;
+  let first = true;
+  for (let position = 0; ;) {
+    const offset = carry >= 0 ? 1 : 0;
+    if (offset) { buffer[0] = carry; }
+    const bytesRead = await readChunk(path, buffer, offset, CHUNK, position);
+    if (bytesRead === 0) { return false; }
+    const view = buffer.subarray(0, offset + bytesRead);
+    if (quote >= 0 && view.includes(quote)) { return true; }
+    // A blank line: two line breaks in a row (\n\n, \n\r of \n\r\n, \r\r); or the file's first byte one
+    if (view.includes('\n\n') || view.includes('\n\r') || view.includes('\r\r')) { return true; }
+    if (first && (view[0] === NL || view[0] === CR)) { return true; }
+    first = false;
+    carry = view[view.length - 1];
+    position += bytesRead;
   }
 }
 
@@ -180,20 +188,15 @@ export async function scanCsvFidelity(path: string, dialect: FidelityDialect): P
     }
   };
 
-  const file = await open(path, 'r');
-  try {
-    const buffer = Buffer.allocUnsafe(CHUNK);
-    for (let position = 0; ;) {
-      const { bytesRead } = await file.read(buffer, 0, CHUNK, position);
-      if (bytesRead === 0) { break; }
-      const view = buffer.subarray(0, bytesRead);
-      scan(view, position === 0 && dialect.bom && view[0] === 0xef && view[1] === 0xbb && view[2] === 0xbf ? 3 : 0);
-      position += bytesRead;
-      // Let the extension host work between chunks
-      await new Promise<void>(resolve => setImmediate(resolve));
-    }
-  } finally {
-    await file.close();
+  const buffer = Buffer.allocUnsafe(CHUNK);
+  for (let position = 0; ;) {
+    const bytesRead = await readChunk(path, buffer, 0, CHUNK, position);
+    if (bytesRead === 0) { break; }
+    const view = buffer.subarray(0, bytesRead);
+    scan(view, position === 0 && dialect.bom && view[0] === 0xef && view[1] === 0xbb && view[2] === 0xbf ? 3 : 0);
+    position += bytesRead;
+    // Let the extension host work between chunks
+    await new Promise<void>(resolve => setImmediate(resolve));
   }
   // A last record without its line break
   if (!s.atStart) { endRecord(); } else { result.trailing = s.blanksPending; }

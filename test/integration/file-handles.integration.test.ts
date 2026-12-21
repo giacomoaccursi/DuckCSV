@@ -67,7 +67,8 @@ describe('Files read and saved by DuckCSV', () => {
     const csv = join(tmp, 'kept.csv');
     writeFileSync(csv, 'id,name\n1,Ann\n2,Bob\n');
     const p = await open(csv);
-    expect(openFiles('kept.csv')).toEqual([]);
+    // (the file is read once more, in the background, for what DuckDB's reading forgets, see csvFidelity)
+    await vi.waitFor(() => expect(openFiles('kept.csv')).toEqual([]));
     await p.send({ type: 'sort', columnIndex: 1, direction: 'desc' });
     const page = (await p.fetchPage(0, 10))!;
     await p.send({ type: 'editCell', rowid: page.rowids[0], columnIndex: 1, value: 'Zed' });
