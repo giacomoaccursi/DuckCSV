@@ -42,6 +42,7 @@ import { BLOCK_SIZE, CELL_TEXT_LIMIT, NESTED_JSON_LIMIT } from '../shared/consta
 import { isInternalColumn, INTERNAL_PREFIX, ROW_ID_COLUMN, ROW_POS_COLUMN } from '../shared/internalColumns';
 import { log } from '../shared/log';
 import { QuotedColumn, quoteCsvField, quotedFields } from '../shared/csvUtils';
+import { CsvFidelity, scanCsvFidelity } from './csvFidelity';
 
 /** Where a database's table comes from, and whether the grid can show it yet (see openDatabaseTable). */
 export interface DatabaseTableSource {
@@ -99,6 +100,12 @@ export interface TableMeta {
   textColumns?: Record<number, string>;
   /** CSV only: how the file is laid out, kept when saving. */
   layout?: CsvLayout;
+  /**
+   * CSV only: what reading the file forgot and saving writes back — blank
+   * lines, fields quoted unlike their column (see csvFidelity) — read in the
+   * background after the file loads (undefined: nothing to keep).
+   */
+  fidelity?: Promise<CsvFidelity | undefined>;
   /** Excel: rows above the sheet's table (a title, notes), not shown. */
   skippedRows?: number;
   /**
@@ -631,8 +638,23 @@ export class TableManager {
       await this.keepJsonValues(meta, uri.fsPath);
       if (meta.textColumns) { LOADED_TABLE_BYTES.set(tableName, Math.max(0, (await this.memoryBytes()) - memoryBefore)); }
     }
+    // Blank lines and quoting unlike the rest of a column: found in the file, in the background
+    if (isCsv && layout && dialect && !dialect.comment && !encoding && rejected.count === 0 && quoteSuspectCells === 0) {
+      meta.fidelity = scanCsvFidelity(uri.fsPath, {
+        delimiter: delimiterChar, quote: dialect.quote, escape: layout.escape ?? dialect.quote, header: layout.header, skip: layout.skipRows ?? 0,
+        bom: layout.bom, styles: headers.map((_, i) => layout.quoted?.columns[i]), records: meta.nextRowId ?? 0,
+      }).then(found => this.withColumnIds(meta, found), () => undefined);
+    }
     this.ownTable(meta);
     return meta;
+  }
+
+  /** What the scan found, its columns by id (columns inserted, moved or deleted since keep theirs). */
+  private withColumnIds(meta: TableMeta, found: CsvFidelity | undefined): CsvFidelity | undefined {
+    if (!found) { return undefined; }
+    const ids = this.columnIdsOf(meta);
+    const byId = (cells: Map<number, number[]>) => new Map([...cells].map(([column, rows]) => [ids[column], rows]));
+    return { ...found, quotedCells: byId(found.quotedCells), plainCells: byId(found.plainCells) };
   }
 
   /**

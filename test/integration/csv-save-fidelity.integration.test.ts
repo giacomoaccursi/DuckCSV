@@ -22,8 +22,11 @@ import { CsvPreviewPanel } from '../../src/panels/CsvPreviewPanel';
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
 const extUri = vscode.Uri.file('/fake-extension');
 
-/** `file`: the CSV; the cell of its last row (`column`) is set to `value`; `saved`: the file Save writes. */
-interface Case { label: string; name?: string; file: string; column?: number; value?: string; saved: string }
+/**
+ * `file`: the CSV; the cell of its last row (`column`) is set to `value` (or the row `deleteRow` is deleted);
+ * `saved`: the file Save writes.
+ */
+interface Case { label: string; name?: string; file: string; column?: number; value?: string; deleteRow?: number; saved: string }
 
 const CASES: Case[] = [
   {
@@ -43,6 +46,42 @@ const CASES: Case[] = [
     file: "id;name\n1;'a;b'\n2;'it''s'\n3;c\n",
     value: 'Z',
     saved: "id;name\n1;'a;b'\n2;'it''s'\nZ;c\n",
+  },
+  {
+    label: 'a blank line between two records stays; so do those before the first and after the last',
+    file: 'id,name\n\n1,Ann\n\n\n2,Bob\n3,Cy\n\n',
+    value: 'Z',
+    saved: 'id,name\n\n1,Ann\n\n\n2,Bob\nZ,Cy\n\n',
+  },
+  {
+    label: 'blank lines in a file with CRLF line breaks',
+    file: 'id,name\r\n\r\n1,Ann\r\n\r\n2,Bob\r\n',
+    value: 'Z',
+    saved: 'id,name\r\n\r\n1,Ann\r\n\r\nZ,Bob\r\n',
+  },
+  {
+    label: 'a blank line in a file without a final line break',
+    file: 'id,name\n1,Ann\n\n2,Bob',
+    value: 'Z',
+    saved: 'id,name\n1,Ann\n\nZ,Bob',
+  },
+  {
+    label: 'blank lines in a file with a line before its table',
+    file: 'Report of sales;;\nid;name;x\n1;a;q\n\n2;b;q\n3;c;q\n',
+    value: 'Z',
+    saved: 'Report of sales;;\nid;name;x\n1;a;q\n\n2;b;q\nZ;c;q\n',
+  },
+  {
+    label: 'a blank line inside a quoted value is no blank line',
+    file: 'id,t\n1,"a\n\nb"\n2,x\n',
+    value: 'Z',
+    saved: 'id,t\n1,"a\n\nb"\nZ,x\n',
+  },
+  {
+    label: 'a row deleted takes the blank lines before it along',
+    file: 'id,name\n1,Ann\n\n\n2,Bob\n\n3,Cy\n',
+    deleteRow: 1,
+    saved: 'id,name\n1,Ann\n\n3,Cy\n',
   },
   {
     label: 'a backslash where nothing is escaped is left alone',
@@ -86,7 +125,11 @@ describe('Saving a CSV changes only what was edited', () => {
       writeFileSync(path, c.file);
       const panel = await open(path);
       const page = (await panel.fetchPage(0, 100))!;
-      await panel.send({ type: 'editCell', rowid: page.rowids[page.rowids.length - 1], columnIndex: c.column ?? 0, value: c.value ?? 'EDITED' });
+      if (c.deleteRow !== undefined) {
+        await panel.send({ type: 'deleteRow', rowid: page.rowids[c.deleteRow] });
+      } else {
+        await panel.send({ type: 'editCell', rowid: page.rowids[page.rowids.length - 1], columnIndex: c.column ?? 0, value: c.value ?? 'EDITED' });
+      }
       await panel.send({ type: 'save' });
       expect(panel.last('error')).toBeUndefined();
       expect(readFileSync(path, 'utf8')).toBe(c.saved);

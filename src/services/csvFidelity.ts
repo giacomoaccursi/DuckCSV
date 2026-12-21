@@ -1,0 +1,203 @@
+/**
+ * What DuckDB's reading of a CSV file forgets, and saving must write back as
+ * it was: the blank lines between its records, and the fields written
+ * between quotes (or not) unlike the rest of their column ("Ann" among
+ * unquoted names, an empty "" field). Read from the file itself, in the
+ * background after it loads, by row id (the record's number): a row moved or
+ * deleted takes its own along.
+ *
+ * Files with neither (most of them) are told apart at memory speed first, and
+ * keep the fast writer.
+ */
+
+import { open } from 'fs/promises';
+import { QuotedColumn } from '../shared/csvUtils';
+
+export interface CsvFidelity {
+  /** Blank lines before a row's record, by its row id; `trailing`: after the last one. */
+  blanks: Map<number, number>;
+  trailing: number;
+  /** Fields quoted though their column's style leaves them unquoted: by column position, row ids. */
+  quotedCells: Map<number, number[]>;
+  /** Fields unquoted though their column's style quotes them (an empty field in a column quoting its values): same. */
+  plainCells: Map<number, number[]>;
+}
+
+export interface FidelityDialect {
+  delimiter: string;
+  quote: string;
+  /** What escapes a quote inside quotes: the quote itself (doubled), or another character. */
+  escape: string;
+  header: boolean;
+  /** Lines before the table. */
+  skip: number;
+  bom: boolean;
+  /** How each column is quoted (see quotedFields), by position. */
+  styles: QuotedColumn[];
+  /** The records the table holds: the file must have as many, else its rows are not those records. */
+  records: number;
+}
+
+const CHUNK = 4 << 20;
+const NL = 0x0a;
+const CR = 0x0d;
+
+/** Whether the file has a quote or a blank line at all, by memory-speed searches (carrying a byte between chunks). */
+async function mayDiffer(path: string, quote: number): Promise<boolean> {
+  const file = await open(path, 'r');
+  try {
+    const buffer = Buffer.allocUnsafe(CHUNK + 1);
+    let carry = -1;
+    let first = true;
+    for (let position = 0; ;) {
+      const offset = carry >= 0 ? 1 : 0;
+      if (offset) { buffer[0] = carry; }
+      const { bytesRead } = await file.read(buffer, offset, CHUNK, position);
+      if (bytesRead === 0) { return false; }
+      const view = buffer.subarray(0, offset + bytesRead);
+      if (quote >= 0 && view.includes(quote)) { return true; }
+      // A blank line: two line breaks in a row (\n\n, \n\r of \n\r\n, \r\r); or the file's first byte one
+      if (view.includes('\n\n') || view.includes('\n\r') || view.includes('\r\r')) { return true; }
+      if (first && (view[0] === NL || view[0] === CR)) { return true; }
+      first = false;
+      carry = view[view.length - 1];
+      position += bytesRead;
+    }
+  } finally {
+    await file.close();
+  }
+}
+
+interface Scan {
+  /** Lines of the table (after the lines to skip) not yet reached: the lines to skip left. */
+  skipLines: number;
+  atStart: boolean;
+  /** The line break just read was a \r: a \n after it is part of it. */
+  afterCR: boolean;
+  inQuotes: boolean;
+  /** The quote just read inside quotes: closes the field, or (a quote after it) is one of two. */
+  closed: boolean;
+  /** The character just read inside quotes was the escape one (not the quote). */
+  escaped: boolean;
+  fieldQuoted: boolean;
+  empty: boolean;
+  needed: boolean;
+  hasQuote: boolean;
+  column: number;
+  /** The record in the table (-1: the header, still to come when the file has one). */
+  record: number;
+  blanksPending: number;
+}
+
+/** Scan the file's records, or undefined when there is nothing to keep (or the file isn't what the table holds). */
+export async function scanCsvFidelity(path: string, dialect: FidelityDialect): Promise<CsvFidelity | undefined> {
+  const { delimiter, quote, escape } = dialect;
+  const single = (c: string) => c.length === 1 && c.charCodeAt(0) < 128;
+  if (!single(delimiter) || (quote && !single(quote)) || (escape && !single(escape))) { return undefined; }
+  // No quote character (a file without quotes): blank lines only
+  const q = quote ? quote.charCodeAt(0) : -1;
+  if (!(await mayDiffer(path, q))) { return undefined; }
+
+  const d = delimiter.charCodeAt(0);
+  const esc = quote && escape && escape !== quote ? escape.charCodeAt(0) : -1;
+  const columns = dialect.styles.length;
+  const result: CsvFidelity = { blanks: new Map(), trailing: 0, quotedCells: new Map(), plainCells: new Map() };
+  const s: Scan = {
+    skipLines: dialect.skip, atStart: true, afterCR: false, inQuotes: false, closed: false, escaped: false,
+    fieldQuoted: false, empty: true, needed: false, hasQuote: false, column: 0, record: dialect.header ? -1 : 0, blanksPending: 0,
+  };
+  let records = 0;
+
+  const endField = () => {
+    if (s.record >= 0 && s.column < columns) {
+      const style = dialect.styles[s.column];
+      if (s.fieldQuoted) {
+        // Quoted though nothing needs it, and its column doesn't
+        if (!s.needed && !(style === 'all' || (style === 'values' && !s.empty))) { add(result.quotedCells, s.column, s.record); }
+      } else if (!s.hasQuote && (style === 'all' || (style === 'values' && !s.empty))) {
+        add(result.plainCells, s.column, s.record);
+      }
+    }
+    s.column++;
+    s.fieldQuoted = false;
+    s.empty = true;
+    s.needed = false;
+    s.hasQuote = false;
+  };
+  const endRecord = () => {
+    endField();
+    if (s.record >= 0) { records++; }
+    s.record++;
+    s.column = 0;
+    s.atStart = true;
+  };
+  const add = (cells: Map<number, number[]>, column: number, row: number) => {
+    const list = cells.get(column);
+    if (list) { list.push(row); } else { cells.set(column, [row]); }
+  };
+
+  /** One chunk: a synchronous loop (state kept in locals would be slower to hand back and forth than in `s`). */
+  const scan = (view: Buffer, from: number) => {
+    for (let i = from; i < view.length; i++) {
+      const b = view[i];
+      if (s.skipLines > 0) {
+        // Lines before the table: counted by their breaks, whatever is in them
+        if (b === NL && s.afterCR) { s.afterCR = false; continue; }
+        s.afterCR = b === CR;
+        if (b === NL || b === CR) { s.skipLines--; }
+        continue;
+      }
+      if (s.inQuotes) {
+        if (s.escaped) { s.escaped = false; s.needed = true; s.empty = false; continue; }
+        if (b === esc) { s.escaped = true; continue; }
+        if (b === q) { s.inQuotes = false; s.closed = true; continue; }
+        if (b === d || b === NL || b === CR) { s.needed = true; }
+        s.empty = false;
+        continue;
+      }
+      if (s.closed) {
+        s.closed = false;
+        // Two quotes in a row inside quotes: one quote, still inside
+        if (b === q && esc < 0) { s.inQuotes = true; s.needed = true; s.empty = false; continue; }
+      }
+      if (b === NL && s.afterCR) { s.afterCR = false; continue; }
+      s.afterCR = false;
+      if (b === NL || b === CR) {
+        s.afterCR = b === CR;
+        if (s.atStart) { s.blanksPending++; } else { endRecord(); }
+        continue;
+      }
+      if (s.atStart) {
+        s.atStart = false;
+        // Blank lines before the header are not the table's
+        if (s.blanksPending > 0 && s.record >= 0) { result.blanks.set(s.record, s.blanksPending); }
+        s.blanksPending = 0;
+      }
+      if (b === d) { endField(); continue; }
+      if (b === q && s.empty && !s.fieldQuoted) { s.fieldQuoted = true; s.inQuotes = true; continue; }
+      if (b === q) { s.hasQuote = true; }
+      s.empty = false;
+    }
+  };
+
+  const file = await open(path, 'r');
+  try {
+    const buffer = Buffer.allocUnsafe(CHUNK);
+    for (let position = 0; ;) {
+      const { bytesRead } = await file.read(buffer, 0, CHUNK, position);
+      if (bytesRead === 0) { break; }
+      const view = buffer.subarray(0, bytesRead);
+      scan(view, position === 0 && dialect.bom && view[0] === 0xef && view[1] === 0xbb && view[2] === 0xbf ? 3 : 0);
+      position += bytesRead;
+      // Let the extension host work between chunks
+      await new Promise<void>(resolve => setImmediate(resolve));
+    }
+  } finally {
+    await file.close();
+  }
+  // A last record without its line break
+  if (!s.atStart) { endRecord(); } else { result.trailing = s.blanksPending; }
+  if (records !== dialect.records) { return undefined; }
+  const none = result.blanks.size === 0 && result.trailing === 0 && result.quotedCells.size === 0 && result.plainCells.size === 0;
+  return none ? undefined : result;
+}

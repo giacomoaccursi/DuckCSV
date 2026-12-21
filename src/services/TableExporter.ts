@@ -14,6 +14,7 @@ import { DuckDbEngine } from './DuckDbEngine';
 import { CsvLayout, TableManager, TableMeta, uniqueTempName } from './TableManager';
 import { replaceFileAtomic, writeFileAtomic, WriteChunk } from '../shared/atomicWrite';
 import { quoteCsvField } from '../shared/csvUtils';
+import { CsvFidelity } from './csvFidelity';
 import { SqlBuilder } from './SqlBuilder';
 import { TextEncoding, writeEncoded } from '../shared/textEncoding';
 
@@ -67,22 +68,30 @@ export class TableExporter {
   }
 
   private async writeCsv(meta: TableMeta, outputPath: string, delimiter: string, layout: CsvLayout): Promise<void> {
+    // What the file has that COPY can't write (blank lines): its own writer
+    const fidelity = await this.fidelityToWrite(meta);
     // Atomic: a temporary file next to the target replaces it in one rename;
     // on any error the original stays untouched (see shared/atomicWrite.ts).
     if (layout.empty && meta.rowCount === 0 && meta.headers.length === 1) {
       // An empty file: DuckDB's "column0" isn't part of it
       await writeFileAtomic(outputPath, async () => { /* nothing to write */ });
-    } else if (await this.copyWritesSameBytes(meta)) {
+    } else if (!fidelity && await this.copyWritesSameBytes(meta)) {
       await replaceFileAtomic(outputPath, async tmp => {
         await this.writeWithCopy(meta, tmp, delimiter, layout);
         if (layout.noFinalNewline) { await dropFinalNewline(tmp, layout.newline); }
       });
     } else {
-      await writeFileAtomic(outputPath, write => this.writeWithJs(meta, write, delimiter, layout));
+      await writeFileAtomic(outputPath, write => this.writeWithJs(meta, write, delimiter, layout, fidelity));
     }
   }
 
-  /** The header line we write ourselves (names as in the file), or '' when COPY writes it. */
+  /** What was read from the file besides its values (see csvFidelity), when something is left to write back. */
+  private async fidelityToWrite(meta: TableMeta): Promise<CsvFidelity | undefined> {
+    const found = await meta.fidelity;
+    if (!found) { return undefined; }
+    return found.blanks.size > 0 || found.trailing > 0 ? found : undefined;
+  }
+
   /**
    * The header line, when not as DuckDB writes it: other names than the
    * table's, or quoted as the file had it (DuckDB quotes a name whose column
@@ -162,7 +171,7 @@ export class TableExporter {
   }
 
   /** Reference writer: rows read as text in batches and quoted in JavaScript. */
-  private async writeWithJs(meta: TableMeta, write: WriteChunk, delimiter: string, layout: CsvLayout): Promise<void> {
+  private async writeWithJs(meta: TableMeta, write: WriteChunk, delimiter: string, layout: CsvLayout, fidelity?: CsvFidelity): Promise<void> {
     const nl = layout.newline;
     const header = !layout.header ? '' : this.ownHeaderLine(delimiter, layout, meta.headers)
       || meta.headers.map(h => quoteCsvField(h, delimiter, false, layout)).join(delimiter) + nl;
@@ -171,7 +180,9 @@ export class TableExporter {
     const lines = async (text: string) => { await write(owed + text.slice(0, -nl.length)); owed = nl; };
     if (layout.bom) { await write(BOM); }
     if (header) { await lines(header); }
-    const columns = SqlBuilder.selectAsText(meta.headers, undefined, undefined, this.tableManager.shownTextOf(meta));
+    // Each row's id comes with it: the blank lines before it are the row's
+    const rowId = fidelity && meta.rowIdColumn ? `, ${SqlBuilder.quote(meta.rowIdColumn)}` : '';
+    const columns = SqlBuilder.selectAsText(meta.headers, undefined, undefined, this.tableManager.shownTextOf(meta)) + rowId;
     // Batches must be read in the displayed (position) order
     const { source, cleanup } = await this.orderedSource(meta);
     try {
@@ -183,13 +194,17 @@ export class TableExporter {
           const style = layout.quoted?.columns[i];
           return quoteCsvField(cell, delimiter, style === 'all' || (style === 'values' && cell !== ''), layout);
         };
-        await lines(result.rows.map(row => row.map(quote).join(delimiter)).join(nl) + nl);
+        const text = result.rows.map(row => {
+          const blanks = rowId ? fidelity!.blanks.get(Number(row.pop())) ?? 0 : 0;
+          return nl.repeat(blanks) + row.map(quote).join(delimiter) + nl;
+        }).join('');
+        await lines(text);
         if (result.rows.length < JS_WRITER_BATCH_SIZE) { break; }
       }
     } finally {
       await cleanup();
     }
-    if (!layout.noFinalNewline) { await write(owed); }
+    if (!layout.noFinalNewline) { await write(owed + nl.repeat(fidelity?.trailing ?? 0)); }
   }
 
   /** Table (or temp copy) whose physical order is the displayed row order. */
