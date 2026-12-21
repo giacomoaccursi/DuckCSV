@@ -92,7 +92,7 @@ export class TableExporter {
     if (!layout.header || (!layout.headerNames && !layout.quoted)) { return ''; }
     const names = layout.headerNames ?? headers ?? [];
     const force = !!layout.quoted?.header;
-    return names.map(h => quoteCsvField(h, delimiter, force)).join(delimiter) + layout.newline;
+    return names.map(h => quoteCsvField(h, delimiter, force, layout)).join(delimiter) + layout.newline;
   }
 
   /**
@@ -137,10 +137,12 @@ export class TableExporter {
     const prefix = (layout.bom ? BOM : '') + headerLine;
     const copyHeader = layout.header && !headerLine;
     const newline = { '\n': '\\n', '\r\n': '\\r\\n', '\r': '\\r' }[layout.newline];
+    // The file's own quote character (none: DuckDB's)
+    const quote = layout.quote || '"';
     const pieces = await this.inPositionOrder(meta, columns, CSV_IN_PIECES_FROM_BYTES);
     const copyTo = async (query: string, path: string, header: boolean) => this.engine.query(
       `COPY (${query}) TO ${literal(path.replace(/\\/g, '/'))} ` +
-      `(FORMAT CSV, HEADER ${header}, DELIMITER ${literal(delimiter)}, QUOTE '"', ESCAPE '"', NEW_LINE ${literal(newline)}${forceQuote})`
+      `(FORMAT CSV, HEADER ${header}, DELIMITER ${literal(delimiter)}, QUOTE ${literal(quote)}, ESCAPE ${literal(layout.escape ?? quote)}, NEW_LINE ${literal(newline)}${forceQuote})`
     );
     if (!prefix && pieces.length === 1) { await copyTo(pieces[0], tmp, copyHeader); return; }
 
@@ -163,7 +165,7 @@ export class TableExporter {
   private async writeWithJs(meta: TableMeta, write: WriteChunk, delimiter: string, layout: CsvLayout): Promise<void> {
     const nl = layout.newline;
     const header = !layout.header ? '' : this.ownHeaderLine(delimiter, layout, meta.headers)
-      || meta.headers.map(h => quoteCsvField(h, delimiter)).join(delimiter) + nl;
+      || meta.headers.map(h => quoteCsvField(h, delimiter, false, layout)).join(delimiter) + nl;
     // Each line break is written with what follows it: the last one only if the file had it
     let owed = '';
     const lines = async (text: string) => { await write(owed + text.slice(0, -nl.length)); owed = nl; };
@@ -179,7 +181,7 @@ export class TableExporter {
         // A column quoted where it needn't be: quoted (its empty fields too, if they were)
         const quote = (cell: string, i: number) => {
           const style = layout.quoted?.columns[i];
-          return quoteCsvField(cell, delimiter, style === 'all' || (style === 'values' && cell !== ''));
+          return quoteCsvField(cell, delimiter, style === 'all' || (style === 'values' && cell !== ''), layout);
         };
         await lines(result.rows.map(row => row.map(quote).join(delimiter)).join(nl) + nl);
         if (result.rows.length < JS_WRITER_BATCH_SIZE) { break; }

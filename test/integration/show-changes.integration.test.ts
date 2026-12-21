@@ -441,10 +441,9 @@ describe('Changes', () => {
       await panel.send({ type: 'editCell', rowid: 1, columnIndex: 1, value: 'y' });
       await panel.send({ type: 'showChanges' });
       await viewed();
-      await revert(0);
+      // The two rows are one change (their lines are next to each other)
+      expect((await revert(0)).changes).toEqual([]);
       expect(await rows(panel)).toEqual(before);
-      // Save writes the quote doubled, not escaped: nothing more to put back there
-      expect((await revert(0)).message).toBe('Nothing to put back: the table has these rows as the file does (Save writes them differently).');
     });
 
     it('not a row the file was read without (it could not be): refused, the table untouched', async () => {

@@ -1,6 +1,24 @@
 import { describe, it, expect } from 'vitest';
 import { quoteCsvField, quotedFields, escapeHtml } from '../../src/shared/csvUtils';
 
+describe('quoteCsvField: own quoting of a file', () => {
+  it('a backslash escapes the quote, and the backslash itself, inside quotes only', () => {
+    const style = { escape: '\\' };
+    expect(quoteCsvField('say "hi", you', ',', false, style)).toBe('"say \\"hi\\", you"');
+    expect(quoteCsvField('c:\\dir, x', ',', false, style)).toBe('"c:\\\\dir, x"');
+    // Nothing to quote: as it is
+    expect(quoteCsvField('c:\\dir', ',', false, style)).toBe('c:\\dir');
+    expect(quoteCsvField('', ',', true, style)).toBe('""');
+  });
+
+  it('another quote character: quoted with it, doubled', () => {
+    expect(quoteCsvField("it's", ';', false, { quote: "'" })).toBe("'it''s'");
+    expect(quoteCsvField('say "hi"', ';', false, { quote: "'" })).toBe('say "hi"');
+    expect(quoteCsvField('a;b', ';', false, { quote: "'", escape: '\\' })).toBe("'a;b'");
+    expect(quoteCsvField("it's", ';', false, { quote: "'", escape: '\\' })).toBe("'it\\'s'");
+  });
+});
+
 describe('quoteCsvField', () => {
   it('returns plain value unchanged', () => {
     expect(quoteCsvField('hello', ',')).toBe('hello');

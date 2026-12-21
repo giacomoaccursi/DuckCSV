@@ -2,10 +2,23 @@
  * Shared CSV utility functions.
  */
 
-/** A CSV field: quoted when it must be, or always (`force`). */
-export function quoteCsvField(value: string, delimiter: string, force = false): string {
-  if (force || value.includes(delimiter) || value.includes('"') || value.includes('\n') || value.includes('\r')) {
-    return '"' + value.replace(/"/g, '""') + '"';
+/** How a file writes quoted fields: its quote character, and the one escaping a quote inside (the quote itself, doubled, or a backslash). */
+export interface CsvQuoting { quote?: string; escape?: string }
+
+/**
+ * A CSV field: quoted when it must be, or always (`force`). Inside quotes a
+ * quote is doubled, or with an escape character other than the quote (a
+ * backslash) it is written after it, and so is the escape character itself
+ * — as DuckDB's COPY writes it.
+ */
+export function quoteCsvField(value: string, delimiter: string, force = false, quoting: CsvQuoting = {}): string {
+  const quote = quoting.quote || '"';
+  const escape = quoting.escape || quote;
+  if (force || value.includes(delimiter) || value.includes(quote) || value.includes('\n') || value.includes('\r')) {
+    const body = escape === quote
+      ? value.split(quote).join(quote + quote)
+      : value.split(escape).join(escape + escape).split(quote).join(escape + quote);
+    return quote + body + quote;
   }
   return value;
 }

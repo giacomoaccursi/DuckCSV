@@ -1,0 +1,95 @@
+/**
+ * Integration tests: saving a CSV after one edit changes that cell only — the
+ * rest of the file is written as it was: how its values are quoted and
+ * escaped, its blank lines. One case per way a file is written; each edits a
+ * cell of its last row and says the file it expects.
+ *
+ * Real CsvPreviewPanel (fake webview) + real DuckDB, both writers (COPY, and
+ * the JavaScript one a few files need).
+ */
+
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { join } from 'path';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import * as vscode from 'vscode';
+import { createRealEngine, flush } from '../helpers/realEngine';
+import { FakeWebviewPanel, fakeMemento, installFakePanels } from '../helpers/fakeWebview';
+import { DuckDbEngine } from '../../src/services/DuckDbEngine';
+import { QueryHistoryService } from '../../src/services/QueryHistoryService';
+import { CsvPreviewPanel } from '../../src/panels/CsvPreviewPanel';
+
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
+const extUri = vscode.Uri.file('/fake-extension');
+
+/** `file`: the CSV; the cell of its last row (`column`) is set to `value`; `saved`: the file Save writes. */
+interface Case { label: string; name?: string; file: string; column?: number; value?: string; saved: string }
+
+const CASES: Case[] = [
+  {
+    label: 'quotes escaped with a backslash (\\") stay so, and a backslash inside quotes is written twice as DuckDB reads it',
+    file: 'id,txt\n1,"say \\"hi, you\\""\n2,"two\nlines \\" here"\n3,z\n',
+    value: 'Z',
+    saved: 'id,txt\n1,"say \\"hi, you\\""\n2,"two\nlines \\" here"\n3,z\n'.replace('3,z', 'Z,z'),
+  },
+  {
+    label: 'the same through the JavaScript writer (a value starting with #)',
+    file: 'id,txt\n1,"say \\"hi, you\\""\n2,#tag\n3,"c:\\\\dir, x"\n',
+    value: 'Z',
+    saved: 'id,txt\n1,"say \\"hi, you\\""\n2,#tag\nZ,"c:\\\\dir, x"\n',
+  },
+  {
+    label: "a file quoted with ' (not \"): written so",
+    file: "id;name\n1;'a;b'\n2;'it''s'\n3;c\n",
+    value: 'Z',
+    saved: "id;name\n1;'a;b'\n2;'it''s'\nZ;c\n",
+  },
+  {
+    label: 'a backslash where nothing is escaped is left alone',
+    file: 'id,path\n1,c:\\dir\\file\n2,plain\n',
+    value: 'X',
+    saved: 'id,path\n1,c:\\dir\\file\nX,plain\n',
+  },
+];
+
+describe('Saving a CSV changes only what was edited', () => {
+  let engine: DuckDbEngine;
+  let created: FakeWebviewPanel[];
+  let tmp: string;
+
+  beforeEach(() => {
+    engine = createRealEngine();
+    created = installFakePanels();
+    tmp = mkdtempSync(join(tmpdir(), 'duckcsv-savefid-'));
+    vi.spyOn(vscode.window as any, 'showWarningMessage').mockImplementation(async () => undefined);
+  });
+
+  afterEach(async () => {
+    for (const c of created) { c.dispose(); }
+    try { await flush(engine); } catch { /* ignore */ }
+    engine.dispose();
+    vi.restoreAllMocks();
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 10 });
+  });
+
+  async function open(path: string): Promise<FakeWebviewPanel> {
+    CsvPreviewPanel.createOrShow(extUri, { engine, queryHistory: new QueryHistoryService(fakeMemento()) } as any, vscode.Uri.file(path) as any, 1 as any);
+    const panel = created[created.length - 1];
+    await panel.send({ type: 'ready' });
+    expect(panel.last('error')).toBeUndefined();
+    return panel;
+  }
+
+  for (const c of CASES) {
+    it(c.label, async () => {
+      const path = join(tmp, c.name ?? 'data.csv');
+      writeFileSync(path, c.file);
+      const panel = await open(path);
+      const page = (await panel.fetchPage(0, 100))!;
+      await panel.send({ type: 'editCell', rowid: page.rowids[page.rowids.length - 1], columnIndex: c.column ?? 0, value: c.value ?? 'EDITED' });
+      await panel.send({ type: 'save' });
+      expect(panel.last('error')).toBeUndefined();
+      expect(readFileSync(path, 'utf8')).toBe(c.saved);
+    });
+  }
+});
