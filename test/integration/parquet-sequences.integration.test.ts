@@ -28,6 +28,7 @@ import { FakeWebviewPanel, fakeMemento, installFakePanels } from '../helpers/fak
 import { DuckDbEngine } from '../../src/services/DuckDbEngine';
 import { QueryHistoryService } from '../../src/services/QueryHistoryService';
 import { CsvPreviewPanel } from '../../src/panels/CsvPreviewPanel';
+import { lostValues } from '../../src/services/TableManager';
 
 vi.setConfig({ testTimeout: 180_000 });
 
@@ -75,17 +76,27 @@ describe('Random sequences of operations on a Parquet file', () => {
       const rand = () => ((s = (s * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
       const pick = <T>(xs: T[]): T => xs[Math.floor(rand() * xs.length)];
 
-      // What each value becomes in each column, as DuckDB shows it ('' = NULL; null = refused), decided by DuckDB itself
+      // What each value becomes in each column, as DuckDB shows it ('' = NULL; null = refused), decided by DuckDB itself:
+      // a value read as DuckDB writes it, else as JSON; a JSON value either reading would leave NULL in parts, refused
       const shown = new Map<string, string | null>();
       for (let c = 0; c < HEADER.length; c++) {
         for (const v of VALUES[c]) {
           const lit = `'${v.replace(/'/g, "''")}'`;
-          const r = await engine.query(
-            v === '' ? `SELECT ''` : TYPES[c] === 'VARCHAR' ? `SELECT ${lit}` :
-              `SELECT coalesce(CAST(coalesce(TRY_CAST(${lit} AS ${TYPES[c]}), TRY_CAST(TRY_CAST(${lit} AS JSON) AS ${TYPES[c]})) AS VARCHAR), '<refused>')`
-          );
-          const out = r.rows[0][0];
-          shown.set(`${c}|${v}`, out === '<refused>' ? null : out);
+          if (v === '' || TYPES[c] === 'VARCHAR') {
+            shown.set(`${c}|${v}`, (await engine.query(v === '' ? `SELECT ''` : `SELECT ${lit}`)).rows[0][0]);
+            continue;
+          }
+          let typed: unknown;
+          let json = false;
+          try { typed = JSON.parse(v); json = true; } catch { /* DuckDB's form */ }
+          let out: string | null = null;
+          for (const reading of [`TRY_CAST(${lit} AS ${TYPES[c]})`, `TRY_CAST(TRY_CAST(${lit} AS JSON) AS ${TYPES[c]})`]) {
+            const [text, asJson, isNull] = (await engine.query(`SELECT CAST(${reading} AS VARCHAR), CAST(to_json(${reading}) AS VARCHAR), ${reading} IS NULL`)).rows[0];
+            if (isNull === 'true' || (json && lostValues(typed, JSON.parse(asJson)).length > 0)) { continue; }
+            out = text;
+            break;
+          }
+          shown.set(`${c}|${v}`, out);
         }
       }
 

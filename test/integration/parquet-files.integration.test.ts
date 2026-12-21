@@ -105,6 +105,26 @@ describe('Parquet files', () => {
     expect(await edit(p, 0, 1, '{"name":"Anna","tags":["a","b"]}')).toBeUndefined();
   });
 
+  it('a nested value edited as JSON (the inspector writes it so) keeps every part: a map in it, a DECIMAL\'s digits', async () => {
+    const path = join(tmp, 'maps.parquet');
+    await engine.query(
+      `COPY (SELECT 1 AS id, {'m': MAP {'a': 1, 'b': NULL}, 'n': 1, 'd': 1.123456789012345678::DECIMAL(38,18), 's': 'say "hi"'} AS o) ` +
+      `TO '${sqlPath(path)}' (FORMAT PARQUET)`
+    );
+    const p = await open(path);
+    const table = p.last('dataPage').data.tableName;
+    const stored = async () => (await engine.query(`SELECT CAST(o AS VARCHAR) FROM "${table}"`)).rows[0][0];
+    // DuckDB's own reading of it left the map NULL
+    expect(await edit(p, 0, 1, '{"m":{"a":2,"b":null},"n":1,"d":1.5,"s":"say \\"hi\\""}')).toBeUndefined();
+    expect(await stored()).toBe(`{'m': {a=2, b=NULL}, 'n': 1, 'd': 1.500000000000000000, 's': 'say "hi"'}`);
+    // Read as JSON only when needed: a DECIMAL's digits kept (JSON's numbers have 17)
+    expect(await edit(p, 0, 1, '{"m":null,"n":2,"d":9.876543210987654321,"s":""}')).toBeUndefined();
+    expect(await stored()).toBe(`{'m': NULL, 'n': 2, 'd': 9.876543210987654321, 's': ''}`);
+    // A part it can't hold in any reading: refused, not left NULL
+    expect(await edit(p, 0, 1, '{"m":{"a":"many"},"n":3,"d":1,"s":"x"}')).toMatch(/^Column "o" \(STRUCT\(.*\)\) can't hold "m" of this value as written: it would be lost\.$/);
+    expect(await stored()).toBe(`{'m': NULL, 'n': 2, 'd': 9.876543210987654321, 's': ''}`);
+  });
+
   it('Save keeps the compression, the row groups and the key-value metadata', async () => {
     const path = await parquet();
     const before = await fileMeta(path);

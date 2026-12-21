@@ -2529,16 +2529,31 @@ export class TableManager {
     }
     const literal = `'${value.replace(/'/g, "''")}'`;
     const json = await this.jsonUsable();
+    // As DuckDB writes such values first: exact (a DECIMAL's digits, a BLOB's bytes), where JSON is not
     const readings = [`TRY_CAST(${literal} AS ${type})`];
     if (json) { readings.push(`TRY_CAST(TRY_CAST(${literal} AS JSON) AS ${type})`); }
+    let typed: unknown;
+    let isJson = false;
+    try { typed = JSON.parse(value); isJson = json; } catch { /* DuckDB's form */ }
+    let lossy: string[] | undefined;
     for (const reading of readings) {
       const fits = await this.engine.query(`SELECT ${reading} IS NOT NULL`).then(r => r.rows[0][0] === 'true', () => false);
-      if (fits) {
-        // Read as JSON, keys the column hasn't got are dropped: refused instead of lost
-        if (json) { await this.refuseLostKeys(value, reading, type, name, whereElse); }
-        await this.engine.query(`UPDATE ${table} SET ${col} = ${reading} WHERE ${idCol} = ${rowid}`);
-        return;
+      if (!fits) { continue; }
+      if (isJson) {
+        // DuckDB's own reading of JSON can leave parts of it NULL (a nested
+        // object, a text with quotes in it): read as JSON then, or refused
+        const stored = JSON.parse((await this.engine.query(`SELECT CAST(to_json(${reading}) AS VARCHAR)`)).rows[0][0]);
+        const lost = lostValues(typed, stored);
+        if (lost.length > 0) { lossy ??= lost; continue; }
+        // Keys the column hasn't got are dropped: refused instead of lost
+        await this.refuseLostKeys(value, reading, type, name, whereElse);
       }
+      await this.engine.query(`UPDATE ${table} SET ${col} = ${reading} WHERE ${idCol} = ${rowid}`);
+      return;
+    }
+    if (lossy) {
+      const paths = lossy.slice(0, 5).map(path => `"${path}"`).join(', ') + (lossy.length > 5 ? '…' : '');
+      throw new Error(`Column "${name}" (${type.length > 120 ? type.slice(0, 120) + '…' : type}) can't hold ${paths} of this value as written: ${lossy.length === 1 ? 'it' : 'they'} would be lost.`);
     }
     const kind = /\[\d*\]$/.test(type) ? 'list' : type.startsWith('MAP(') ? 'map' : type.startsWith('UNION(') ? 'union' : 'struct';
     const example = { list: '[1, 2, 3]', map: '{key=1}', union: 'a value of one of its types', struct: "{'name': 'Ann'}" }[kind];
@@ -3515,6 +3530,26 @@ function runsOf(ids: number[]): number {
  * value as its column kept it): dropped, as paths (client.vip, rows[0].x).
  * Keys are matched ignoring case, as DuckDB matches them.
  */
+/**
+ * Where a value typed as JSON has a value that `stored` (the same read into
+ * a column's type, as JSON) has not: NULL there, or an item missing. Keys
+ * missing are lostKeys'.
+ */
+export function lostValues(typed: unknown, stored: unknown, path = ''): string[] {
+  if (typed === null || typed === undefined) { return []; }
+  if (stored === null || stored === undefined) { return [path || '$']; }
+  if (Array.isArray(typed)) {
+    if (!Array.isArray(stored)) { return []; }
+    return typed.flatMap((item, i) => (i < stored.length ? lostValues(item, stored[i], `${path}[${i}]`) : [`${path}[${i}]`]));
+  }
+  if (typeof typed !== 'object' || typeof stored !== 'object' || Array.isArray(stored)) { return []; }
+  const kept = new Map(Object.keys(stored).map(key => [key.toLowerCase(), key]));
+  return Object.entries(typed as Record<string, unknown>).flatMap(([key, value]) => {
+    const match = kept.get(key.toLowerCase());
+    return match === undefined ? [] : lostValues(value, (stored as Record<string, unknown>)[match], path ? `${path}.${key}` : key);
+  });
+}
+
 export function lostKeys(typed: unknown, stored: unknown, path = ''): string[] {
   if (Array.isArray(typed)) {
     if (!Array.isArray(stored)) { return []; }
