@@ -89,7 +89,7 @@ export class TableExporter {
   private async fidelityToWrite(meta: TableMeta): Promise<CsvFidelity | undefined> {
     const found = await meta.fidelity;
     if (!found) { return undefined; }
-    return found.blanks.size > 0 || found.trailing > 0 ? found : undefined;
+    return found.blanks.size > 0 || found.trailing > 0 || found.quotedCells.size > 0 || found.plainCells.size > 0 ? found : undefined;
   }
 
   /**
@@ -180,8 +180,13 @@ export class TableExporter {
     const lines = async (text: string) => { await write(owed + text.slice(0, -nl.length)); owed = nl; };
     if (layout.bom) { await write(BOM); }
     if (header) { await lines(header); }
-    // Each row's id comes with it: the blank lines before it are the row's
+    // Each row's id comes with it: the blank lines before it, the way its fields are quoted, are the row's
     const rowId = fidelity && meta.rowIdColumn ? `, ${SqlBuilder.quote(meta.rowIdColumn)}` : '';
+    // The cells quoted (or not) unlike their column, by the column's id, as sets of row ids
+    const cells = (found: Map<number, number[]>) => new Map([...found].map(([id, rows]) => [id, new Set(rows)]));
+    const quotedCells = fidelity ? cells(fidelity.quotedCells) : new Map<number, Set<number>>();
+    const plainCells = fidelity ? cells(fidelity.plainCells) : new Map<number, Set<number>>();
+    const columnIds = meta.headers.map((_, i) => this.tableManager.columnId(meta.name, i));
     const columns = SqlBuilder.selectAsText(meta.headers, undefined, undefined, this.tableManager.shownTextOf(meta)) + rowId;
     // Batches must be read in the displayed (position) order
     const { source, cleanup } = await this.orderedSource(meta);
@@ -190,13 +195,16 @@ export class TableExporter {
         const result = await this.engine.query(`SELECT ${columns} FROM ${source} LIMIT ${JS_WRITER_BATCH_SIZE} OFFSET ${offset}`);
         if (result.rows.length === 0) { break; }
         // A column quoted where it needn't be: quoted (its empty fields too, if they were)
-        const quote = (cell: string, i: number) => {
+        const quote = (cell: string, i: number, id: number) => {
           const style = layout.quoted?.columns[i];
-          return quoteCsvField(cell, delimiter, style === 'all' || (style === 'values' && cell !== ''), layout);
+          let force = style === 'all' || (style === 'values' && cell !== '');
+          // This cell, unlike the rest of its column
+          if (quotedCells.get(columnIds[i])?.has(id)) { force = true; } else if (plainCells.get(columnIds[i])?.has(id)) { force = false; }
+          return quoteCsvField(cell, delimiter, force, layout);
         };
         const text = result.rows.map(row => {
-          const blanks = rowId ? fidelity!.blanks.get(Number(row.pop())) ?? 0 : 0;
-          return nl.repeat(blanks) + row.map(quote).join(delimiter) + nl;
+          const id = rowId ? Number(row.pop()) : -1;
+          return nl.repeat(fidelity?.blanks.get(id) ?? 0) + row.map((cell, i) => quote(cell, i, id)).join(delimiter) + nl;
         }).join('');
         await lines(text);
         if (result.rows.length < JS_WRITER_BATCH_SIZE) { break; }

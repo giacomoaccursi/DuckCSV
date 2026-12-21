@@ -52,7 +52,7 @@ class TestEngine {
 // ─── Real TableManager on the test engine ────────────────────────────────────
 
 import { TableManager } from '../../src/services/TableManager';
-import { CommandHistory, EditCellCommand, InsertRowCommand, DeleteRowsCommand } from '../../src/services/CommandHistory';
+import { CommandHistory, EditCellCommand, InsertRowCommand, DeleteRowsCommand, RevertChangeCommand } from '../../src/services/CommandHistory';
 import { Uri } from 'vscode';
 
 // ─── Tests ───────────────────────────────────────────────────────────────────
@@ -166,6 +166,28 @@ describe('CommandHistory Integration', () => {
       // Verify the data is back
       const names = await engine.query(`SELECT "Name" FROM t ORDER BY "Name"`);
       expect(names.rows.map(r => r[0])).toContain('Alice');
+    });
+  });
+
+  describe('RevertChangeCommand', () => {
+    it('rows the table has as they are: nothing is put back, no step to undo', async () => {
+      const cmd = new RevertChangeCommand(tm as any, 't', { at: 0, remove: 2, rows: [['Alice', '30'], ['Bob', '25']] });
+      await expect(history.execute(cmd)).rejects.toThrow('Nothing to put back: the table has these rows as the file does');
+      expect(history.canUndo()).toBe(false);
+    });
+
+    it('a cell and a row put back are one step to undo', async () => {
+      await history.execute(new EditCellCommand(tm as any, 't', 0, 1, '99'));
+      await history.undo();
+      await history.execute(new EditCellCommand(tm as any, 't', 0, 1, '99'));
+      await history.execute(new DeleteRowsCommand(tm as any, 't', [1]));
+      const cmd = new RevertChangeCommand(tm as any, 't', { at: 0, remove: 1, rows: [['Alice', '30'], ['Bob', '25']] });
+      await history.execute(cmd);
+      expect((await engine.query('SELECT "Name", "Age" FROM t ORDER BY __duckcsv_row_pos')).rows)
+        .toEqual([['Alice', '30'], ['Bob', '25'], ['Charlie', '35']]);
+      await history.undo();
+      expect((await engine.query('SELECT "Name", "Age" FROM t ORDER BY __duckcsv_row_pos')).rows)
+        .toEqual([['Alice', '99'], ['Charlie', '35']]);
     });
   });
 

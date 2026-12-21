@@ -456,18 +456,6 @@ describe('Changes', () => {
       expect(await rows(panel)).toEqual([['2', 'Bob', 'z']]);
     });
 
-    it('nothing to put back (the rows as the file has them, written differently): refused, no step to undo', async () => {
-      const { panel } = await open('empty.csv', 'id,name,note\n1,Ann,""\n2,Bob,x\n');
-      await panel.send({ type: 'editCell', rowid: 0, columnIndex: 1, value: 'Anna' });
-      await panel.send({ type: 'editCell', rowid: 0, columnIndex: 1, value: 'Ann' });
-      await panel.send({ type: 'showChanges' });
-      expect((await viewed()).diff.changes).toHaveLength(1);
-      expect((await revert(0)).message).toBe('Nothing to put back: the table has these rows as the file does (Save writes them differently).');
-      // The last step to undo still the last edit
-      await panel.send({ type: 'undo' });
-      expect((await rows(panel))[0][1]).toBe('Anna');
-    });
-
     it('an edit made while a change is being put back: the change not put back', async () => {
       const { panel } = await open('people.csv', CSV);
       await panel.send({ type: 'editCell', rowid: 1, columnIndex: 1, value: 'Robert' });

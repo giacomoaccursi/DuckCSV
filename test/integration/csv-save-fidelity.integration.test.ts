@@ -84,6 +84,37 @@ const CASES: Case[] = [
     saved: 'id,name\n1,Ann\n\n3,Cy\n',
   },
   {
+    label: 'an empty "" field stays "", where the others of its column are empty and unquoted',
+    file: 'id,name,note\n1,Ann,\n2,Bob,""\n3,Cy,x\n',
+    value: 'Z',
+    saved: 'id,name,note\n1,Ann,\n2,Bob,""\nZ,Cy,x\n',
+  },
+  {
+    label: 'one value quoted among unquoted ones stays quoted; one that needs its quotes, too',
+    file: 'id,name\n1,"Ann"\n2,Bob\n3,"Cy, Jr"\n4,"say ""hi"""\n',
+    value: 'Z',
+    saved: 'id,name\n1,"Ann"\n2,Bob\n3,"Cy, Jr"\nZ,"say ""hi"""\n',
+  },
+  {
+    label: 'a quoted value edited stays quoted',
+    file: 'id,name\n1,Ann\n2,"Bob"\n',
+    column: 1,
+    value: 'Robert',
+    saved: 'id,name\n1,Ann\n2,"Robert"\n',
+  },
+  {
+    label: 'a column quoted by the file: its unquoted values and empty fields stay unquoted',
+    file: '"id","name","note"\n"1","Ann",""\n"2",Bob,\n"3","Cy","x"\n',
+    value: 'Z',
+    saved: '"id","name","note"\n"1","Ann",""\n"2",Bob,\n"Z","Cy","x"\n',
+  },
+  {
+    label: 'quoting unlike its column together with blank lines and a backslash escape',
+    file: 'id,txt\n1,"a \\"q\\""\n\n2,"plain"\n3,x\n',
+    value: 'Z',
+    saved: 'id,txt\n1,"a \\"q\\""\n\n2,"plain"\nZ,x\n',
+  },
+  {
     label: 'a backslash where nothing is escaped is left alone',
     file: 'id,path\n1,c:\\dir\\file\n2,plain\n',
     value: 'X',
@@ -118,6 +149,28 @@ describe('Saving a CSV changes only what was edited', () => {
     expect(panel.last('error')).toBeUndefined();
     return panel;
   }
+
+  it('the cells follow their column when another is deleted before it', async () => {
+    const path = join(tmp, 'cols.csv');
+    writeFileSync(path, 'id,name,city\n1,Ann,Rome\n2,"Bob",Bari\n');
+    const panel = await open(path);
+    await panel.send({ type: 'columnAction', action: 'delete', columnIndex: 0 });
+    await panel.send({ type: 'save' });
+    expect(panel.last('error')).toBeUndefined();
+    expect(readFileSync(path, 'utf8')).toBe('name,city\nAnn,Rome\n"Bob",Bari\n');
+  });
+
+  it('a row added has no quoting of its own; a row deleted and brought back by undo keeps its own', async () => {
+    const path = join(tmp, 'rows.csv');
+    writeFileSync(path, 'id,name\n1,Ann\n\n2,"Bob"\n3,Cy\n');
+    const panel = await open(path);
+    const page = (await panel.fetchPage(0, 10))!;
+    await panel.send({ type: 'deleteRow', rowid: page.rowids[1] });
+    await panel.send({ type: 'undo' });
+    await panel.send({ type: 'addRow' });
+    await panel.send({ type: 'save' });
+    expect(readFileSync(path, 'utf8')).toBe('id,name\n1,Ann\n\n2,"Bob"\n3,Cy\n,\n');
+  });
 
   for (const c of CASES) {
     it(c.label, async () => {
