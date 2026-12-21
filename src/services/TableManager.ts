@@ -2414,7 +2414,8 @@ export class TableManager {
 
   // ─── Mutations ───────────────────────────────────────────────────────────
 
-  async updateCell(tableName: string, rowid: number, columnIndex: number, value: string): Promise<void> {
+  /** `value` null: NULL itself (a cell put back as it was), not an empty text. */
+  async updateCell(tableName: string, rowid: number, columnIndex: number, value: string | null): Promise<void> {
     // A row edited may now match a search it didn't: the next one searches the whole table,
     // and a view kept for later may have it in the wrong place
     this.viewSearch = null;
@@ -2427,6 +2428,10 @@ export class TableManager {
     const quoted = this.q(tableName);
     const types = meta ? meta.columnTypes : await this.getColumnTypes(tableName);
     const idCol = this.idColumn(meta);
+    if (value === null) {
+      await this.setCellNull(meta, quoted, colName, idCol, rowid, columnIndex, types[columnIndex]);
+      return;
+    }
     // A file of decimal commas: a number typed so (3,75 — 1.234,5) is that number, its text kept as typed
     const typedText = value;
     const local = meta?.layout?.decimalComma && /^(TINYINT|SMALLINT|INTEGER|BIGINT|HUGEINT|U\w*INT|FLOAT|DOUBLE|REAL|DECIMAL)/.test(types[columnIndex] ?? '')
@@ -2512,6 +2517,24 @@ export class TableManager {
       }
     }
 
+  }
+
+  /** A cell made NULL: its value, and the texts kept for it (the file's, its JSON as written). */
+  private async setCellNull(
+    meta: TableMeta | undefined, table: string, col: string, idCol: string, rowid: number, columnIndex: number, type: string | undefined
+  ): Promise<void> {
+    if (meta && this.isJsonColumn(meta, columnIndex)) {
+      await this.updateJsonCell(meta, columnIndex, rowid, '');
+    } else {
+      const texts = new Set([meta?.textColumns?.[columnIndex], this.keptJsonOf(meta)(columnIndex)].filter((name): name is string => !!name));
+      const sets = [`${col} = NULL`, ...[...texts].map(name => `${this.q(name)} = NULL`)];
+      await this.engine.query(`UPDATE ${table} SET ${sets.join(', ')} WHERE ${idCol} = ${rowid}`);
+    }
+    if (movesRowsOnUpdate(type)) {
+      // The row moved and changed rowid: read pages by position, rebuild the view
+      if (meta) { meta.inOrder = false; }
+      this.invalidateView();
+    }
   }
 
   /**
@@ -2792,6 +2815,16 @@ export class TableManager {
   }
 
   /** Text value of one cell (for undo), '' for NULL. */
+  /** Every cell of a row: its text as the table shows it, and whether it is NULL (one query). */
+  async rowCells(tableName: string, rowid: number): Promise<{ text: string; isNull: boolean }[]> {
+    const meta = this.tables.get(tableName);
+    const headers = meta ? meta.headers : await this.getHeaders(tableName);
+    const parts = headers.map((header, i) => `${this.cellTextSql(meta, headers, i)}, ${this.q(header)} IS NULL`);
+    const result = await this.engine.query(`SELECT ${parts.join(', ')} FROM ${this.q(tableName)} WHERE ${this.idColumn(meta)} = ${rowid}`);
+    const row = result.rows[0] ?? [];
+    return headers.map((_, i) => ({ text: row[2 * i] ?? '', isNull: row[2 * i + 1] === 'true' }));
+  }
+
   async getCellText(tableName: string, rowid: number, columnIndex: number): Promise<string> {
     const meta = this.tables.get(tableName);
     const headers = meta ? meta.headers : await this.getHeaders(tableName);
@@ -3292,7 +3325,8 @@ export class TableManager {
       await this.updateCell(tableName, rowid, columnIndex, snapshot.kept ?? '');
       return;
     }
-    await this.updateCell(tableName, rowid, columnIndex, snapshot.text ?? '');
+    // NULL as NULL (an empty text is another value, in a Parquet or JSON file)
+    await this.updateCell(tableName, rowid, columnIndex, snapshot.text);
     if (snapshot.kept === null || !meta) { return; }
     const quoted = this.q(tableName);
     const id = this.idColumn(meta);

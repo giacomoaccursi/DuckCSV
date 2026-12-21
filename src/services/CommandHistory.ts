@@ -36,7 +36,8 @@ export class EditCellCommand implements Command {
     readonly tableName: string,
     readonly rowid: number,
     columnIndex: number,
-    private readonly newValue: string
+    /** null: NULL itself (see TableManager.updateCell) */
+    private readonly newValue: string | null
   ) {
     this.description = `Edit cell [${rowid}, ${columnIndex}]`;
     this.columnId = tableManager.columnId(tableName, columnIndex);
@@ -272,7 +273,7 @@ export class RevertChangeCommand implements Command {
   constructor(
     private readonly tableManager: TableManager,
     private readonly tableName: string,
-    private readonly plan: { at: number; remove: number; rows: string[][]; shown?: string[][] }
+    private readonly plan: { at: number; remove: number; rows: (string | null)[][]; shown?: string[][] }
   ) {}
 
   get rowids(): number[] { return (this.done ?? []).flatMap(c => c.rowids); }
@@ -294,9 +295,15 @@ export class RevertChangeCommand implements Command {
       const ids = await tm.rowidsAt(table, plan.at, plan.at + plan.remove);
       const paired = Math.min(ids.length, plan.rows.length);
       for (let i = 0; i < paired; i++) {
-        const shown = (plan.shown ?? plan.rows)[i];
+        // A table's rows (shown): a NULL is told from an empty text; a CSV file's have no NULL
+        const shown = plan.shown?.[i];
+        const cells = await tm.rowCells(table, ids[i]);
         for (let c = 0; c < plan.rows[i].length; c++) {
-          if (await tm.getCellText(table, ids[i], c) !== shown[c]) { await run(new EditCellCommand(tm, table, ids[i], c, plan.rows[i][c])); }
+          const want = plan.rows[i][c];
+          const same = shown
+            ? cells[c].text === shown[c] && cells[c].isNull === (want === null)
+            : cells[c].text === want;
+          if (!same) { await run(new EditCellCommand(tm, table, ids[i], c, want)); }
         }
       }
       // Rows the file had: put back where they were (above the row after the change, or at the end)
@@ -307,7 +314,8 @@ export class RevertChangeCommand implements Command {
           await run(insert);
           const [id] = insert.rowids;
           for (let c = 0; c < row.length; c++) {
-            if (row[c] !== '') { await run(new EditCellCommand(tm, table, id, c, row[c])); }
+            // A new row is empty (NULL): a cell is set when it has a value (a CSV's: not '')
+            if (row[c] !== null && (row[c] !== '' || plan.shown)) { await run(new EditCellCommand(tm, table, id, c, row[c])); }
           }
         }
       }

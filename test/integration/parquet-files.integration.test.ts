@@ -125,6 +125,22 @@ describe('Parquet files', () => {
     expect(await stored()).toBe(`{'m': NULL, 'n': 2, 'd': 9.876543210987654321, 's': ''}`);
   });
 
+  it('an edit undone puts a NULL back as NULL, not as an empty text; an empty text stays one', async () => {
+    const path = join(tmp, 'nulls.parquet');
+    await engine.query(
+      `COPY (SELECT 1 AS id, NULL::VARCHAR AS name, ''::VARCHAR AS note, NULL::STRUCT(a INTEGER) AS o, NULL::INTEGER AS n) TO '${sqlPath(path)}' (FORMAT PARQUET)`
+    );
+    const p = await open(path);
+    for (const [column, value] of [[1, 'x'], [2, 'y'], [3, '{"a": 1}'], [4, '5']] as const) {
+      expect(await edit(p, 0, column, value)).toBeUndefined();
+    }
+    for (let i = 0; i < 4; i++) { await p.send({ type: 'undo' }); }
+    await p.send({ type: 'save' });
+    expect(p.last('error')).toBeUndefined();
+    expect((await engine.query(`SELECT name IS NULL, note IS NULL, length(note), o IS NULL, n IS NULL FROM read_parquet('${sqlPath(path)}')`)).rows)
+      .toEqual([['true', 'false', '0', 'true', 'true']]);
+  });
+
   it('Save keeps the compression, the row groups and the key-value metadata', async () => {
     const path = await parquet();
     const before = await fileMeta(path);

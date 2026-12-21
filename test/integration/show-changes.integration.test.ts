@@ -404,6 +404,34 @@ describe('Changes', () => {
       expect((await revert(0)).message).toMatch(/column names changed|columns changed/);
     });
 
+    it('a Parquet file: a NULL put back as NULL, an empty text as an empty text; a nested value as the file has it', async () => {
+      const path = join(tmp, 'nulls.parquet');
+      await engine.query(
+        `COPY (SELECT i AS id, CASE WHEN i = 0 THEN NULL ELSE ''  END AS a, CASE WHEN i = 0 THEN '' END AS b, ` +
+        `CASE WHEN i = 1 THEN NULL ELSE {'m': MAP {'k': i}, 'n': 'say "hi"'} END AS o FROM range(3) r(i)) TO '${sqlPath(path)}' (FORMAT PARQUET)`
+      );
+      const panel = await openPath(path);
+      const state = async () => (await engine.query(
+        `SELECT id, a IS NULL, length(a), b IS NULL, length(b), CAST(to_json(o) AS VARCHAR) FROM read_parquet('${sqlPath(path)}') ORDER BY id`
+      )).rows;
+      const before = await state();
+      await panel.send({ type: 'editCell', rowid: 0, columnIndex: 1, value: 'x' });
+      await panel.send({ type: 'editCell', rowid: 0, columnIndex: 2, value: 'y' });
+      await panel.send({ type: 'editCell', rowid: 1, columnIndex: 3, value: '{"m":{"k":5},"n":"z"}' });
+      await panel.send({ type: 'editCell', rowid: 2, columnIndex: 3, value: '{"m":{"k":7},"n":"z"}' });
+      await panel.send({ type: 'showChanges' });
+      const view = ownView();
+      await view.send({ type: 'ready' });
+      expect(view.last('diff').changes.length).toBeGreaterThan(0);
+      for (let i = 0; i < 3 && view.last('diff').changes.length > 0; i++) {
+        const shown = await revert(0);
+        expect(shown.message).toBeUndefined();
+      }
+      expect(view.last('diff').changes).toEqual([]);
+      await panel.send({ type: 'save' });
+      expect(await state()).toEqual(before);
+    });
+
     it('a CSV file escaping quotes with a backslash: its values put back as they are', async () => {
       const text = 'id,txt\n1,"say \\"hi, you\\""\n2,"two\nlines \\" here"\n3,z\n';
       const { panel } = await open('esc.csv', text);

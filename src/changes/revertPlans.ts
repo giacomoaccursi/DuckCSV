@@ -10,7 +10,7 @@ import { LineIndex } from './lineIndex';
 import { LineTexts } from './lineTexts';
 import { parseRecords, recordOfLines } from './csvRecords';
 import { IQueryEngine } from '../services/IQueryEngine';
-import { TableFile } from './tableDiff';
+import { NULL_CELL, TableFile } from './tableDiff';
 
 export type RevertPlan = RowsPlan | TextPlan;
 
@@ -27,8 +27,8 @@ export interface RowsPlan {
   /** Rows [at, at + remove) of the table, in its order (as Save writes them), are replaced by `rows`. */
   at: number;
   remove: number;
-  /** The file's rows: each cell's text to type, as the file has it. */
-  rows: string[][];
+  /** The file's rows: each cell's text to type, as the file has it (null: NULL, in a table's). */
+  rows: (string | null)[][];
   /** The same cells as the table shows them, to leave alone those the same (`rows` if none). */
   shown?: string[][];
   /** The names of the file's columns those cells are of: the table's must be the same (none: by count only). */
@@ -140,12 +140,13 @@ export async function tablePlan(engine: IQueryEngine, a: TableFile, change: Line
   if (a1 - a0 > MOST_ROWS || b1 - b0 > MOST_ROWS) {
     throw new CannotRevert(`This change has more than ${MOST_ROWS.toLocaleString('en-US')} rows: undo, or discard all changes.`);
   }
-  const rows: string[][] = [];
+  const rows: (string | null)[][] = [];
   const shown: string[][] = [];
   if (a1 > a0) {
     const q = (name: string) => `"${name.replace(/"/g, '""')}"`;
     const nested = (type: string) => /STRUCT\(|\[\]|^MAP\(|^UNION\(/.test(type);
-    const typed = a.columns.map(c => nested(c.type) ? `CAST(to_json(${q(c.name)}) AS VARCHAR)` : `CAST(${q(c.name)} AS VARCHAR)`);
+    // A NULL told from an empty text (see NULL_CELL)
+    const typed = a.columns.map(c => `CASE WHEN ${q(c.name)} IS NULL THEN '${NULL_CELL}' ELSE ${nested(c.type) ? `CAST(to_json(${q(c.name)}) AS VARCHAR)` : `CAST(${q(c.name)} AS VARCHAR)`} END`);
     const asShown = a.columns.map(c => `CAST(${q(c.name)} AS VARCHAR)`);
     const path = `'${a.path.replace(/\\/g, '/').replace(/'/g, "''")}'`;
     const result = await engine.query(
@@ -153,7 +154,7 @@ export async function tablePlan(engine: IQueryEngine, a: TableFile, change: Line
       `WHERE file_row_number >= ${a0} AND file_row_number < ${a1} ORDER BY file_row_number`
     );
     for (const row of result.rows) {
-      rows.push(row.slice(0, a.columns.length));
+      rows.push(row.slice(0, a.columns.length).map(v => (v === NULL_CELL ? null : v)));
       shown.push(row.slice(a.columns.length));
     }
   }
