@@ -2395,4 +2395,3 @@ body[data-json-view="grid"] #stats {
 }
 .cv-revert:hover:not(:disabled) { background-color: var(--hover-bg); }
 .cv-revert:disabled { opacity: 0.4; cursor: default; }
-#cvRevert { font-size: 12px; padding: 4px 10px; }

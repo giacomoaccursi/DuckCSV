@@ -350,7 +350,6 @@ export function changesHtml(webview: vscode.Webview, extensionUri: vscode.Uri): 
         <button id="cvPrev" class="btn" data-tooltip="Previous change (Shift+F7)" aria-label="Previous change">▲</button>
         <span id="cvAt" class="cv-at" aria-live="polite"></span>
         <button id="cvNext" class="btn" data-tooltip="Next change (F7)" aria-label="Next change">▼</button>
-        <button id="cvRevert" class="btn hidden" data-tooltip="Revert the change gone to: put it back as it is on disk">Revert</button>
         <button id="cvOnly" class="btn hidden" aria-pressed="false">Only changed columns</button>
         <div class="cv-mode" role="group" aria-label="View">
           <button id="cvSplit" class="btn" aria-pressed="true">Side by side</button>

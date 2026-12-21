@@ -101,7 +101,7 @@ describe('The changes view', () => {
     expect(rows()[0][0]).toBe('4847,name 47,city');
   });
 
-  it('a change put back: » on its first row, or Revert for the one gone to; not while out of date', () => {
+  it('a change put back: » on its first row; not while another is, nor while out of date', () => {
     post({ ...diff, revertable: true });
     answer(post, { a, b });
     const back = document.querySelectorAll('.cv-pane[data-side=b] .cv-revert');
@@ -112,23 +112,21 @@ describe('The changes view', () => {
     expect(sent).toContainEqual({ type: 'revert', change: 0 });
     // While it is put back: no second one
     const before = sent.length;
-    document.getElementById('cvRevert').click();
+    back[1].click();
     expect(sent.length).toBe(before);
     // It could not: said why, and it can be tried again
     post({ type: 'revertFailed', message: 'This change has more than 5,000 rows: undo, or discard all changes.' });
     expect(document.getElementById('cvNotice').textContent).toMatch(/^Could not revert the change: This change has more than 5,000 rows/);
-    expect(document.getElementById('cvRevert').disabled).toBe(false);
     expect([...document.querySelectorAll('.cv-pane[data-side=b] .cv-revert')].map(button => button.disabled)).toEqual([false, false]);
     // Out of date: not until compared again
     post({ type: 'stale', reason: 'changed' });
-    expect(document.getElementById('cvRevert').disabled).toBe(true);
+    expect([...document.querySelectorAll('.cv-pane[data-side=b] .cv-revert')].map(button => button.disabled)).toEqual([true, true]);
   });
 
-  it('a diff whose changes can\'t be put back one by one: no », no Revert', () => {
+  it('a diff whose changes can\'t be put back one by one: no »', () => {
     post(diff);
     answer(post, { a, b });
     expect(document.querySelector('.cv-revert')).toBeNull();
-    expect(document.getElementById('cvRevert').classList.contains('hidden')).toBe(true);
   });
 
   it('Discard all: asked of its preview', () => {

@@ -64,7 +64,6 @@ const el = {
   unified: document.getElementById('cvUnified'),
   refresh: document.getElementById('cvRefresh'),
   discard: document.getElementById('cvDiscard'),
-  revert: document.getElementById('cvRevert'),
   only: document.getElementById('cvOnly'),
   notice: document.getElementById('cvNotice'),
   body: document.getElementById('cvBody'),
@@ -208,7 +207,6 @@ function layout() {
   view.columns = diff.table ? tableColumns(diff.table, view.mode, view.onlyChanged) : undefined;
   el.only.classList.toggle('active', view.onlyChanged);
   el.view.classList.toggle('cv-revertable', !!diff.revertable);
-  el.revert.classList.toggle('hidden', !diff.revertable);
   el.only.setAttribute('aria-pressed', String(view.onlyChanged));
   // Line numbers as wide as the largest
   el.view.style.setProperty('--num', `${Math.max(diff.lines.a, diff.lines.b, 1).toLocaleString('en-US').length}ch`);
@@ -706,7 +704,6 @@ function showCurrent() {
   el.at.textContent = count === 0 ? '' : view.current < 0 ? `${count.toLocaleString('en-US')} changes` : `${(view.current + 1).toLocaleString('en-US')} of ${count.toLocaleString('en-US')}`;
   el.prev.disabled = count === 0;
   el.next.disabled = count === 0;
-  el.revert.disabled = view.current < 0 || !canRevert();
   for (const node of el.view.querySelectorAll('.cv-change')) {
     node.classList.toggle('cv-current', Number(node.dataset.change) === view.current);
   }
@@ -785,11 +782,10 @@ el.only.addEventListener('click', () => {
   layout();
   scrollToRow(row);
 });
-el.revert.addEventListener('click', () => revert(view.current));
 el.view.addEventListener('click', (event) => {
   const back = event.target.closest('.cv-revert');
   if (back) { revert(Number(back.dataset.revert)); return; }
-  // A change clicked: the one gone to (Revert puts it back)
+  // A change clicked: the one gone to
   const change = event.target.closest('.cv-change');
   if (change && !event.target.closest('.cv-fold')) {
     view.current = Number(change.dataset.change);
