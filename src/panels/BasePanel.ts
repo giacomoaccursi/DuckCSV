@@ -330,7 +330,9 @@ export abstract class BasePanel {
       if (!target) { return; }
       try {
         const exporter = new TableExporter(this.engine, this.tableManager);
-        await exporter.exportAuto(inlineTable, target.uri.fsPath, { compression: target.compression });
+        // Written with the delimiter of the file the query is of (the result's own table has none): ; stays ;
+        const delimiter = meta ? TableExporter.delimiterFor(target.uri.fsPath, meta.delimiterChar) : undefined;
+        await exporter.exportAuto(inlineTable, target.uri.fsPath, { compression: target.compression, delimiter });
         vscode.window.showInformationMessage(`Exported to ${target.uri.fsPath}`);
       } catch (error: unknown) {
         this.postError(error);
