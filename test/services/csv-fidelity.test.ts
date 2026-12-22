@@ -107,8 +107,8 @@ describe('fields quoted unlike their column', () => {
     expect(found).toEqual({ before: {}, trailing: [], quoted: {}, plain: { 1: [1], 2: [1] } });
   });
 
-  it('a quote inside an unquoted field is no quoting', async () => {
-    expect(await scan('id,size\n1,5" pipe\n2,x\n', { records: 2 })).toBeUndefined();
+  it('a quote inside an unquoted field is no quoting: the field is kept as it is', async () => {
+    expect(await scan('id,size\n1,5" pipe\n2,x\n', { records: 2 })).toEqual({ before: {}, trailing: [], quoted: {}, plain: { 1: [0] } });
   });
 
   it('escaped with a backslash: \\" does not end the value', async () => {

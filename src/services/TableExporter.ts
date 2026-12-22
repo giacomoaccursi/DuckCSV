@@ -209,7 +209,14 @@ export class TableExporter {
           const style = layout.quoted?.columns[i];
           let force = style === 'all' || (style === 'values' && cell !== '');
           // This cell, unlike the rest of its column
-          if (quotedCells.get(columnIds[i])?.has(id)) { force = true; } else if (plainCells.get(columnIds[i])?.has(id)) { force = false; }
+          if (quotedCells.get(columnIds[i])?.has(id)) {
+            force = true;
+          } else if (plainCells.get(columnIds[i])?.has(id)) {
+            // As the file has it, unquoted — a quote inside it too, unless that would be read as the start of a quoted field
+            const quote = layout.quote || '"';
+            if (!cell.includes(delimiter) && !cell.includes('\n') && !cell.includes('\r') && !cell.startsWith(quote)) { return cell; }
+            force = false;
+          }
           return quoteCsvField(cell, delimiter, force, layout);
         };
         const text = result.rows.map(row => {

@@ -23,7 +23,10 @@ export interface CsvFidelity {
   trailing: string[];
   /** Fields quoted though their column's style leaves them unquoted: by column position, row ids. */
   quotedCells: Map<number, number[]>;
-  /** Fields unquoted though their column's style quotes them (an empty field in a column quoting its values): same. */
+  /**
+   * Fields unquoted though their column's style quotes them (an empty field in a column quoting its values), or
+   * though they have a quote in them (5" pipe): same.
+   */
   plainCells: Map<number, number[]>;
 }
 
@@ -152,10 +155,11 @@ export async function scanCsvFidelity(path: string, dialect: FidelityDialect): P
   // The text of lines kept is read from the bytes: not in a file of two-byte units (a comment or lines skipped there are not kept)
   const wide = dialect.encoding === 'utf-16le' || dialect.encoding === 'utf-16be';
   if (wide && (comment || dialect.skip > 0)) { return undefined; }
-  // No quote character (a file without quotes): blank lines only
+  // No quote character (read without quotes): a " in a field is no quoting, and kept as it is
   const q = quote ? quote.charCodeAt(0) : -1;
+  const DOUBLE_QUOTE = 0x22;
   const c = comment ? comment.charCodeAt(0) : -1;
-  if (!(await mayDiffer(path, q, c, dialect.skip, dialect.encoding))) { return undefined; }
+  if (!(await mayDiffer(path, q >= 0 ? q : DOUBLE_QUOTE, c, dialect.skip, dialect.encoding))) { return undefined; }
   const text = (bytes: number[]): string => (dialect.encoding === 'windows-1252' ? decodeCp1252(Buffer.from(bytes)) : Buffer.from(bytes).toString('utf8'));
 
   const d = delimiter.charCodeAt(0);
@@ -174,7 +178,8 @@ export async function scanCsvFidelity(path: string, dialect: FidelityDialect): P
       if (s.fieldQuoted) {
         // Quoted though nothing needs it, and its column doesn't
         if (!s.needed && !(style === 'all' || (style === 'values' && !s.empty))) { add(result.quotedCells, s.column, s.record); }
-      } else if (!s.hasQuote && (style === 'all' || (style === 'values' && !s.empty))) {
+      } else if (s.hasQuote || style === 'all' || (style === 'values' && !s.empty)) {
+        // Unquoted though its column quotes, or with a quote in it (5" pipe)
         add(result.plainCells, s.column, s.record);
       }
     }
@@ -239,7 +244,7 @@ export async function scanCsvFidelity(path: string, dialect: FidelityDialect): P
       }
       if (b === d) { endField(); continue; }
       if (b === q && s.empty && !s.fieldQuoted) { s.fieldQuoted = true; s.inQuotes = true; continue; }
-      if (b === q) { s.hasQuote = true; }
+      if (b === q || (q < 0 && b === DOUBLE_QUOTE)) { s.hasQuote = true; }
       s.empty = false;
     }
   };

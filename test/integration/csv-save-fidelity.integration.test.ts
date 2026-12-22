@@ -157,6 +157,26 @@ const CASES: Case[] = [
     saved: `# made by a tool\n# second line\nid;name;amount\n${body(30, ';').replace(/(\d+);(n\d+)/g, '$1;$2;$1').replace(/\n29;n29;29$/, '\nZ;n29;29')}\n`,
   },
   {
+    label: 'a field with a quote in it, unquoted (5" pipe), is written as it is; edited to start with a quote, it is quoted',
+    file: 'id,size\n1,5" pipe\n2,x\n',
+    value: 'Z',
+    saved: 'id,size\n1,5" pipe\nZ,x\n',
+  },
+  {
+    label: 'a field unquoted with a quote in it, edited: still as it is',
+    file: 'id,size\n1,x\n2,5" pipe\n',
+    column: 1,
+    value: '6" pipe',
+    saved: 'id,size\n1,x\n2,6" pipe\n',
+  },
+  {
+    label: 'the same edited to start with a quote: quoted, or it could not be read back',
+    file: 'id,size\n1,x\n2,5" pipe\n',
+    column: 1,
+    value: '"6" pipe',
+    saved: 'id,size\n1,x\n2,"""6"" pipe"\n',
+  },
+  {
     label: 'a blank line before the header stays',
     file: '\nid,name\n1,Ann\n2,Bob\n',
     value: 'Z',
