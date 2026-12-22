@@ -346,29 +346,49 @@ export class CommandHistory {
   private undoStack: Command[] = [];
   private redoStack: Command[] = [];
   private readonly maxSize: number;
+  /** Commands that left the history from its start (the oldest, past maxSize). */
+  private dropped = 0;
+  /** The position (see position) the file was saved at; -1: one it can't be at again. */
+  private saved = 0;
 
   constructor(maxSize = 100) {
     this.maxSize = maxSize;
   }
 
+  /** How many commands are done: undone ones count one less each, so undoing back to where it was saved is the same position. */
+  private position(): number {
+    return this.dropped + this.undoStack.length;
+  }
+
+  /** The table is as it was when saved (or loaded): every command since undone. */
+  isAtSaved(): boolean {
+    return this.saved === this.position();
+  }
+
+  /** The table was just saved: this is the state of the file. */
+  markSaved(): void {
+    this.saved = this.position();
+  }
+
   async execute(command: Command): Promise<void> {
     await command.execute();
-    this.undoStack.push(command);
-    // A new action: what was undone can't be redone any more
-    this.discard(this.redoStack);
-    this.redoStack = [];
-    if (this.undoStack.length > this.maxSize) {
-      this.discard([this.undoStack.shift()!]);
-    }
+    this.push(command);
   }
 
   /** A command done already (outside the history): undone and redone from now on like the others. */
   record(command: Command): void {
+    this.push(command);
+  }
+
+  private push(command: Command): void {
+    // A new action: what was undone can't be redone any more — nor can the state saved among it be reached
+    if (this.redoStack.length > 0 && this.saved > this.position()) { this.saved = -1; }
     this.undoStack.push(command);
     this.discard(this.redoStack);
     this.redoStack = [];
     if (this.undoStack.length > this.maxSize) {
       this.discard([this.undoStack.shift()!]);
+      this.dropped++;
     }
   }
 
@@ -394,6 +414,8 @@ export class CommandHistory {
     this.discard([...this.undoStack, ...this.redoStack]);
     this.undoStack = [];
     this.redoStack = [];
+    this.dropped = 0;
+    this.saved = 0;
   }
 
   /** Commands that left the history free what they keep (best effort: e.g. after an engine restart nothing is left) */

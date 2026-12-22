@@ -411,6 +411,28 @@ describe('Changes', () => {
       expect(panel.last('dirty')).toMatchObject({ dirty: true });
     });
 
+    it('an edit undone, by hand: nothing left to save; redone, saved, undone: there is again', async () => {
+      const { panel } = await open('people.csv', CSV);
+      expect(panel.last('dirty')).toBeUndefined();
+      await panel.send({ type: 'editCell', rowid: 1, columnIndex: 1, value: 'Robert' });
+      expect(panel.last('dirty')).toMatchObject({ dirty: true });
+      await panel.send({ type: 'undo' });
+      expect(panel.last('dirty')).toMatchObject({ dirty: false });
+      await panel.send({ type: 'redo' });
+      expect(panel.last('dirty')).toMatchObject({ dirty: true });
+      await panel.send({ type: 'save' });
+      expect(panel.last('dirty')).toMatchObject({ dirty: false });
+      await panel.send({ type: 'undo' });
+      expect(panel.last('dirty')).toMatchObject({ dirty: true });
+      await panel.send({ type: 'redo' });
+      expect(panel.last('dirty')).toMatchObject({ dirty: false });
+      // Another edit after an undo past the save: the saved state can't be reached by undoing
+      await panel.send({ type: 'undo' });
+      await panel.send({ type: 'editCell', rowid: 0, columnIndex: 1, value: 'Anna' });
+      await panel.send({ type: 'undo' });
+      expect(panel.last('dirty')).toMatchObject({ dirty: true });
+    });
+
     it('a JSON file put back: nothing left to save', async () => {
       const { panel } = await open('shop.json', '{\n  "a": 1,\n  "b": 2\n}\n');
       await panel.send({ type: 'jsonEdit', requestId: 1, op: 'set', path: ['b'], value: '3' });

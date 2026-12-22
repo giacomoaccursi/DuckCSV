@@ -64,8 +64,10 @@ describe('What undo and redo send the grid', () => {
     await step({ type: 'undo' });
     expect(types()).not.toContain('dataPage');
     expect(p.last('cellEditConfirm').data).toMatchObject({ rowid: page.rowids[1], columnIndex: 1, value: 'Bob' });
-    expect(p.title.startsWith('●')).toBe(true);
+    // Back at the file's state: nothing to save
+    expect(p.title.startsWith('●')).toBe(false);
     await step({ type: 'redo' });
+    expect(p.title.startsWith('●')).toBe(true);
     expect(types()).not.toContain('dataPage');
     expect(p.last('cellEditConfirm').data).toMatchObject({ rowid: page.rowids[1], columnIndex: 1, value: 'Bobby' });
     expect((await rows())[1]).toEqual(['2', 'Bobby', '2.5']);

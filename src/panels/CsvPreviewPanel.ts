@@ -460,6 +460,7 @@ export class CsvPreviewPanel extends BasePanel {
       this.acknowledgedMtime = undefined;
       this.tableManager.markSavedTo(this.tableName, this.currentUri.fsPath, stat?.mtime ?? this.lastMtime, delimiter, encoding);
 
+      this.commandHistory.markSaved();
       this.setDirty(false);
       ChangesPanel.outOfDate(this.currentUri.fsPath, 'saved');
       this.postMessage({ type: 'saved', fileName: this.fileName });
@@ -1197,9 +1198,10 @@ export class CsvPreviewPanel extends BasePanel {
   /** Changes made so far (see showChanges: what was compared is what there is now). */
   private edits = 0;
 
+  /** After a command (done, undone or redone): there is something to save unless every one since the last save is undone. */
   private markDirty(): void {
     this.edits++;
-    this.setDirty(true);
+    this.setDirty(!this.commandHistory.isAtSaved());
     ChangesPanel.outOfDate(this.currentUri.fsPath, 'changed');
   }
 
@@ -1238,7 +1240,7 @@ export class CsvPreviewPanel extends BasePanel {
     const discard = () => { this.serialize(() => this.discardChanges()).catch(error => this.postError(error)); };
     // Compared, and it holds what the file does (the changes put back, an edit undone by hand): nothing to save
     const edits = this.edits;
-    const identical = () => { if (this.edits === edits) { this.setDirty(false); } };
+    const identical = () => { if (this.edits === edits) { this.commandHistory.markSaved(); this.setDirty(false); } };
     // Its changes put back one by one (in turn with the edits: none made since it compared)
     const revert = (plan: RevertPlan, current: () => boolean) => this.serialize(() => this.revertChange(plan, current));
     try {
