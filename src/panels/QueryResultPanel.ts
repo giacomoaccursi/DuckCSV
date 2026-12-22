@@ -9,7 +9,7 @@ import { multipleStatementsError } from '../shared/singleStatement';
 import { DuckDbEngine } from '../services/DuckDbEngine';
 import { TableManager } from '../services/TableManager';
 import { TableExporter } from '../services/TableExporter';
-import { defaultSidePanelOpener } from './SidePanelOpener';
+import { defaultSidePanelOpener, QuerySource } from './SidePanelOpener';
 import { pickFormatAndSave } from '../shared/formatPicker';
 import { WebviewMessage, DataPagePayload } from '../types';
 import { BasePanel } from './BasePanel';
@@ -31,7 +31,8 @@ export class QueryResultPanel extends BasePanel {
     extensionUri: vscode.Uri,
     engine: DuckDbEngine,
     sql: string,
-    sourceFileName?: string
+    sourceFileName?: string,
+    source?: QuerySource
   ): Promise<void> {
     const panel = vscode.window.createWebviewPanel(
       'csvQueryResult',
@@ -83,7 +84,7 @@ export class QueryResultPanel extends BasePanel {
       rowCount: totalRows,
     });
 
-    new QueryResultPanel(panel, extensionUri, tableManager, engine, tableName, sql, totalRows, sourceFileName || 'query');
+    new QueryResultPanel(panel, extensionUri, tableManager, engine, tableName, sql, totalRows, sourceFileName || 'query', source);
   }
 
   private constructor(
@@ -94,7 +95,8 @@ export class QueryResultPanel extends BasePanel {
     tableName: string,
     sql: string,
     totalRows: number,
-    sourceFileName: string
+    sourceFileName: string,
+    private readonly source?: QuerySource
   ) {
     super(panel, extensionUri, tableManager, engine, defaultSidePanelOpener, buildQueryResultHtml(panel.webview, extensionUri));
     this.tableName = tableName;
@@ -165,7 +167,9 @@ export class QueryResultPanel extends BasePanel {
 
     try {
       const exporter = new TableExporter(this.engine, this.tableManager);
-      await exporter.exportAuto(this.tableName, target.uri.fsPath, { compression: target.compression });
+      // Written like the file the query is of (the result's own table has no layout)
+      const delimiter = this.source ? TableExporter.delimiterFor(target.uri.fsPath, this.source.delimiterChar) : undefined;
+      await exporter.exportAuto(this.tableName, target.uri.fsPath, { compression: target.compression, delimiter, like: this.source?.layout });
       vscode.window.showInformationMessage(`Exported to ${target.uri.fsPath}`);
     } catch (error: unknown) {
       this.postError(error);

@@ -66,6 +66,31 @@ describe("A query's result exported as CSV", () => {
     expect(await exportQuery('b.csv', 'id;name\n1;Ann\n2;Bob\n', join(tmp, 'r2.tsv'))).toBe('id\tname\n2\tBob\n');
   });
 
+  it('line breaks, byte order mark and quote character of the file too', async () => {
+    const bom = '\uFEFF';
+    expect(await exportQuery('d.csv', `${bom}id;name\r\n1;Ann\r\n2;Bob;\r\n`.replace('Bob;', 'Bob'), join(tmp, 'r4.csv')))
+      .toBe(`${bom}id;name\r\n2;Bob\r\n`);
+    expect(await exportQuery('e.csv', "id;name\n1;'a;b'\n2;'it''s; ok'\n", join(tmp, 'r5.csv'))).toBe("id;name\n2;'it''s; ok'\n");
+  });
+
+  it('a query opened in a panel of its own: the same', async () => {
+    const path = join(tmp, 'side.csv');
+    writeFileSync(path, 'id;name\r\n1;Ann\r\n2;Bob\r\n');
+    CsvPreviewPanel.createOrShow(extUri, { engine, queryHistory: new QueryHistoryService(fakeMemento()) } as any, vscode.Uri.file(path) as any, 1 as any);
+    const panel = created[created.length - 1];
+    await panel.send({ type: 'ready' });
+    await panel.send({ type: 'executeQuery', sql: `SELECT * FROM "${panel.last('dataPage').data.tableName}" WHERE id > 1`, mode: 'side' });
+    const result = created[created.length - 1];
+    expect(result.viewType).toBe('csvQueryResult');
+    await result.send({ type: 'ready' });
+    const target = join(tmp, 'side-result.csv');
+    vi.spyOn(vscode.window as any, 'showQuickPick').mockImplementation(async (items: any) => items.find((i: any) => i.detail === 'csv') ?? items[0]);
+    vi.spyOn(vscode.window as any, 'showSaveDialog').mockResolvedValue(vscode.Uri.file(target));
+    await result.send({ type: 'exportQueryResult', headers: [], rows: [] });
+    expect(result.last('error')).toBeUndefined();
+    expect(readFileSync(target, 'utf8')).toBe('id;name\r\n2;Bob\r\n');
+  });
+
   it('a file of tabs saved as .csv: commas', async () => {
     expect(await exportQuery('c.tsv', 'id\tname\n1\tAnn\n2\tBob\n', join(tmp, 'r3.csv'))).toBe('id,name\n2,Bob\n');
   });

@@ -305,7 +305,7 @@ export abstract class BasePanel {
     if (mode === 'side') {
       const meta = this.tableManager.getTableMeta(tableName || '');
       const sourceFileName = meta?.filePath ? baseNameOf(meta.filePath) : 'query';
-      await this.sidePanelOpener.open(this.extensionUri, this.engine, sql, sourceFileName);
+      await this.sidePanelOpener.open(this.extensionUri, this.engine, sql, sourceFileName, meta ? { delimiterChar: meta.delimiterChar, layout: meta.layout } : undefined);
       return;
     }
 
@@ -330,9 +330,9 @@ export abstract class BasePanel {
       if (!target) { return; }
       try {
         const exporter = new TableExporter(this.engine, this.tableManager);
-        // Written with the delimiter of the file the query is of (the result's own table has none): ; stays ;
+        // Written like the file the query is of (the result's own table has no layout): ; stays ;, CRLF stays CRLF
         const delimiter = meta ? TableExporter.delimiterFor(target.uri.fsPath, meta.delimiterChar) : undefined;
-        await exporter.exportAuto(inlineTable, target.uri.fsPath, { compression: target.compression, delimiter });
+        await exporter.exportAuto(inlineTable, target.uri.fsPath, { compression: target.compression, delimiter, like: meta?.layout });
         vscode.window.showInformationMessage(`Exported to ${target.uri.fsPath}`);
       } catch (error: unknown) {
         this.postError(error);

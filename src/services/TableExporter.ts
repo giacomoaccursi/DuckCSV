@@ -41,14 +41,20 @@ export class TableExporter {
 
   /**
    * `encoding`: in place of the file's own (a file in Windows-1252 saved as
-   * UTF-8, with the byte order mark Excel needs to read it).
+   * UTF-8, with the byte order mark Excel needs to read it). `like`: the file
+   * a table with no layout of its own (a query's result) is of: its line
+   * breaks, byte order mark and quoting are kept (not its encoding: the result
+   * may hold what the encoding can't).
    */
-  async exportTable(tableName: string, outputPath: string, options: { delimiter?: string; encoding?: TextEncoding } = {}): Promise<void> {
+  async exportTable(tableName: string, outputPath: string, options: { delimiter?: string; encoding?: TextEncoding; like?: CsvLayout } = {}): Promise<void> {
     const meta = this.tableManager.getTableMeta(tableName);
     if (!meta) { throw new Error(`Table "${tableName}" not found`); }
     const delimiter = options.delimiter ?? meta.delimiterChar;
     // Written back like the file was: line endings, BOM, header line
-    let layout = meta.layout ?? DEFAULT_LAYOUT;
+    const like = options.like;
+    let layout = meta.layout ?? (like
+      ? { ...DEFAULT_LAYOUT, newline: like.newline, bom: like.bom && !like.encoding, quote: like.quote, escape: like.escape }
+      : DEFAULT_LAYOUT);
     if (options.encoding === 'utf-8' && layout.encoding) { layout = { ...layout, encoding: undefined, bom: true }; }
 
     // Not in UTF-8: written in UTF-8 first, then in its encoding over the file
@@ -290,7 +296,9 @@ export class TableExporter {
   }
 
   /** Export a table to the given path, choosing format based on file extension. */
-  async exportAuto(tableName: string, outputPath: string, options: { delimiter?: string; compression?: string; encoding?: TextEncoding } = {}): Promise<void> {
+  async exportAuto(
+    tableName: string, outputPath: string, options: { delimiter?: string; compression?: string; encoding?: TextEncoding; like?: CsvLayout } = {}
+  ): Promise<void> {
     // A query of the user's may have read the file itself (SELECT * FROM
     // 'data.parquet'): DuckDB then has it open — on Windows the file could not
     // be replaced ("in use by another program": DuckCSV itself), and a later
