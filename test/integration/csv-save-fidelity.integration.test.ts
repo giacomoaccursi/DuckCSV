@@ -18,6 +18,7 @@ import { FakeWebviewPanel, fakeMemento, installFakePanels } from '../helpers/fak
 import { DuckDbEngine } from '../../src/services/DuckDbEngine';
 import { QueryHistoryService } from '../../src/services/QueryHistoryService';
 import { CsvPreviewPanel } from '../../src/panels/CsvPreviewPanel';
+import { TableExporter } from '../../src/services/TableExporter';
 import { encodeCp1252 } from '../../src/shared/textEncoding';
 
 const utf16le = (text: string) => Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, 'utf16le')]);
@@ -238,6 +239,54 @@ describe('Saving a CSV changes only what was edited', () => {
     await panel.send({ type: 'addRow' });
     await panel.send({ type: 'save' });
     expect(readFileSync(path, 'utf8')).toBe('id,name\n1,Ann\n\n2,"Bob"\n3,Cy\n,\n');
+  });
+
+  describe('which writer: COPY between the few rows that differ, or all by JavaScript', () => {
+    /** Save `text` after editing its last row; which writers ran, and the file. */
+    async function saveAndSee(text: string): Promise<{ hybrid: number; js: number; copy: number; out: string }> {
+      const path = join(tmp, 'many.csv');
+      writeFileSync(path, text);
+      const hybrid = vi.spyOn(TableExporter.prototype as any, 'writeWithCopyAndRows');
+      const js = vi.spyOn(TableExporter.prototype as any, 'writeWithJs');
+      const copy = vi.spyOn(TableExporter.prototype as any, 'writeWithCopy');
+      const panel = await open(path);
+      const page = (await panel.fetchPage(0, 1000))!;
+      await panel.send({ type: 'editCell', rowid: page.rowids[page.rowids.length - 1], columnIndex: 0, value: 'Z' });
+      await panel.send({ type: 'save' });
+      expect(panel.last('error')).toBeUndefined();
+      return { hybrid: hybrid.mock.calls.length, js: js.mock.calls.length, copy: copy.mock.calls.length, out: readFileSync(path, 'utf8') };
+    }
+
+    it('nothing to keep: COPY alone', async () => {
+      const seen = await saveAndSee('id,name\n1,Ann\n2,Bob\n');
+      expect([seen.copy, seen.hybrid, seen.js]).toEqual([1, 0, 0]);
+    });
+
+    it('a few rows: COPY and our own rows, the same file as the JavaScript writer would write', async () => {
+      const rows = Array.from({ length: 400 }, (_, i) => (i === 100 ? `${i},"quoted"` : i === 250 ? `\n${i},n` : `${i},n${i}`));
+      const text = `id,name\n${rows.join('\n')}\n\n`;
+      const seen = await saveAndSee(text);
+      expect([seen.copy, seen.hybrid, seen.js]).toEqual([0, 1, 0]);
+      expect(seen.out).toBe(text.replace('\n399,n399', '\nZ,n399'));
+    });
+
+    it('many rows (over 200): all by JavaScript, the same file', async () => {
+      const rows = Array.from({ length: 600 }, (_, i) => (i % 2 === 0 ? `${i},"q${i}"` : `${i},n${i}`));
+      const text = `id,name\n${rows.join('\n')}\n`;
+      const seen = await saveAndSee(text);
+      expect([seen.copy, seen.hybrid, seen.js]).toEqual([0, 0, 1]);
+      expect(seen.out).toBe(text.replace('\n599,n599', '\nZ,n599'));
+    });
+
+    it('a row sorted or inserted before ours: the rows not in order take the JavaScript writer, the same file', async () => {
+      const path = join(tmp, 'ins.csv');
+      writeFileSync(path, 'id,name\n1,Ann\n\n2,Bob\n3,"Cy"\n');
+      const panel = await open(path);
+      const page = (await panel.fetchPage(0, 10))!;
+      await panel.send({ type: 'addRowAt', rowid: page.rowids[0], position: 'above' });
+      await panel.send({ type: 'save' });
+      expect(readFileSync(path, 'utf8')).toBe('id,name\n,\n1,Ann\n\n2,Bob\n3,"Cy"\n');
+    });
   });
 
   for (const c of CASES) {

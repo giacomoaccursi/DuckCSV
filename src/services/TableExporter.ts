@@ -20,6 +20,8 @@ import { TextEncoding, writeEncoded } from '../shared/textEncoding';
 
 /** Rows per batch of the JavaScript writer (fallback, see copyWritesSameBytes). */
 const JS_WRITER_BATCH_SIZE = 50_000;
+/** Most rows written one by one between COPY's pieces (see specialRows): more, and all are written by the JavaScript writer. */
+const MAX_OWN_ROWS = 200;
 
 /** Tables taking this much (loaded, uncompressed) are sorted in pieces to save them (see inPositionOrder). */
 export const SORT_IN_PIECES_FROM_BYTES = 256 * 1024 * 1024;
@@ -74,6 +76,7 @@ export class TableExporter {
   }
 
   private async writeCsv(meta: TableMeta, outputPath: string, delimiter: string, layout: CsvLayout): Promise<void> {
+    let special: number[] | undefined;
     // What the file has that COPY can't write (blank lines): its own writer
     const fidelity = await this.fidelityToWrite(meta);
     // Atomic: a temporary file next to the target replaces it in one rename;
@@ -86,9 +89,40 @@ export class TableExporter {
         await this.writeWithCopy(meta, tmp, delimiter, layout);
         if (layout.noFinalNewline) { await dropFinalNewline(tmp, layout.newline); }
       });
+    } else if (fidelity && await this.copyWritesSameBytes(meta) && (special = await this.specialRows(meta, fidelity))) {
+      // A few rows differ from what COPY writes (blank lines before them, quoting of their own): written by us,
+      // all the rows between them by COPY
+      const rows = special;
+      await replaceFileAtomic(outputPath, async tmp => {
+        await this.writeWithCopyAndRows(meta, tmp, delimiter, layout, fidelity, rows);
+        if (layout.noFinalNewline && fidelity.trailing.length === 0) { await dropFinalNewline(tmp, layout.newline); }
+      });
     } else {
       await writeFileAtomic(outputPath, write => this.writeWithJs(meta, write, delimiter, layout, fidelity));
     }
+  }
+
+  /**
+   * The rows (ids, in order) that COPY can't write as the file had them, when they are few enough to write one
+   * by one between its pieces; none when too many, or when the rows are not in order in the table.
+   */
+  private async specialRows(meta: TableMeta, fidelity: CsvFidelity): Promise<number[] | undefined> {
+    if (!meta.rowIdColumn || !meta.rowPosColumn || meta.inOrder === false) { return undefined; }
+    // Cells by column: a long list says at once that this is not "a few"
+    let entries = 0;
+    for (const rows of [...fidelity.quotedCells.values(), ...fidelity.plainCells.values()]) { entries += rows.length; }
+    if (entries > MAX_OWN_ROWS * 10) { return undefined; }
+    const ids = new Set<number>();
+    for (const id of fidelity.before.keys()) { if (id >= 0) { ids.add(id); } }
+    for (const rows of [...fidelity.quotedCells.values(), ...fidelity.plainCells.values()]) { for (const id of rows) { ids.add(id); } }
+    if (ids.size > MAX_OWN_ROWS) { return undefined; }
+    if (ids.size === 0) { return []; }
+    // Those still in the table, in the order they are in
+    const found = await this.engine.query(
+      `SELECT ${SqlBuilder.quote(meta.rowIdColumn)} FROM ${SqlBuilder.quote(meta.name)} ` +
+      `WHERE ${SqlBuilder.idsIn(SqlBuilder.quote(meta.rowIdColumn), [...ids])} ORDER BY ${SqlBuilder.quote(meta.rowPosColumn)}`
+    );
+    return found.rows.map(row => Number(row[0]));
   }
 
   /** What was read from the file besides its values (see csvFidelity), when something is left to write back. */
@@ -129,9 +163,9 @@ export class TableExporter {
    * A BOM or a header line of our own goes first: then COPY writes the rows
    * to a second temporary file, appended after them.
    */
-  private async writeWithCopy(meta: TableMeta, tmp: string, delimiter: string, layout: CsvLayout): Promise<void> {
+  /** What COPY writes of the table: its columns as text (an empty one kept empty, quoted as the file had it), and its FORCE_QUOTE. */
+  private copySelect(meta: TableMeta, layout: CsvLayout): { columns: string; forceQuote: string } {
     const q = SqlBuilder.quote;
-    const literal = (v: string) => `'${v.replace(/'/g, "''")}'`;
     // COPY writes an empty string as "" (to tell it from NULL): NULLIF keeps it an empty field
     // A cell whose file text was kept ("1.50") is written with it (see TableManager.keepOriginalText)
     const textOf = this.tableManager.shownTextOf(meta);
@@ -147,7 +181,12 @@ export class TableExporter {
       })
       .join(', ');
     const forced = meta.headers.filter((_, i) => quoted(i));
-    const forceQuote = forced.length > 0 ? `, FORCE_QUOTE (${forced.map(q).join(', ')})` : '';
+    return { columns, forceQuote: forced.length > 0 ? `, FORCE_QUOTE (${forced.map(q).join(', ')})` : '' };
+  }
+
+  private async writeWithCopy(meta: TableMeta, tmp: string, delimiter: string, layout: CsvLayout): Promise<void> {
+    const literal = (v: string) => `'${v.replace(/'/g, "''")}'`;
+    const { columns, forceQuote } = this.copySelect(meta, layout);
     const headerLine = this.ownHeaderLine(delimiter, layout, meta.headers);
     const prefix = (layout.bom ? BOM : '') + headerLine;
     const copyHeader = layout.header && !headerLine;
@@ -176,6 +215,91 @@ export class TableExporter {
     }
   }
 
+  /**
+   * The cells of a row written as the file had them: quoted when their column is (a style), or this cell was, and
+   * not when this one was not (see CsvFidelity). `id`: the row's id.
+   */
+  private cellQuoter(meta: TableMeta, delimiter: string, layout: CsvLayout, fidelity?: CsvFidelity): (cell: string, i: number, id: number) => string {
+    // The cells quoted (or not) unlike their column, by the column's id, as sets of row ids
+    const cells = (found: Map<number, number[]>) => new Map([...found].map(([id, rows]) => [id, new Set(rows)]));
+    const quotedCells = fidelity ? cells(fidelity.quotedCells) : new Map<number, Set<number>>();
+    const plainCells = fidelity ? cells(fidelity.plainCells) : new Map<number, Set<number>>();
+    const columnIds = meta.headers.map((_, i) => this.tableManager.columnId(meta.name, i));
+    return (cell, i, id) => {
+      const style = layout.quoted?.columns[i];
+      let force = style === 'all' || (style === 'values' && cell !== '');
+      // This cell, unlike the rest of its column
+      if (quotedCells.get(columnIds[i])?.has(id)) {
+        force = true;
+      } else if (plainCells.get(columnIds[i])?.has(id)) {
+        // As the file has it, unquoted — a quote inside it too, unless that would be read as the start of a quoted field
+        const quote = layout.quote || '"';
+        if (!cell.includes(delimiter) && !cell.includes('\n') && !cell.includes('\r') && !cell.startsWith(quote)) { return cell; }
+        force = false;
+      }
+      return quoteCsvField(cell, delimiter, force, layout);
+    };
+  }
+
+  /**
+   * COPY writes the rows between `rows` (ids of the few that differ, in order), we write those: the lines
+   * before each, the quoting of its cells. Everything else of the file (its byte order mark, the lines before
+   * the header, the lines after the last row) as the JavaScript writer would.
+   */
+  private async writeWithCopyAndRows(
+    meta: TableMeta, tmp: string, delimiter: string, layout: CsvLayout, fidelity: CsvFidelity, rows: number[]
+  ): Promise<void> {
+    const q = SqlBuilder.quote;
+    const literal = (v: string) => `'${v.replace(/'/g, "''")}'`;
+    const nl = layout.newline;
+    const idColumn = q(meta.rowIdColumn!);
+    const posColumn = q(meta.rowPosColumn!);
+    const table = q(meta.name);
+    const { columns, forceQuote } = this.copySelect(meta, layout);
+    const around = (kept: string[] | undefined) => (kept ?? []).map(line => line + nl).join('');
+    const header = !layout.header ? '' : this.ownHeaderLine(delimiter, layout, meta.headers)
+      || meta.headers.map(h => quoteCsvField(h, delimiter, false, layout)).join(delimiter) + nl;
+    const quote = layout.quote || '"';
+    const newline = { '\n': '\\n', '\r\n': '\\r\\n', '\r': '\\r' }[layout.newline];
+    const copyTo = (query: string, path: string) => this.engine.query(
+      `COPY (${query}) TO ${literal(path.replace(/\\/g, '/'))} ` +
+      `(FORMAT CSV, HEADER false, DELIMITER ${literal(delimiter)}, QUOTE ${literal(quote)}, ESCAPE ${literal(layout.escape ?? quote)}, NEW_LINE ${literal(newline)}${forceQuote})`
+    );
+    // The rows between two of ours, by position (the ids' own: exact)
+    const after = (id: number) => `${posColumn} > (SELECT ${posColumn} FROM ${table} WHERE ${idColumn} = ${id})`;
+    const before = (id: number) => `${posColumn} < (SELECT ${posColumn} FROM ${table} WHERE ${idColumn} = ${id})`;
+    const between = (from: number | undefined, to: number | undefined) => {
+      const where = [from === undefined ? '' : after(from), to === undefined ? '' : before(to)].filter(Boolean).join(' AND ');
+      return `SELECT ${columns} FROM ${table}${where ? ` WHERE ${where}` : ''}`;
+    };
+    const quoteCell = this.cellQuoter(meta, delimiter, layout, fidelity);
+    const selectOwn = SqlBuilder.selectAsText(meta.headers, undefined, undefined, this.tableManager.shownTextOf(meta));
+
+    const parts: { file: string }[] = [];
+    try {
+      await writeFile(tmp, (layout.bom ? BOM : '') + around(fidelity.before.get(-1)) + header, { flag: 'wx' });
+      const append = async (text: string) => { await writeFile(tmp, text, { flag: 'a' }); };
+      for (let i = 0; i <= rows.length; i++) {
+        const file = `${tmp}-rows-${i}.part`;
+        parts.push({ file });
+        await copyTo(between(rows[i - 1], rows[i]), file);
+        await pipeline(createReadStream(file), createWriteStream(tmp, { flags: 'a' }));
+        if (i < rows.length) {
+          const id = rows[i];
+          const result = await this.engine.query(`SELECT ${selectOwn} FROM ${table} WHERE ${idColumn} = ${id}`);
+          await append(around(fidelity.before.get(id)) + result.rows[0].map((cell, c) => quoteCell(cell, c, id)).join(delimiter) + nl);
+        }
+      }
+      await append(around(fidelity.trailing));
+    } finally {
+      for (const { file } of parts) {
+        await rm(file, { force: true }).catch(() => { /* best effort */ });
+        // DuckDB writes through its own "tmp_" sibling first
+        await rm(file.replace(/([^/\\]+)$/, 'tmp_$1'), { force: true }).catch(() => { /* best effort */ });
+      }
+    }
+  }
+
   /** Reference writer: rows read as text in batches and quoted in JavaScript. */
   private async writeWithJs(meta: TableMeta, write: WriteChunk, delimiter: string, layout: CsvLayout, fidelity?: CsvFidelity): Promise<void> {
     const nl = layout.newline;
@@ -192,11 +316,7 @@ export class TableExporter {
     if (header) { await lines(header); }
     // Each row's id comes with it: the blank lines before it, the way its fields are quoted, are the row's
     const rowId = fidelity && meta.rowIdColumn ? `, ${SqlBuilder.quote(meta.rowIdColumn)}` : '';
-    // The cells quoted (or not) unlike their column, by the column's id, as sets of row ids
-    const cells = (found: Map<number, number[]>) => new Map([...found].map(([id, rows]) => [id, new Set(rows)]));
-    const quotedCells = fidelity ? cells(fidelity.quotedCells) : new Map<number, Set<number>>();
-    const plainCells = fidelity ? cells(fidelity.plainCells) : new Map<number, Set<number>>();
-    const columnIds = meta.headers.map((_, i) => this.tableManager.columnId(meta.name, i));
+    const quote = this.cellQuoter(meta, delimiter, layout, fidelity);
     const columns = SqlBuilder.selectAsText(meta.headers, undefined, undefined, this.tableManager.shownTextOf(meta)) + rowId;
     // Batches must be read in the displayed (position) order
     const { source, cleanup } = await this.orderedSource(meta);
@@ -204,21 +324,6 @@ export class TableExporter {
       for (let offset = 0; ; offset += JS_WRITER_BATCH_SIZE) {
         const result = await this.engine.query(`SELECT ${columns} FROM ${source} LIMIT ${JS_WRITER_BATCH_SIZE} OFFSET ${offset}`);
         if (result.rows.length === 0) { break; }
-        // A column quoted where it needn't be: quoted (its empty fields too, if they were)
-        const quote = (cell: string, i: number, id: number) => {
-          const style = layout.quoted?.columns[i];
-          let force = style === 'all' || (style === 'values' && cell !== '');
-          // This cell, unlike the rest of its column
-          if (quotedCells.get(columnIds[i])?.has(id)) {
-            force = true;
-          } else if (plainCells.get(columnIds[i])?.has(id)) {
-            // As the file has it, unquoted — a quote inside it too, unless that would be read as the start of a quoted field
-            const quote = layout.quote || '"';
-            if (!cell.includes(delimiter) && !cell.includes('\n') && !cell.includes('\r') && !cell.startsWith(quote)) { return cell; }
-            force = false;
-          }
-          return quoteCsvField(cell, delimiter, force, layout);
-        };
         const text = result.rows.map(row => {
           const id = rowId ? Number(row.pop()) : -1;
           return around(fidelity?.before.get(id)) + row.map((cell, i) => quote(cell, i, id)).join(delimiter) + nl;
