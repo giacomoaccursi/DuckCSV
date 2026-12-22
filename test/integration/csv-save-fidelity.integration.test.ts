@@ -31,6 +31,9 @@ const extUri = vscode.Uri.file('/fake-extension');
  */
 interface Case { label: string; name?: string; file: string | Buffer; column?: number; value?: string; deleteRow?: number; saved: string | Buffer }
 
+/** `count` records "i,ni" from `from`, one per line. */
+const body = (count: number, delimiter = ',', from = 0) => Array.from({ length: count }, (_, i) => `${from + i}${delimiter}n${from + i}`).join('\n');
+
 const CASES: Case[] = [
   {
     label: 'quotes escaped with a backslash (\\") stay so, and a backslash inside quotes is written twice as DuckDB reads it',
@@ -128,6 +131,36 @@ const CASES: Case[] = [
     file: utf16le('id,name\r\n1,"Nicolò"\r\n\r\n2,x\r\n3,y\r\n'),
     value: 'Z',
     saved: utf16le('id,name\r\n1,"Nicolò"\r\n\r\n2,x\r\nZ,y\r\n'),
+  },
+  {
+    label: 'a comment line at the top stays (it has as many fields as the table: DuckDB drops it silently)',
+    file: `# made by a tool, with notes\nid,name\n${body(40)}\n`,
+    value: 'Z',
+    saved: `# made by a tool, with notes\nid,name\n${body(40).replace(/\n39,n39$/, '\nZ,n39')}\n`,
+  },
+  {
+    label: 'comment lines at the top of a file of semicolons, and a blank line after them',
+    file: `# exported;by x\n# second;line\n\nid;name\n${body(25, ';')}\n`,
+    value: 'Z',
+    saved: `# exported;by x\n# second;line\n\nid;name\n${body(25, ';').replace(/\n24;n24$/, '\nZ;n24')}\n`,
+  },
+  {
+    label: 'comment lines at the top, over a header they are not: the header is the one under them',
+    file: `# made by a tool\n# second line\nid,name,amount\n${body(30, ',').replace(/(\d+),(n\d+)/g, '$1,$2,$1')}\n`,
+    value: 'Z',
+    saved: `# made by a tool\n# second line\nid,name,amount\n${body(30, ',').replace(/(\d+),(n\d+)/g, '$1,$2,$1').replace(/\n29,n29,29$/, '\nZ,n29,29')}\n`,
+  },
+  {
+    label: 'comment lines at the top of a file of semicolons',
+    file: `# made by a tool\n# second line\nid;name;amount\n${body(30, ';').replace(/(\d+);(n\d+)/g, '$1;$2;$1')}\n`,
+    value: 'Z',
+    saved: `# made by a tool\n# second line\nid;name;amount\n${body(30, ';').replace(/(\d+);(n\d+)/g, '$1;$2;$1').replace(/\n29;n29;29$/, '\nZ;n29;29')}\n`,
+  },
+  {
+    label: 'a blank line before the header stays',
+    file: '\nid,name\n1,Ann\n2,Bob\n',
+    value: 'Z',
+    saved: '\nid,name\n1,Ann\nZ,Bob\n',
   },
   {
     label: 'a backslash where nothing is escaped is left alone',

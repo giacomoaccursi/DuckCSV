@@ -12,11 +12,15 @@
 
 import { open } from 'fs/promises';
 import { QuotedColumn } from '../shared/csvUtils';
+import { decodeCp1252 } from '../shared/textEncoding';
 
 export interface CsvFidelity {
-  /** Blank lines before a row's record, by its row id; `trailing`: after the last one. */
-  blanks: Map<number, number>;
-  trailing: number;
+  /**
+   * The lines that are no record, before the record of each row (by its row id; -1: before the header): blank
+   * ones ('') and comment ones (their text), and the lines DuckDB skipped at the top. `trailing`: after the last.
+   */
+  before: Map<number, string[]>;
+  trailing: string[];
   /** Fields quoted though their column's style leaves them unquoted: by column position, row ids. */
   quotedCells: Map<number, number[]>;
   /** Fields unquoted though their column's style quotes them (an empty field in a column quoting its values): same. */
@@ -31,6 +35,8 @@ export interface FidelityDialect {
   header: boolean;
   /** Lines before the table. */
   skip: number;
+  /** The character starting a comment line ('' for none): such lines are no records. */
+  comment?: string;
   /** Not UTF-8: the file's bytes are read in it (see asciiChunks). */
   encoding?: 'windows-1252' | 'utf-16le' | 'utf-16be';
   /** How each column is quoted (see quotedFields), by position. */
@@ -93,12 +99,15 @@ async function* asciiChunks(path: string, encoding: FidelityDialect['encoding'])
 }
 
 /** Whether the file has a quote or a blank line at all, by memory-speed searches (carrying a byte between chunks). */
-async function mayDiffer(path: string, quote: number, encoding: FidelityDialect['encoding']): Promise<boolean> {
+async function mayDiffer(path: string, quote: number, comment: number, skip: number, encoding: FidelityDialect['encoding']): Promise<boolean> {
+  // Lines before the table are kept
+  if (skip > 0) { return true; }
   let carry = -1;
   let first = true;
   for await (const piece of asciiChunks(path, encoding)) {
     const view = carry >= 0 ? Buffer.concat([Buffer.from([carry]), piece]) : piece;
     if (quote >= 0 && view.includes(quote)) { return true; }
+    if (comment >= 0 && view.includes(comment)) { return true; }
     // A blank line: two line breaks in a row (\n\n, \n\r of \n\r\n, \r\r); or the file's first byte one
     if (view.includes('\n\n') || view.includes('\n\r') || view.includes('\r\r')) { return true; }
     if (first && (view[0] === NL || view[0] === CR)) { return true; }
@@ -126,25 +135,36 @@ interface Scan {
   column: number;
   /** The record in the table (-1: the header, still to come when the file has one). */
   record: number;
-  blanksPending: number;
+  /** The lines before the next record (blank ones, comments, those skipped). */
+  pending: string[];
+  /** A line being read to keep its text (a skipped one, a comment): its bytes. */
+  line: number[];
+  /** The line being read is a comment. */
+  comment: boolean;
 }
 
 /** Scan the file's records, or undefined when there is nothing to keep (or the file isn't what the table holds). */
 export async function scanCsvFidelity(path: string, dialect: FidelityDialect): Promise<CsvFidelity | undefined> {
   const { delimiter, quote, escape } = dialect;
   const single = (c: string) => c.length === 1 && c.charCodeAt(0) < 128;
-  if (!single(delimiter) || (quote && !single(quote)) || (escape && !single(escape))) { return undefined; }
+  const comment = dialect.comment ?? '';
+  if (!single(delimiter) || (quote && !single(quote)) || (escape && !single(escape)) || (comment && !single(comment))) { return undefined; }
+  // The text of lines kept is read from the bytes: not in a file of two-byte units (a comment or lines skipped there are not kept)
+  const wide = dialect.encoding === 'utf-16le' || dialect.encoding === 'utf-16be';
+  if (wide && (comment || dialect.skip > 0)) { return undefined; }
   // No quote character (a file without quotes): blank lines only
   const q = quote ? quote.charCodeAt(0) : -1;
-  if (!(await mayDiffer(path, q, dialect.encoding))) { return undefined; }
+  const c = comment ? comment.charCodeAt(0) : -1;
+  if (!(await mayDiffer(path, q, c, dialect.skip, dialect.encoding))) { return undefined; }
+  const text = (bytes: number[]): string => (dialect.encoding === 'windows-1252' ? decodeCp1252(Buffer.from(bytes)) : Buffer.from(bytes).toString('utf8'));
 
   const d = delimiter.charCodeAt(0);
   const esc = quote && escape && escape !== quote ? escape.charCodeAt(0) : -1;
   const columns = dialect.styles.length;
-  const result: CsvFidelity = { blanks: new Map(), trailing: 0, quotedCells: new Map(), plainCells: new Map() };
+  const result: CsvFidelity = { before: new Map(), trailing: [], quotedCells: new Map(), plainCells: new Map() };
   const s: Scan = {
     skipLines: dialect.skip, atStart: true, afterCR: false, inQuotes: false, closed: false, escaped: false,
-    fieldQuoted: false, empty: true, needed: false, hasQuote: false, column: 0, record: dialect.header ? -1 : 0, blanksPending: 0,
+    fieldQuoted: false, empty: true, needed: false, hasQuote: false, column: 0, record: dialect.header ? -1 : 0, pending: [], line: [], comment: false,
   };
   let records = 0;
 
@@ -181,10 +201,15 @@ export async function scanCsvFidelity(path: string, dialect: FidelityDialect): P
     for (let i = from; i < view.length; i++) {
       const b = view[i];
       if (s.skipLines > 0) {
-        // Lines before the table: counted by their breaks, whatever is in them
+        // Lines before the table: counted by their breaks, whatever is in them; their text is kept
         if (b === NL && s.afterCR) { s.afterCR = false; continue; }
         s.afterCR = b === CR;
-        if (b === NL || b === CR) { s.skipLines--; }
+        if (b === NL || b === CR) { s.skipLines--; s.pending.push(text(s.line)); s.line = []; } else { s.line.push(b); }
+        continue;
+      }
+      if (s.comment) {
+        // A comment line: its text is kept
+        if (b === NL || b === CR) { s.afterCR = b === CR; s.comment = false; s.pending.push(text(s.line)); s.line = []; } else { s.line.push(b); }
         continue;
       }
       if (s.inQuotes) {
@@ -204,14 +229,13 @@ export async function scanCsvFidelity(path: string, dialect: FidelityDialect): P
       s.afterCR = false;
       if (b === NL || b === CR) {
         s.afterCR = b === CR;
-        if (s.atStart) { s.blanksPending++; } else { endRecord(); }
+        if (s.atStart) { s.pending.push(''); } else { endRecord(); }
         continue;
       }
+      if (s.atStart && b === c) { s.comment = true; s.line = [b]; continue; }
       if (s.atStart) {
         s.atStart = false;
-        // Blank lines before the header are not the table's
-        if (s.blanksPending > 0 && s.record >= 0) { result.blanks.set(s.record, s.blanksPending); }
-        s.blanksPending = 0;
+        if (s.pending.length > 0) { result.before.set(s.record, s.pending); s.pending = []; }
       }
       if (b === d) { endField(); continue; }
       if (b === q && s.empty && !s.fieldQuoted) { s.fieldQuoted = true; s.inQuotes = true; continue; }
@@ -226,8 +250,10 @@ export async function scanCsvFidelity(path: string, dialect: FidelityDialect): P
     await new Promise<void>(resolve => setImmediate(resolve));
   }
   // A last record without its line break
-  if (!s.atStart) { endRecord(); } else { result.trailing = s.blanksPending; }
+  // (a comment line without its line break is the last line)
+  if (s.comment) { s.pending.push(text(s.line)); }
+  if (!s.atStart) { endRecord(); } else { result.trailing = s.pending; }
   if (records !== dialect.records) { return undefined; }
-  const none = result.blanks.size === 0 && result.trailing === 0 && result.quotedCells.size === 0 && result.plainCells.size === 0;
+  const none = result.before.size === 0 && result.trailing.length === 0 && result.quotedCells.size === 0 && result.plainCells.size === 0;
   return none ? undefined : result;
 }

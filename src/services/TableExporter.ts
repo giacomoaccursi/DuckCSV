@@ -95,7 +95,7 @@ export class TableExporter {
   private async fidelityToWrite(meta: TableMeta): Promise<CsvFidelity | undefined> {
     const found = await meta.fidelity;
     if (!found) { return undefined; }
-    return found.blanks.size > 0 || found.trailing > 0 || found.quotedCells.size > 0 || found.plainCells.size > 0 ? found : undefined;
+    return found.before.size > 0 || found.trailing.length > 0 || found.quotedCells.size > 0 || found.plainCells.size > 0 ? found : undefined;
   }
 
   /**
@@ -185,6 +185,10 @@ export class TableExporter {
     let owed = '';
     const lines = async (text: string) => { await write(owed + text.slice(0, -nl.length)); owed = nl; };
     if (layout.bom) { await write(BOM); }
+    // The lines that are no record, as the file has them: blank, comments, those skipped at the top
+    const around = (kept: string[] | undefined) => (kept ?? []).map(line => line + nl).join('');
+    const preamble = around(fidelity?.before.get(-1));
+    if (preamble) { await lines(preamble); }
     if (header) { await lines(header); }
     // Each row's id comes with it: the blank lines before it, the way its fields are quoted, are the row's
     const rowId = fidelity && meta.rowIdColumn ? `, ${SqlBuilder.quote(meta.rowIdColumn)}` : '';
@@ -210,7 +214,7 @@ export class TableExporter {
         };
         const text = result.rows.map(row => {
           const id = rowId ? Number(row.pop()) : -1;
-          return nl.repeat(fidelity?.blanks.get(id) ?? 0) + row.map((cell, i) => quote(cell, i, id)).join(delimiter) + nl;
+          return around(fidelity?.before.get(id)) + row.map((cell, i) => quote(cell, i, id)).join(delimiter) + nl;
         }).join('');
         await lines(text);
         if (result.rows.length < JS_WRITER_BATCH_SIZE) { break; }
@@ -218,7 +222,7 @@ export class TableExporter {
     } finally {
       await cleanup();
     }
-    if (!layout.noFinalNewline) { await write(owed + nl.repeat(fidelity?.trailing ?? 0)); }
+    if (!layout.noFinalNewline) { await write(owed + around(fidelity?.trailing)); }
   }
 
   /** Table (or temp copy) whose physical order is the displayed row order. */

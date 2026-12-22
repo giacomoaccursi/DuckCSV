@@ -639,10 +639,10 @@ export class TableManager {
       if (meta.textColumns) { LOADED_TABLE_BYTES.set(tableName, Math.max(0, (await this.memoryBytes()) - memoryBefore)); }
     }
     // Blank lines and quoting unlike the rest of a column: found in the file, in the background
-    if (isCsv && layout && dialect && !dialect.comment && rejected.count === 0 && quoteSuspectCells === 0) {
+    if (isCsv && layout && dialect && rejected.count === 0 && quoteSuspectCells === 0) {
       meta.fidelity = scanCsvFidelity(uri.fsPath, {
         delimiter: delimiterChar, quote: dialect.quote, escape: layout.escape ?? dialect.quote, header: layout.header, skip: layout.skipRows ?? 0,
-        encoding, styles: headers.map((_, i) => layout.quoted?.columns[i]), records: meta.nextRowId ?? 0,
+        comment: dialect.comment, encoding, styles: headers.map((_, i) => layout.quoted?.columns[i]), records: meta.nextRowId ?? 0,
       }).then(found => this.withColumnIds(meta, found), () => undefined);
     }
     this.ownTable(meta);
@@ -1391,9 +1391,11 @@ export class TableManager {
     // The first record as written (quotes resolved): DuckDB renames duplicate and empty names
     const str = (v: string) => `'${v.replace(/'/g, "''")}'`;
     try {
-      const quoting = dialect.quote ? `quote=${str(dialect.quote)}, escape=${str(dialect.quote)}` : `quote=''`;
+      const quoting = dialect.quote ? `quote=${str(dialect.quote)}, escape=${str(dialect.escape || dialect.quote)}` : `quote=''`;
+      // Past the lines skipped and the comments: the first record is the header (not a title, a comment)
+      const before = (dialect.skipRows > 0 ? `, skip=${dialect.skipRows}` : '') + (dialect.comment ? `, comment=${str(dialect.comment)}` : '');
       const r = await this.engine.query(
-        `SELECT * FROM read_csv('${safeFilePath}', header=false, all_varchar=true, delim=${str(dialect.delimiter)}, ${quoting}, ` +
+        `SELECT * FROM read_csv('${safeFilePath}', header=false, all_varchar=true, delim=${str(dialect.delimiter)}, ${quoting}${before}, ` +
         `null_padding=true, ignore_errors=true${lineOption(lineLimit)}) LIMIT 1`
       );
       const names = (r.rows[0] ?? []).map((v, i) => (i === 0 ? (v ?? '').replace(/^\ufeff/, '') : v ?? ''));
