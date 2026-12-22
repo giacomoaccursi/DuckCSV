@@ -1734,6 +1734,14 @@ export class TableManager {
     await this.engine.dropFile?.(path.replace(/\\/g, '/')).catch(() => { /* best effort */ });
   }
 
+  /** The loaded tables of CSV and TSV files that a query names (as whole words). */
+  csvTablesNamedIn(sql: string): TableMeta[] {
+    const text = sql.toLowerCase();
+    const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return [...this.tables.values()].filter(meta => meta.format === 'csv' && meta.filePath !== '' &&
+      new RegExp(`(?<![\\w])${escape(meta.name.toLowerCase())}(?![\\w])`).test(text));
+  }
+
   getLoadedTables(): TableMeta[] {
     return Array.from(this.tables.values());
   }

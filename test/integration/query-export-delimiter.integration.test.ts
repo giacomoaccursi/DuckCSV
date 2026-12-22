@@ -16,6 +16,7 @@ import { FakeWebviewPanel, fakeMemento, installFakePanels } from '../helpers/fak
 import { DuckDbEngine } from '../../src/services/DuckDbEngine';
 import { QueryHistoryService } from '../../src/services/QueryHistoryService';
 import { CsvPreviewPanel } from '../../src/panels/CsvPreviewPanel';
+import { CsvWorkspacePanel } from '../../src/panels/CsvWorkspacePanel';
 
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
 const extUri = vscode.Uri.file('/fake-extension');
@@ -89,6 +90,35 @@ describe("A query's result exported as CSV", () => {
     await result.send({ type: 'exportQueryResult', headers: [], rows: [] });
     expect(result.last('error')).toBeUndefined();
     expect(readFileSync(target, 'utf8')).toBe('id;name\r\n2;Bob\r\n');
+  });
+
+  describe('in a workspace, over several files', () => {
+    /** Open `files` in a workspace, query them together, export the result as CSV. */
+    async function exportJoin(files: [string, string][], target: string): Promise<string> {
+      const paths = files.map(([name, text]) => { const path = join(tmp, name); writeFileSync(path, text); return path; });
+      CsvWorkspacePanel.createOrShow(extUri, { engine, queryHistory: new QueryHistoryService(fakeMemento()) } as any, vscode.Uri.file(paths[0]) as any);
+      const panel = created[created.length - 1];
+      await panel.send({ type: 'ready' });
+      for (const path of paths.slice(1)) { await panel.send({ type: 'addTable', filePath: path }); }
+      const [a, b] = panel.last('tableList').tables.map((t: any) => t.name);
+      await panel.send({ type: 'executeQuery', sql: `SELECT "${a}".id, "${a}".name, "${b}".city FROM "${a}" JOIN "${b}" USING (id)`, mode: 'inline' });
+      expect(panel.last('queryError')).toBeUndefined();
+      vi.spyOn(vscode.window as any, 'showQuickPick').mockImplementation(async (items: any) => items.find((i: any) => i.detail === 'csv') ?? items[0]);
+      vi.spyOn(vscode.window as any, 'showSaveDialog').mockResolvedValue(vscode.Uri.file(target));
+      await panel.send({ type: 'exportQueryResult', headers: [], rows: [] });
+      expect(panel.last('error')).toBeUndefined();
+      return readFileSync(target, 'utf8');
+    }
+
+    it('files that all use semicolons: the result does too', async () => {
+      const out = await exportJoin([['p.csv', 'id;name\r\n1;Ann\r\n'], ['c.csv', 'id;city\r\n1;Rome\r\n']], join(tmp, 'j1.csv'));
+      expect(out).toBe('id;name;city\r\n1;Ann;Rome\r\n');
+    });
+
+    it('files with different delimiters: commas, DuckDB\'s own', async () => {
+      const out = await exportJoin([['p.csv', 'id;name\n1;Ann\n'], ['c.tsv', 'id\tcity\n1\tRome\n']], join(tmp, 'j2.csv'));
+      expect(out).toBe('id,name,city\n1,Ann,Rome\n');
+    });
   });
 
   it('a file of tabs saved as .csv: commas', async () => {

@@ -15,7 +15,7 @@ import { atLowPriority, DuckDbEngine, QUERY_CANCELLED_MESSAGE, WORKER_CRASHED_ME
 import { EngineRestartReason } from '../services/IQueryEngine';
 import { TableExporter } from '../services/TableExporter';
 import { InlineQueryManager } from '../services/InlineQueryManager';
-import { ISidePanelOpener } from './SidePanelOpener';
+import { ISidePanelOpener, QuerySource } from './SidePanelOpener';
 import { ViewState } from '../shared/ViewState';
 import { BLOCK_SIZE } from '../shared/constants';
 import { pickFormatAndSave } from '../shared/formatPicker';
@@ -305,7 +305,7 @@ export abstract class BasePanel {
     if (mode === 'side') {
       const meta = this.tableManager.getTableMeta(tableName || '');
       const sourceFileName = meta?.filePath ? baseNameOf(meta.filePath) : 'query';
-      await this.sidePanelOpener.open(this.extensionUri, this.engine, sql, sourceFileName, meta ? { delimiterChar: meta.delimiterChar, layout: meta.layout } : undefined);
+      await this.sidePanelOpener.open(this.extensionUri, this.engine, sql, sourceFileName, this.sourceOfQuery(sql, meta));
       return;
     }
 
@@ -320,6 +320,23 @@ export abstract class BasePanel {
     await this.sendCurrentPage();
   }
 
+  /**
+   * The files a query is of — those of the CSV and TSV tables it names, else the table looked at — and how its
+   * result is saved like them: with their delimiter, line breaks, byte order mark and quoting when they all
+   * have the same; otherwise (a ; file joined to a tab one) as DuckDB writes.
+   */
+  protected sourceOfQuery(sql: string | undefined, active: TableMeta | undefined): QuerySource | undefined {
+    const named = sql ? this.tableManager.csvTablesNamedIn(sql) : [];
+    const metas = named.length > 0 ? named : active ? [active] : [];
+    if (metas.length === 0) { return undefined; }
+    const [first] = metas;
+    if (metas.some(m => m.delimiterChar !== first.delimiterChar)) { return undefined; }
+    const layout = first.layout;
+    const same = metas.every(m => m.layout?.newline === layout?.newline && m.layout?.bom === layout?.bom
+      && m.layout?.quote === layout?.quote && m.layout?.escape === layout?.escape && m.layout?.encoding === layout?.encoding);
+    return { delimiterChar: first.delimiterChar, layout: same ? layout : undefined };
+  }
+
   protected async handleExportQueryResult(_headers: string[], _rows: string[][]): Promise<void> {
     // If inline query is active, export from the temp table
     const inlineTable = this.inlineQuery.getActiveTable();
@@ -330,9 +347,10 @@ export abstract class BasePanel {
       if (!target) { return; }
       try {
         const exporter = new TableExporter(this.engine, this.tableManager);
-        // Written like the file the query is of (the result's own table has no layout): ; stays ;, CRLF stays CRLF
-        const delimiter = meta ? TableExporter.delimiterFor(target.uri.fsPath, meta.delimiterChar) : undefined;
-        await exporter.exportAuto(inlineTable, target.uri.fsPath, { compression: target.compression, delimiter, like: meta?.layout });
+        // Written like the file(s) the query is of (the result's own table has no layout): ; stays ;, CRLF stays CRLF
+        const source = this.sourceOfQuery(this.inlineQuery.getQuery() ?? undefined, meta);
+        const delimiter = source ? TableExporter.delimiterFor(target.uri.fsPath, source.delimiterChar) : undefined;
+        await exporter.exportAuto(inlineTable, target.uri.fsPath, { compression: target.compression, delimiter, like: source?.layout });
         vscode.window.showInformationMessage(`Exported to ${target.uri.fsPath}`);
       } catch (error: unknown) {
         this.postError(error);
