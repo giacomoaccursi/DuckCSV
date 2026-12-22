@@ -31,7 +31,8 @@ export interface FidelityDialect {
   header: boolean;
   /** Lines before the table. */
   skip: number;
-  bom: boolean;
+  /** Not UTF-8: the file's bytes are read in it (see asciiChunks). */
+  encoding?: 'windows-1252' | 'utf-16le' | 'utf-16be';
   /** How each column is quoted (see quotedFields), by position. */
   styles: QuotedColumn[];
   /** The records the table holds: the file must have as many, else its rows are not those records. */
@@ -55,25 +56,56 @@ async function readChunk(path: string, buffer: Buffer, offset: number, length: n
   }
 }
 
+/**
+ * The file's text in pieces, each byte a character of ASCII (what the scan looks for: delimiters, quotes, line
+ * breaks) or 0x80 for any other: a UTF-16 file's two-byte units are read as such, a byte order mark left out.
+ * A piece is valid until the next is asked for.
+ */
+async function* asciiChunks(path: string, encoding: FidelityDialect['encoding']): AsyncGenerator<Buffer> {
+  const wide = encoding === 'utf-16le' || encoding === 'utf-16be';
+  const little = encoding === 'utf-16le';
+  const buffer = Buffer.allocUnsafe(CHUNK);
+  let left: number | undefined;
+  for (let position = 0, first = true; ; first = false) {
+    const bytesRead = await readChunk(path, buffer, 0, CHUNK, position);
+    if (bytesRead === 0) { return; }
+    position += bytesRead;
+    let view = buffer.subarray(0, bytesRead);
+    if (wide) {
+      // Units of two bytes: one cut between pieces goes with the next
+      let bytes = left === undefined ? view : Buffer.concat([Buffer.from([left]), view]);
+      left = undefined;
+      if (bytes.length % 2 === 1) { left = bytes[bytes.length - 1]; bytes = bytes.subarray(0, bytes.length - 1); }
+      const out = Buffer.allocUnsafe(bytes.length / 2);
+      for (let i = 0, k = 0; i < bytes.length; i += 2, k++) {
+        const lo = little ? bytes[i] : bytes[i + 1];
+        const hi = little ? bytes[i + 1] : bytes[i];
+        out[k] = hi === 0 && lo < 0x80 ? lo : 0x80;
+      }
+      view = out;
+      // A byte order mark (U+FEFF) first
+      if (first && bytes.length >= 2 && bytes[0] === (little ? 0xff : 0xfe) && bytes[1] === (little ? 0xfe : 0xff)) { view = out.subarray(1); }
+    } else if (first && view[0] === 0xef && view[1] === 0xbb && view[2] === 0xbf) {
+      view = view.subarray(3);
+    }
+    yield view;
+  }
+}
+
 /** Whether the file has a quote or a blank line at all, by memory-speed searches (carrying a byte between chunks). */
-async function mayDiffer(path: string, quote: number): Promise<boolean> {
-  const buffer = Buffer.allocUnsafe(CHUNK + 1);
+async function mayDiffer(path: string, quote: number, encoding: FidelityDialect['encoding']): Promise<boolean> {
   let carry = -1;
   let first = true;
-  for (let position = 0; ;) {
-    const offset = carry >= 0 ? 1 : 0;
-    if (offset) { buffer[0] = carry; }
-    const bytesRead = await readChunk(path, buffer, offset, CHUNK, position);
-    if (bytesRead === 0) { return false; }
-    const view = buffer.subarray(0, offset + bytesRead);
+  for await (const piece of asciiChunks(path, encoding)) {
+    const view = carry >= 0 ? Buffer.concat([Buffer.from([carry]), piece]) : piece;
     if (quote >= 0 && view.includes(quote)) { return true; }
     // A blank line: two line breaks in a row (\n\n, \n\r of \n\r\n, \r\r); or the file's first byte one
     if (view.includes('\n\n') || view.includes('\n\r') || view.includes('\r\r')) { return true; }
     if (first && (view[0] === NL || view[0] === CR)) { return true; }
     first = false;
-    carry = view[view.length - 1];
-    position += bytesRead;
+    carry = view.length > 0 ? view[view.length - 1] : carry;
   }
+  return false;
 }
 
 interface Scan {
@@ -104,7 +136,7 @@ export async function scanCsvFidelity(path: string, dialect: FidelityDialect): P
   if (!single(delimiter) || (quote && !single(quote)) || (escape && !single(escape))) { return undefined; }
   // No quote character (a file without quotes): blank lines only
   const q = quote ? quote.charCodeAt(0) : -1;
-  if (!(await mayDiffer(path, q))) { return undefined; }
+  if (!(await mayDiffer(path, q, dialect.encoding))) { return undefined; }
 
   const d = delimiter.charCodeAt(0);
   const esc = quote && escape && escape !== quote ? escape.charCodeAt(0) : -1;
@@ -188,13 +220,8 @@ export async function scanCsvFidelity(path: string, dialect: FidelityDialect): P
     }
   };
 
-  const buffer = Buffer.allocUnsafe(CHUNK);
-  for (let position = 0; ;) {
-    const bytesRead = await readChunk(path, buffer, 0, CHUNK, position);
-    if (bytesRead === 0) { break; }
-    const view = buffer.subarray(0, bytesRead);
-    scan(view, position === 0 && dialect.bom && view[0] === 0xef && view[1] === 0xbb && view[2] === 0xbf ? 3 : 0);
-    position += bytesRead;
+  for await (const view of asciiChunks(path, dialect.encoding)) {
+    scan(view, 0);
     // Let the extension host work between chunks
     await new Promise<void>(resolve => setImmediate(resolve));
   }

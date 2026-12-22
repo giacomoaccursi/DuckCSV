@@ -639,10 +639,10 @@ export class TableManager {
       if (meta.textColumns) { LOADED_TABLE_BYTES.set(tableName, Math.max(0, (await this.memoryBytes()) - memoryBefore)); }
     }
     // Blank lines and quoting unlike the rest of a column: found in the file, in the background
-    if (isCsv && layout && dialect && !dialect.comment && !encoding && rejected.count === 0 && quoteSuspectCells === 0) {
+    if (isCsv && layout && dialect && !dialect.comment && rejected.count === 0 && quoteSuspectCells === 0) {
       meta.fidelity = scanCsvFidelity(uri.fsPath, {
         delimiter: delimiterChar, quote: dialect.quote, escape: layout.escape ?? dialect.quote, header: layout.header, skip: layout.skipRows ?? 0,
-        bom: layout.bom, styles: headers.map((_, i) => layout.quoted?.columns[i]), records: meta.nextRowId ?? 0,
+        encoding, styles: headers.map((_, i) => layout.quoted?.columns[i]), records: meta.nextRowId ?? 0,
       }).then(found => this.withColumnIds(meta, found), () => undefined);
     }
     this.ownTable(meta);

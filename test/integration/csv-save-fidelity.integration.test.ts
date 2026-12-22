@@ -18,6 +18,9 @@ import { FakeWebviewPanel, fakeMemento, installFakePanels } from '../helpers/fak
 import { DuckDbEngine } from '../../src/services/DuckDbEngine';
 import { QueryHistoryService } from '../../src/services/QueryHistoryService';
 import { CsvPreviewPanel } from '../../src/panels/CsvPreviewPanel';
+import { encodeCp1252 } from '../../src/shared/textEncoding';
+
+const utf16le = (text: string) => Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, 'utf16le')]);
 
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
 const extUri = vscode.Uri.file('/fake-extension');
@@ -26,7 +29,7 @@ const extUri = vscode.Uri.file('/fake-extension');
  * `file`: the CSV; the cell of its last row (`column`) is set to `value` (or the row `deleteRow` is deleted);
  * `saved`: the file Save writes.
  */
-interface Case { label: string; name?: string; file: string; column?: number; value?: string; deleteRow?: number; saved: string }
+interface Case { label: string; name?: string; file: string | Buffer; column?: number; value?: string; deleteRow?: number; saved: string | Buffer }
 
 const CASES: Case[] = [
   {
@@ -115,6 +118,18 @@ const CASES: Case[] = [
     saved: 'id,txt\n1,"a \\"q\\""\n\n2,"plain"\nZ,x\n',
   },
   {
+    label: 'a Windows-1252 file: its blank lines and quoting stay, in its encoding',
+    file: encodeCp1252('id;nome;note\n1;"Nicolò";\n\n2;Forlì;""\n3;x;y\n'),
+    value: 'Z',
+    saved: encodeCp1252('id;nome;note\n1;"Nicolò";\n\n2;Forlì;""\nZ;x;y\n'),
+  },
+  {
+    label: 'a UTF-16 file: the same',
+    file: utf16le('id,name\r\n1,"Nicolò"\r\n\r\n2,x\r\n3,y\r\n'),
+    value: 'Z',
+    saved: utf16le('id,name\r\n1,"Nicolò"\r\n\r\n2,x\r\nZ,y\r\n'),
+  },
+  {
     label: 'a backslash where nothing is escaped is left alone',
     file: 'id,path\n1,c:\\dir\\file\n2,plain\n',
     value: 'X',
@@ -185,7 +200,7 @@ describe('Saving a CSV changes only what was edited', () => {
       }
       await panel.send({ type: 'save' });
       expect(panel.last('error')).toBeUndefined();
-      expect(readFileSync(path, 'utf8')).toBe(c.saved);
+      if (typeof c.saved === 'string') { expect(readFileSync(path, 'utf8')).toBe(c.saved); } else { expect(readFileSync(path)).toEqual(c.saved); }
     });
   }
 });

@@ -19,7 +19,7 @@ async function scan(text: string | Buffer, options: Partial<FidelityDialect> & {
   const path = join(tmp, `f${++files}.csv`);
   writeFileSync(path, text);
   const found = await scanCsvFidelity(path, {
-    delimiter: ',', quote: '"', escape: '"', header: true, skip: 0, bom: false, styles: [undefined, undefined], ...options,
+    delimiter: ',', quote: '"', escape: '"', header: true, skip: 0, styles: [undefined, undefined], ...options,
   });
   return found && {
     blanks: Object.fromEntries(found.blanks), trailing: found.trailing,
@@ -47,7 +47,7 @@ describe('blank lines', () => {
   it('a file with no header, a byte order mark, lines before the table', async () => {
     expect((await scan('1,Ann\n\n2,Bob\n', { records: 2, header: false }))!.blanks).toEqual({ 1: 1 });
     expect((await scan('\n1,Ann\n2,Bob\n', { records: 2, header: false }))!.blanks).toEqual({ 0: 1 });
-    expect((await scan(Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('id,name\n1,Ann\n\n2,Bob\n')]), { records: 2, bom: true }))!.blanks)
+    expect((await scan(Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('id,name\n1,Ann\n\n2,Bob\n')]), { records: 2 }))!.blanks)
       .toEqual({ 1: 1 });
     // A line before the table is not a record, a blank one among them neither
     expect((await scan('Report;;\n\nid,name\n1,Ann\n\n2,Bob\n', { records: 2, skip: 2 }))!.blanks).toEqual({ 1: 1 });
@@ -90,6 +90,33 @@ describe('fields quoted unlike their column', () => {
 
   it('the header and the lines before it are not rows', async () => {
     expect(await scan('"id","name"\n1,Ann\n', { records: 1 })).toBeUndefined();
+  });
+});
+
+describe('files in another encoding', () => {
+  const utf16 = (text: string, little = true) => {
+    const le = Buffer.from(text, 'utf16le');
+    if (little) { return Buffer.concat([Buffer.from([0xff, 0xfe]), le]); }
+    const be = Buffer.from(le);
+    be.swap16();
+    return Buffer.concat([Buffer.from([0xfe, 0xff]), be]);
+  };
+  const text = 'id,name\n1,"Nicolò"\n\n2,x\n3,y\n';
+
+  it('UTF-16, little and big endian, with a byte order mark: the same as UTF-8', async () => {
+    const expected = { blanks: { 1: 1 }, trailing: 0, quoted: { 1: [0] }, plain: {} };
+    expect(await scan(utf16(text), { records: 3, encoding: 'utf-16le' })).toEqual(expected);
+    expect(await scan(utf16(text, false), { records: 3, encoding: 'utf-16be' })).toEqual(expected);
+  });
+
+  it('UTF-16 without a byte order mark; a character that is no ASCII is not a quote or a line break', async () => {
+    const bare = Buffer.from('id,name\n1,"\u2028\u0122\u0a22"\n2,x\n', 'utf16le');
+    expect(await scan(bare, { records: 2, encoding: 'utf-16le' })).toEqual({ blanks: {}, trailing: 0, quoted: { 1: [0] }, plain: {} });
+  });
+
+  it('Windows-1252: bytes above 0x7F are text', async () => {
+    const bytes = Buffer.from('id,name\n1,"Nicol\xf2"\n\n2,\x80\n', 'latin1');
+    expect(await scan(bytes, { records: 2, encoding: 'windows-1252' })).toEqual({ blanks: { 1: 1 }, trailing: 0, quoted: { 1: [0] }, plain: {} });
   });
 });
 
