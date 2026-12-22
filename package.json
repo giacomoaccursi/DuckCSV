@@ -7,7 +7,7 @@
     "publisher": "giacomoaccursi",
     "repository": {
         "type": "git",
-        "url": "https://github.com/gaccursi/DuckCSV"
+        "url": "https://github.com/giacomoaccursi/DuckCSV"
     },
     "engines": {
         "vscode": "^1.106.0"
