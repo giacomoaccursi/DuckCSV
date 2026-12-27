@@ -640,19 +640,20 @@ export class TableManager {
     }
     // Blank lines and quoting unlike the rest of a column: found in the file, in the background
     if (isCsv && layout && dialect && rejected.count === 0 && quoteSuspectCells === 0) {
+      // The columns as they are now: the scan ends later, maybe after one was deleted or moved
+      const columnIds = [...this.columnIdsOf(meta)];
       meta.fidelity = scanCsvFidelity(uri.fsPath, {
         delimiter: delimiterChar, quote: dialect.quote, escape: layout.escape ?? dialect.quote, header: layout.header, skip: layout.skipRows ?? 0,
         comment: dialect.comment, encoding, styles: headers.map((_, i) => layout.quoted?.columns[i]), records: meta.nextRowId ?? 0,
-      }).then(found => this.withColumnIds(meta, found), () => undefined);
+      }).then(found => this.withColumnIds(columnIds, found), () => undefined);
     }
     this.ownTable(meta);
     return meta;
   }
 
-  /** What the scan found, its columns by id (columns inserted, moved or deleted since keep theirs). */
-  private withColumnIds(meta: TableMeta, found: CsvFidelity | undefined): CsvFidelity | undefined {
+  /** What the scan found, its columns by id (`ids`: those of the columns when the scan began; columns inserted, moved or deleted since keep theirs). */
+  private withColumnIds(ids: number[], found: CsvFidelity | undefined): CsvFidelity | undefined {
     if (!found) { return undefined; }
-    const ids = this.columnIdsOf(meta);
     const byId = (cells: Map<number, number[]>) => new Map([...cells].map(([column, rows]) => [ids[column], rows]));
     return { ...found, quotedCells: byId(found.quotedCells), plainCells: byId(found.plainCells) };
   }
